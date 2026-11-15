@@ -41,6 +41,7 @@
 #include "NativeCodeCache.h"
 
 extern unsigned perfVidSyncCalls, perfVidChangeBaseCalls; // video.cpp
+static uint64_t perfAudioFrames = 0;
 
 // GLWindow stubs for libretro (no windowing needed)
 #include "GLWindow.h"
@@ -509,6 +510,13 @@ void retro_run(void)
             (perf_packets[0] + perf_packets[1] + perf_packets[2] + perf_packets[3]) / secs,
             perfVidSyncCalls / secs, perfVidChangeBaseCalls / secs);
         perfVidSyncCalls = perfVidChangeBaseCalls = 0;
+        // Audio handed to the frontend against what continuous playback
+        // needs. Less than the nominal rate means the game did not refill its
+        // buffer in time and there are gaps in the sound.
+        {
+            log_printf("libretro: perf: audio %.0f frames/s delivered, %.0f needed for continuous sound\n", perfAudioFrames / secs, (double)nuonEnv.nuonAudioPlaybackRate);
+            perfAudioFrames = 0;
+        }
 #ifdef USE_A64_JIT
         if (nuonEnv.compilerOptions.bArm64NativeCode) {
             char stats[1024];
@@ -690,6 +698,7 @@ void retro_run(void)
     // (the ring holds little-endian samples; swapped only on big-endian hosts),
     // so what audio_batch_cb expects
     uint32 frames = nuonEnv.DrainAudioRing(audio_buffer, AUDIO_BUFFER_SIZE / 2);
+    perfAudioFrames += frames;
     if (frames)
         audio_batch_cb(audio_buffer, frames);
 }
