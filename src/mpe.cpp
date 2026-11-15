@@ -2137,7 +2137,16 @@ bool MPE::FetchDecodeExecute()
       {
         //do
         {
+#ifdef USE_A64_JIT
+          // Where the emulation is, for the NUANCE_A64_WATCHDOG report (libretro.cpp).
+          a64DebugBlockPc = pcexec;
+          a64DebugBlockMpe = mpeIndex;
+          a64DebugBlockRunning = 1;
+#endif
           nativeCodeCacheEntryPoint();
+#ifdef USE_A64_JIT
+          a64DebugBlockRunning = 0;
+#endif
           //blockExecuteCount--;
         }
         //while((pcexec == prevPcexec) && (mpectl & MPECTRL_MPEGO) && !ecuSkipCounter && blockExecuteCount);
