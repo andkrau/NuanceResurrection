@@ -74,7 +74,13 @@ void GenerateMirrorLookupTable()
 
 inline void SaturateColorComponentsOrg(uint32 &Y, uint32 &Cr, uint32 &Cb, const bool bChnorm)
 {
-  const uint32 YLookup[4] = {(Y >> (16 + 13 - 7)) & 0xFFU,0xFFU,0xFFU,0xFFU}; //!! was X,FF,0,0 before
+  // Y is unsigned 2.14 in bits 31-16. Per the MPE architecture manual (pixel data
+  // types: "For stores, the pixel value is saturated ... so that the Y value lies in
+  // the range 0-1 ($00 to $FF)"), [1,2) saturates to $FF and negative values
+  // ([-2,0), bits 31-30 = 10 or 11) saturate to $00, not $FF. Verified against a
+  // real Samsung Extiva: VLM-2 effects 92, 147 and 148 overdrive their feedback
+  // (decay above 1, or negative) and show deep colours there, not white/pastels.
+  const uint32 YLookup[4] = {(Y >> (16 + 13 - 7)) & 0xFFU,0xFFU,0x00U,0x00U};
   Y = YLookup[Y >> (16 + 14)];
 
   switch(Cr >> (16+14))
