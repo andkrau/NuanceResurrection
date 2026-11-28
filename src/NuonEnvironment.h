@@ -252,6 +252,8 @@ public:
 
   bool bUseCRTshader;
 
+  bool bStartFullscreen; // go fullscreen when a program is loaded from the command line
+
   FILE *debugLogFile;
 
   char** kprintRingBuffer;

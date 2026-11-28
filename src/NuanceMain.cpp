@@ -1167,7 +1167,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     Load(fileName.c_str());
     load4firsttime = false;
 
-    if (!nuonEnv.debugLogFile) // dont want fullscreen when programming
+    if (nuonEnv.bStartFullscreen && !nuonEnv.debugLogFile) // dont want fullscreen when programming
       display.ToggleFullscreen();
   }
   else if(nuonEnv.bAutomaticLoadPopup && Load()) // load via file open popup on start
