@@ -28,6 +28,7 @@
 #include "Bios.h"
 #include "NuanceUI.h"
 #include "archive.h"
+#include "liveaudio.h"
 
 NuonEnvironment nuonEnv;
 
@@ -243,6 +244,7 @@ int main(int argc, char* argv[])
             IncrementVideoFieldCounter();
             nuonEnv.TriggerVideoInterrupt();
             nuonEnv.trigger_render_video = true;
+            LiveAudio_Poll();   // live audio injection mailbox (liveaudio.h)
             const uint32 fieldCounter = SwapBytes(*((uint32*)&nuonEnv.systemBusDRAM[VIDEO_FIELD_COUNTER_ADDRESS & SYSTEM_BUS_VALID_MEMORY_MASK]));
             if (fieldCounter >= nuonEnv.MPE3wait_fieldCounter)
               nuonEnv.MPE3wait_fieldCounter = 0;
