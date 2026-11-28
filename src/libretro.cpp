@@ -9,6 +9,9 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <chrono>
+#include <thread>
+#include <atomic>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "gl_headers.h"
@@ -239,6 +242,12 @@ void retro_set_environment(retro_environment_t cb)
     bool no_game = false;
     cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
 
+    static const struct retro_variable vars[] = {
+        { "nuance_mpe_threads", "MPE Threads (experimental, restart); disabled|enabled" },
+        { NULL, NULL },
+    };
+    cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*)vars);
+
     static struct retro_input_descriptor desc[] = {
         { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "D-Pad Up" },
         { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "D-Pad Down" },
@@ -297,8 +306,115 @@ void retro_init(void)
     fflush(stderr);
 }
 
+// ---------------------------------------------------------------------------
+// MPE Threads (core option, experimental, off by default). In a frame the
+// MPEs mostly split as: MPE3 runs the game and hands work to MPE1 and MPE2
+// over the commbus (a few packets a frame), MPE1 and MPE2 render and DMA
+// their results to main memory, MPE0 does sound; MPE1 and MPE2 take about
+// three quarters of the emulation time. With the option on, MPE1 and MPE2
+// each run on a thread of their own, in slices of MPE_SLICE steps, beside
+// MPE3 and MPE0 on the frontend's thread. Between slices all four stop:
+// the commbus delivers its packets, and the timers, video and audio run, as
+// they touch every MPE. Within a slice the MPEs share only main memory
+// (DMA), as on the real machine, but the order of their accesses within a
+// slice is no longer the one-step-each interleave of the single loop.
+// ---------------------------------------------------------------------------
+// a divisor of the 5000-step timer period; 1000 let Space Invaders XL's MPEs
+// drift apart (a purple screen), 100 does not and keeps most of the gain
+static const uint32 MPE_SLICE = 100;
+static bool opt_mpe_threads;
+
+struct MpeWorker {
+    std::thread thread;
+    int mpe = 0;
+    std::atomic<uint32> go{0}, done{0};
+};
+static MpeWorker mpe_workers[2];
+static std::atomic<bool> mpe_workers_quit{false};
+static bool mpe_workers_running;
+
+static inline void cpu_relax()
+{
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield");
+#endif
+}
+
+static void mpe_worker_main(MpeWorker* w)
+{
+    uint32 seen = 0, idle = 0;
+    while (!mpe_workers_quit.load(std::memory_order_relaxed)) {
+        const uint32 g = w->go.load(std::memory_order_acquire);
+        if (g == seen) {
+            // between frames the frontend sleeps: spin a while, then yield,
+            // then sleep, so an idle core costs nothing
+            if (++idle < 20000) cpu_relax();
+            else if (idle < 40000) std::this_thread::yield();
+            else std::this_thread::sleep_for(std::chrono::microseconds(100));
+            continue;
+        }
+        idle = 0;
+        seen = g;
+        MPE& m = nuonEnv.mpe[w->mpe];
+        for (uint32 k = 0; k < MPE_SLICE; ++k)
+            m.FetchDecodeExecute();
+        w->done.store(g, std::memory_order_release);
+    }
+}
+
+static void mpe_workers_start()
+{
+    if (mpe_workers_running) return;
+    mpe_workers_quit = false;
+    for (int i = 0; i < 2; ++i) {
+        mpe_workers[i].mpe = 1 + i;
+        mpe_workers[i].go = 0;
+        mpe_workers[i].done = 0;
+        mpe_workers[i].thread = std::thread(mpe_worker_main, &mpe_workers[i]);
+    }
+    mpe_workers_running = true;
+    log_printf("libretro: MPE1 and MPE2 run on threads of their own\n");
+}
+
+static void mpe_workers_stop()
+{
+    if (!mpe_workers_running) return;
+    mpe_workers_quit = true;
+    for (auto& w : mpe_workers)
+        if (w.thread.joinable()) w.thread.join();
+    mpe_workers_running = false;
+}
+
+// one slice: MPE1 and MPE2 on their threads, MPE3 and MPE0 here, then the
+// commbus delivers what was sent during the slice
+static void mpe_run_slice()
+{
+    for (auto& w : mpe_workers)
+        w.go.fetch_add(1, std::memory_order_release);
+    for (uint32 k = 0; k < MPE_SLICE; ++k) {
+        if (nuonEnv.MPE3wait_fieldCounter == 0)
+            nuonEnv.mpe[3].FetchDecodeExecute();
+        nuonEnv.mpe[0].FetchDecodeExecute();
+    }
+    for (auto& w : mpe_workers)
+        while (w.done.load(std::memory_order_acquire) != w.go.load(std::memory_order_relaxed))
+            cpu_relax();
+    // the count of pending sends was updated from several threads: take it
+    // from the MPEs' transmit buffers instead, then deliver, one packet per
+    // call, as many as went out
+    uint32 pending = 0;
+    for (int i = 0; i < 4; ++i)
+        if (nuonEnv.mpe[i].commctl & COMM_XMIT_BUFFER_FULL_BIT) pending++;
+    nuonEnv.pendingCommRequests = pending;
+    for (int n = 0; n < 8 && nuonEnv.pendingCommRequests; ++n)
+        DoCommBusController();
+}
+
 void retro_deinit(void)
 {
+    mpe_workers_stop();
     log_printf("libretro: retro_deinit\n");
     CleanupArchives();
 }
@@ -316,6 +432,11 @@ bool retro_load_game(const struct retro_game_info *game)
     if (!game || !game->path) return false;
 
     log_printf("libretro: loading %s\n", game->path); fflush(stderr);
+
+    {
+        struct retro_variable v = { "nuance_mpe_threads", NULL };
+        opt_mpe_threads = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value && !strcmp(v.value, "enabled");
+    }
 
     // Defer CPU init to context_reset to avoid potential issues
 
@@ -444,6 +565,7 @@ bool retro_load_game_special(unsigned, const struct retro_game_info*, size_t) { 
 
 void retro_unload_game(void)
 {
+    mpe_workers_stop();
     bRun = false;
     game_loaded = false;
     VideoCleanup();
@@ -457,6 +579,9 @@ void retro_run(void)
     input_poll_cb();
     uint16 buttons = GetInputButtons();
     ApplyControllerState(1, buttons);
+
+    if (opt_mpe_threads && !mpe_workers_running)
+        mpe_workers_start();
 
     // Run emulation until video trigger or real-time budget (~16ms for 60fps)
     nuonEnv.trigger_render_video = false;
@@ -473,14 +598,21 @@ void retro_run(void)
     init_frames++;
     while (bRun && !nuonEnv.trigger_render_video)
     {
-        cycles++;
+        if (mpe_workers_running) {
+            // MPE_SLICE divides 5000, so the timer check below still comes
+            // every 5000 steps, between slices
+            mpe_run_slice();
+            cycles += MPE_SLICE;
+        } else {
+            cycles++;
 
-        for (int i = 3; i >= 0; --i)
-            if (i != 3 || nuonEnv.MPE3wait_fieldCounter == 0)
-                nuonEnv.mpe[i].FetchDecodeExecute();
+            for (int i = 3; i >= 0; --i)
+                if (i != 3 || nuonEnv.MPE3wait_fieldCounter == 0)
+                    nuonEnv.mpe[i].FetchDecodeExecute();
 
-        if (nuonEnv.pendingCommRequests)
-            DoCommBusController();
+            if (nuonEnv.pendingCommRequests)
+                DoCommBusController();
+        }
 
         if ((cycles % 5000) == 0)
         {
