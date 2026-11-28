@@ -37,6 +37,29 @@ VidChannel structOverlayChannel;
 VidChannel structMainChannelPrev;
 VidChannel structOverlayChannelPrev;
 
+// Row length of a channel's framebuffer in pixels, from its DMA flags (the same
+// field the bilinear DMA uses: bits 16-23 = width / 8).  A channel may show only
+// part of each row (e.g. VLM-2 shows 180x120 of a 360-wide buffer), so rows are
+// stepped by this, not by src_width.  Falls back to src_width when the flags
+// give 0 or less than the displayed width.
+static inline uint32 ChannelStride(const VidChannel &c)
+{
+  const uint32 s = ((uint32)c.dmaflags >> 13) & 0x7F8U;
+  return (s >= (uint32)c.src_width) ? s : (uint32)c.src_width;
+}
+
+// Copy a strided framebuffer into a packed buffer (rows of width * bpp bytes).
+static void CopyPacked(uint8 *dst, const uint8 *src, uint32 width, uint32 height, uint32 stride, uint32 bpp)
+{
+  if (stride == width)
+  {
+    memcpy(dst, src, (size_t)width * height * bpp);
+    return;
+  }
+  for (uint32 y = 0; y < height; y++)
+    memcpy(dst + (size_t)y * width * bpp, src + (size_t)y * stride * bpp, (size_t)width * bpp);
+}
+
 #define TEXTURE_TARGET (GL_TEXTURE_2D)
 
 constexpr GLint mainInternalTextureFormat32 = GL_RGBA8;
@@ -668,8 +691,9 @@ void RenderVideo(const int winwidth, const int winheight)
         break;
     }
 
+    const uint32 mainStride = ChannelStride(structMainChannel);
     const uint8* ptrNuonFrameBuffer =
-      (uint8 *)(nuonEnv.GetPointerToSystemMemory((uint32)structMainChannel.base + (((structMainChannel.src_yoff * structMainChannel.src_width) + structMainChannel.src_xoff) << pixWidthShift)));
+      (uint8 *)(nuonEnv.GetPointerToSystemMemory((uint32)structMainChannel.base + (((structMainChannel.src_yoff * mainStride) + structMainChannel.src_xoff) << pixWidthShift)));
 
     pMainChannelBuffer = ptrNuonFrameBuffer;
     if (pixType == 4 || pixType == 2) // pixel shader does the color conversion?
@@ -709,6 +733,7 @@ void RenderVideo(const int winwidth, const int winheight)
         ptrNuonFrameBuffer += pixWidth;
         ptrMainDisplayBuffer++; //Always RGBA 32 bit
       }
+      ptrNuonFrameBuffer += (mainStride - maxCol) * pixWidth; // rest of the row (DMA-flags stride)
     }
   }
 
@@ -778,7 +803,7 @@ process_overlay_buffer:
     if(pixType != 1)
     {
       ptrNuonFrameBuffer =
-        (uint8 *)(nuonEnv.GetPointerToSystemMemory((uint32)structOverlayChannel.base + (((structOverlayChannel.src_yoff * structOverlayChannel.src_width) + structOverlayChannel.src_xoff) << pixWidthShift)));
+        (uint8 *)(nuonEnv.GetPointerToSystemMemory((uint32)structOverlayChannel.base + (((structOverlayChannel.src_yoff * ChannelStride(structOverlayChannel)) + structOverlayChannel.src_xoff) << pixWidthShift)));
     }
     else
     {
@@ -885,6 +910,8 @@ process_overlay_buffer:
 
         ptrNuonFrameBuffer += pixWidth;
       }
+      if(pixType != 1)
+        ptrNuonFrameBuffer += (ChannelStride(structOverlayChannel) - maxCol) * pixWidth; // DMA-flags stride
     }
   }
 
@@ -920,7 +947,10 @@ render_main_buffer:
       GLubyte* const ptr = (GLubyte*)glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, structMainChannel.src_width * structMainChannel.src_height * mainInternalTextureBPC, GL_MAP_WRITE_BIT);
       if (ptr)
       {
-        memcpy(ptr, mainPixels, structMainChannel.src_width * structMainChannel.src_height * mainInternalTextureBPC);
+        if (mainPixels == pMainChannelBuffer) // direct from NUON memory: honour the DMA-flags stride
+          CopyPacked(ptr, (const uint8 *)mainPixels, structMainChannel.src_width, structMainChannel.src_height, ChannelStride(structMainChannel), mainInternalTextureBPC);
+        else
+          memcpy(ptr, mainPixels, structMainChannel.src_width * structMainChannel.src_height * mainInternalTextureBPC);
         glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
       }
       else
@@ -968,7 +998,10 @@ render_main_buffer:
       GLubyte* const ptr = (GLubyte*)glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, structOverlayChannel.src_width * structOverlayChannel.src_height * osdInternalTextureBPC, GL_MAP_WRITE_BIT);
       if (ptr)
       {
-        memcpy(ptr, osdPixels, structOverlayChannel.src_width * structOverlayChannel.src_height * osdInternalTextureBPC);
+        if (osdPixels == pOverlayChannelBuffer) // direct from NUON memory: honour the DMA-flags stride
+          CopyPacked(ptr, (const uint8 *)osdPixels, structOverlayChannel.src_width, structOverlayChannel.src_height, ChannelStride(structOverlayChannel), osdInternalTextureBPC);
+        else
+          memcpy(ptr, osdPixels, structOverlayChannel.src_width * structOverlayChannel.src_height * osdInternalTextureBPC);
         glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
       }
       else
@@ -1022,7 +1055,7 @@ void UpdateBufferLengths()
   {
     nuonEnv.mainChannelLowerLimit = structMainChannel.base;
     assert(((structMainChannel.dmaflags >> 4) & 0x7) < 7);
-    nuonEnv.mainChannelUpperLimit = nuonEnv.mainChannelLowerLimit + (structMainChannel.src_width * structMainChannel.src_height * pixTypeToPixWidth[(structMainChannel.dmaflags >> 4) & 0x7]) - 1;
+    nuonEnv.mainChannelUpperLimit = nuonEnv.mainChannelLowerLimit + (ChannelStride(structMainChannel) * structMainChannel.src_height * pixTypeToPixWidth[(structMainChannel.dmaflags >> 4) & 0x7]) - 1;
   }
   else
   {
@@ -1034,7 +1067,7 @@ void UpdateBufferLengths()
   {
     nuonEnv.overlayChannelLowerLimit = structOverlayChannel.base;
     assert(((structOverlayChannel.dmaflags >> 4) & 0x7) < 7);
-    nuonEnv.overlayChannelUpperLimit = nuonEnv.overlayChannelLowerLimit + (structOverlayChannel.src_width * structOverlayChannel.src_height * pixTypeToPixWidth[(structOverlayChannel.dmaflags >> 4) & 0x7]) - 1;
+    nuonEnv.overlayChannelUpperLimit = nuonEnv.overlayChannelLowerLimit + (ChannelStride(structOverlayChannel) * structOverlayChannel.src_height * pixTypeToPixWidth[(structOverlayChannel.dmaflags >> 4) & 0x7]) - 1;
   }
   else
   {
@@ -1197,7 +1230,7 @@ void VidConfig(MPE &mpe)
       //The specified base address always points to the start of the first color buffer/map.  The pixel type
       //determines which map is to be displayed.  The proper byte offset from the start of the first map can be
       //computed using (map * src_width * src_height * bytes_per_pixel) where bytes_per_pixel is always two.
-      structMainChannel.base = structMainChannel.base + (map * structMainChannel.src_width * structMainChannel.src_height * 2);
+      structMainChannel.base = structMainChannel.base + (map * ChannelStride(structMainChannel) * structMainChannel.src_height * 2);
       //change the pixel type to 16-bit, no-Z
       structMainChannel.dmaflags = (structMainChannel.dmaflags & 0xFFFFFF0FU) | (0x02 << 4);
 
@@ -1276,7 +1309,7 @@ void VidConfig(MPE &mpe)
       //The specified base address always points to the start of the first color buffer/map.  The pixel type
       //determines which map is to be displayed.  The proper byte offset from the start of the first map can be
       //computed using (map * src_width * src_height * bytes_per_pixel) where bytes_per_pixel is always two.
-      structOverlayChannel.base = structOverlayChannel.base + (map * structOverlayChannel.src_width * structOverlayChannel.src_height * 2);
+      structOverlayChannel.base = structOverlayChannel.base + (map * ChannelStride(structOverlayChannel) * structOverlayChannel.src_height * 2);
       //change the pixel type to 16-bit, no-Z
       structOverlayChannel.dmaflags = (structOverlayChannel.dmaflags & 0xFFFFFF0FU) | (0x02 << 4);
 
@@ -1421,7 +1454,7 @@ void VidSetup(MPE &mpe)
     //The specified base address always points to the start of the first color buffer/map.  The pixel type
     //determines which map is to be displayed.  The proper byte offset from the start of the first map can be
     //computed using (map * src_width * src_height * bytes_per_pixel) where bytes_per_pixel is always two.
-    structMainChannel.base = structMainChannel.base + (map * structMainChannel.src_width * structMainChannel.src_height * 2);
+    structMainChannel.base = structMainChannel.base + (map * ChannelStride(structMainChannel) * structMainChannel.src_height * 2);
     //change the pixel type to 16-bit, no-Z
     structMainChannel.dmaflags = (structMainChannel.dmaflags & 0xFFFFFF0FU) | (0x02U << 4);
      //It is safe to specify a pixel type of 12 or 15 but this will display Z-data and look really funky.
@@ -1531,7 +1564,7 @@ void VidChangeBase(MPE &mpe)
           //The specified base address always points to the start of the first color buffer/map.  The pixel type
           //determines which map is to be displayed.  The proper byte offset from the start of the first map can be
           //computed using (map * src_width * src_height * bytes_per_pixel) where bytes_per_pixel is always two.
-          structMainChannel.base = structMainChannel.base + (map * structMainChannel.src_width * structMainChannel.src_height * 2);
+          structMainChannel.base = structMainChannel.base + (map * ChannelStride(structMainChannel) * structMainChannel.src_height * 2);
           //change the pixel type to 16-bit, no-Z
           structMainChannel.dmaflags = (structMainChannel.dmaflags & 0xFFFFFF0FU) | (0x02U << 4);
 
@@ -1565,7 +1598,7 @@ void VidChangeBase(MPE &mpe)
           //The specified base address always points to the start of the first color buffer/map.  The pixel type
           //determines which map is to be displayed.  The proper byte offset from the start of the first map can be
           //computed using (map * src_width * src_height * bytes_per_pixel) where bytes_per_pixel is always two.
-          structOverlayChannel.base = structOverlayChannel.base + (map * structOverlayChannel.src_width * structOverlayChannel.src_height * 2);
+          structOverlayChannel.base = structOverlayChannel.base + (map * ChannelStride(structOverlayChannel) * structOverlayChannel.src_height * 2);
           //change the pixel type to 16-bit, no-Z
           structOverlayChannel.dmaflags = (structOverlayChannel.dmaflags & 0xFFFFFF0FU) | (0x02U << 4);
 
