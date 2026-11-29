@@ -12,6 +12,14 @@
 extern NuonEnvironment nuonEnv;
 extern NativeEmitHandler emitHandlers[];
 
+static bool PacketAllowsNativeCode(const InstructionCacheEntry &packet)
+{
+  for(uint32 i = 0; i < packet.nuanceCount; i++)
+    if(!emitHandlers[((const Nuance &)(packet.nuances[i*FIELDS_PER_NUANCE])).fields[0]])
+      return false;
+  return true;
+}
+
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
 static FILE *blockFile;
 #endif
@@ -1054,23 +1062,30 @@ int32 SuperBlock::FetchSuperBlock(uint32 packetAddress, bool &bContainsBranch)
               }
               packetCounter--;
 
-              // Delay-slot packets are added unconditionally in IL-downgrade mode
-              // (even if NOP), so their PACKETEND nodes drive the IL path's
-              // Handler_CheckECUSkipCounter decrements at the right cadence
-              if((!(packetDelaySlot1.packetInfo & PACKETINFO_NOP) && (packetDelaySlot1.nuanceCount != 0)) || bForceILBlock)
+              // Delay-slot packets are added unconditionally to a block that will be
+              // an IL block (IL-downgrade mode, no native emitter, or a packet without
+              // a native emit handler), even if NOP, so their PACKETEND nodes drive the
+              // IL path's Handler_CheckECUSkipCounter decrements at the right cadence.
+              // Without a NOP delay slot the IL block ends with ecuSkipCounter still 1
+              // and the packet after the block runs before the branch is taken.
+              // The block ends with this branch, so whether it will be native is known
+              // here; a native block resolves the branch after the block and needs no NOPs
+              const bool bAddNOPDelaySlots = bForceILBlock || !bCanEmitNativeCode ||
+                !PacketAllowsNativeCode(packetDelaySlot1) || !PacketAllowsNativeCode(packetDelaySlot2);
+              if((!(packetDelaySlot1.packetInfo & PACKETINFO_NOP) && (packetDelaySlot1.nuanceCount != 0)) || bAddNOPDelaySlots)
               {
                 AddPacketToList(packetDelaySlot1,numPackets);              
-                const bool bPacketAllowsNativeCode = AddInstructionsToList(packetDelaySlot1,&packets[numPackets],numInstructions,bForceILBlock);
+                const bool bPacketAllowsNativeCode = AddInstructionsToList(packetDelaySlot1,&packets[numPackets],numInstructions,bAddNOPDelaySlots);
                 bCanEmitNativeCode = bCanEmitNativeCode && bPacketAllowsNativeCode;
                 numInstructions += (packetDelaySlot1.nuanceCount + 2);
                 numPackets++;
               }
               packetCounter--;
 
-              if((!(packetDelaySlot2.packetInfo & PACKETINFO_NOP) && (packetDelaySlot2.nuanceCount != 0)) || bForceILBlock)
+              if((!(packetDelaySlot2.packetInfo & PACKETINFO_NOP) && (packetDelaySlot2.nuanceCount != 0)) || bAddNOPDelaySlots)
               {
                 AddPacketToList(packetDelaySlot2,numPackets);              
-                const bool bPacketAllowsNativeCode = AddInstructionsToList(packetDelaySlot2,&packets[numPackets],numInstructions,bForceILBlock);
+                const bool bPacketAllowsNativeCode = AddInstructionsToList(packetDelaySlot2,&packets[numPackets],numInstructions,bAddNOPDelaySlots);
                 bCanEmitNativeCode = bCanEmitNativeCode && bPacketAllowsNativeCode;
                 numInstructions += (packetDelaySlot2.nuanceCount + 2);
                 numPackets++;
