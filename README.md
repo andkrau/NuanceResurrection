@@ -557,7 +557,7 @@ Where `<type>` can be:
 
 - **KEY** - Must be `0`
 - **JOYBUT** - Must be `0`
-- **JOYAXIS** - `0` = axis min direction, `1` = axis max direction
+- **JOYAXIS** - `0` = axis min direction, `1` = axis max direction (except for analog axes: up to 128)
 - **JOYPOV** - `0` = up, `1` = right, `2` = down, `3` = left.
 
 To figure which buttons/controls are which, you can use the "Properties"
@@ -572,6 +572,15 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 ## History
 
 **version 0.6.8:**
+- Various libretro related enhancements/fixes (audio buffering, black screen fix, arm build support (which results in Android, macOS, tvOS builds))
+- Optimize BDMA8 16<->32bit conversions
+- Fix bug in JIT version of BUTT instruction
+- Fix bug in JIT versions of MUL_SV... with >>svshift
+- Fix regression in Y color saturation (negative Y now 0 again, as intended)
+- Fix video channels stepping of framebuffer rows (now uses the (clamped) DMA-flags width)
+- Properly report the analog stick axes: now reports -128..127 instead of -1/0/+1
+- Add [StartFullscreen] option to nuance.cfg
+- Clang/GCC builds now enforce SSSE3
 
 **05/30/2026 version 0.6.7:**
 - FINALLY, T3K can be played with no hangs on music transitions, and with proper music looping!
