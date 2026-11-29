@@ -13,16 +13,21 @@
 
 extern NuonEnvironment nuonEnv;
 
-// Load a bank pointer from bankPtrTable[ebx] into RBX/EBX.
+// Load a bank pointer from bankPtrTable[ebx] into RBX/EBX, first ANDing the
+// address in addrReg with the bank's mask (bankMaskTable[ebx]), so the offset
+// stays inside the bank as in GetPointerToMemory.
 // EBX contains bank_index * 4 (from shr 26; and 0x3C).
 // On 32-bit: mov ebx, [bankPtrTable + ebx*1] (4-byte pointer entries)
 // On 64-bit: mov r15, bankPtrTable; mov rbx, [r15 + rbx*2] (8-byte pointer entries, scale 2)
-static inline void Emit_LoadBankPtr(EmitterVariables * const vars)
+static inline void Emit_LoadBankPtr(EmitterVariables * const vars, const x86Reg addrReg)
 {
   NativeCodeCache& cc = vars->mpe->nativeCodeCache;
 #ifdef USE_ASMJIT
   if (cc.asmjitAs) {
     auto& a = *cc.asmjitAs;
+    // addrReg &= bankMaskTable[index] (4-byte entries, ebx = index*4)
+    a.mov(asmjit::x86::r15, (uint64_t)(uintptr_t)vars->mpe->bankMaskTable);
+    a.and_(NuanceJit::toGp32(addrReg), asmjit::x86::dword_ptr(asmjit::x86::r15, asmjit::x86::rbx));
     // Load 64-bit table address into R15
     a.mov(asmjit::x86::r15, (uint64_t)(uintptr_t)vars->mpe->bankPtrTable);
     // Load 64-bit pointer: bankPtrTable[index] where index = ebx*4, scale=2 -> byte offset = ebx*4*2 = ebx*8
@@ -33,6 +38,7 @@ static inline void Emit_LoadBankPtr(EmitterVariables * const vars)
   // 32-bit: entries are 4 bytes, ebx has index*4, scale=1 -> byte offset = index*4
   // The absolute address is emitted as a 32-bit displacement, so the pointer is
   // truncated on purpose. Say so through uintptr_t: a direct pointer-to-int32 cast errors on clang otherwise
+  cc.X86Emit_ANDMR(addrReg, x86BaseReg::x86BaseReg_ebx, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, (int32)(uintptr_t)vars->mpe->bankMaskTable);
   cc.X86Emit_MOVMR(x86Reg::x86Reg_ebx, x86BaseReg::x86BaseReg_ebx, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, (int32)(uintptr_t)vars->mpe->bankPtrTable);
 }
 
@@ -177,7 +183,7 @@ void Emit_LoadByteLinear(EmitterVariables * const vars, const Nuance &nuance)
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx, 26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C, x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ebp, x86BaseReg::x86BaseReg_eax, x86IndexReg::x86IndexReg_ebx);
   vars->mpe->nativeCodeCache.X86Emit_SHLIR(x86Reg::x86Reg_ebp, 24);
@@ -214,7 +220,7 @@ void Emit_LoadByteBilinearXY(EmitterVariables * const vars, const Nuance &nuance
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx, 26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C, x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ebp, x86BaseReg::x86BaseReg_eax, x86IndexReg::x86IndexReg_ebx);
   vars->mpe->nativeCodeCache.X86Emit_SHLIR(x86Reg::x86Reg_ebp, 24);
@@ -251,7 +257,7 @@ void Emit_LoadByteBilinearUV(EmitterVariables * const vars, const Nuance &nuance
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx, 26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C, x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ebp, x86BaseReg::x86BaseReg_eax, x86IndexReg::x86IndexReg_ebx);
   vars->mpe->nativeCodeCache.X86Emit_SHLIR(x86Reg::x86Reg_ebp, 24);
@@ -291,7 +297,7 @@ void Emit_LoadWordLinear(EmitterVariables * const vars, const Nuance &nuance)
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx, 26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C, x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFE, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ebp, x86BaseReg::x86BaseReg_eax, x86IndexReg::x86IndexReg_ebx);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0xFFFF, x86Reg::x86Reg_ebp);
@@ -329,7 +335,7 @@ void Emit_LoadWordBilinearXY(EmitterVariables * const vars, const Nuance &nuance
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx, 26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C, x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ebp, x86BaseReg::x86BaseReg_eax, x86IndexReg::x86IndexReg_ebx);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0xFFFF, x86Reg::x86Reg_ebp);
@@ -367,7 +373,7 @@ void Emit_LoadWordBilinearUV(EmitterVariables * const vars, const Nuance &nuance
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx, 26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C, x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ebp, x86BaseReg::x86BaseReg_eax, x86IndexReg::x86IndexReg_ebx);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0xFFFF, x86Reg::x86Reg_ebp);
@@ -429,7 +435,7 @@ void Emit_LoadScalarLinear(EmitterVariables * const vars, const Nuance &nuance)
   vars->mpe->nativeCodeCache.SetLabelPointer(l_not_control_reg);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFC, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ebp, x86BaseReg::x86BaseReg_eax, x86IndexReg::x86IndexReg_ebx);
   vars->mpe->nativeCodeCache.X86Emit_BSWAP(x86Reg::x86Reg_ebp);
@@ -466,7 +472,7 @@ void Emit_LoadScalarBilinearXY(EmitterVariables * const vars, const Nuance &nuan
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ebp, x86BaseReg::x86BaseReg_eax, x86IndexReg::x86IndexReg_ebx);
   vars->mpe->nativeCodeCache.X86Emit_BSWAP(x86Reg::x86Reg_ebp);
@@ -501,7 +507,7 @@ void Emit_LoadScalarBilinearUV(EmitterVariables * const vars, const Nuance &nuan
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ebp, x86BaseReg::x86BaseReg_eax, x86IndexReg::x86IndexReg_ebx);
   vars->mpe->nativeCodeCache.X86Emit_BSWAP(x86Reg::x86Reg_ebp);
@@ -560,7 +566,7 @@ void Emit_LoadShortVectorLinear(EmitterVariables * const vars, const Nuance &nua
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFF8, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_eax, x86Reg::x86Reg_ebx);
@@ -610,7 +616,7 @@ void Emit_LoadShortVectorBilinearXY(EmitterVariables * const vars, const Nuance 
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_eax, x86Reg::x86Reg_ebx);
@@ -660,7 +666,7 @@ void Emit_LoadShortVectorBilinearUV(EmitterVariables * const vars, const Nuance 
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_eax, x86Reg::x86Reg_ebx);
@@ -742,7 +748,7 @@ void Emit_LoadVectorLinear(EmitterVariables * const vars, const Nuance &nuance)
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFF0, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ecx, x86BaseReg::x86BaseReg_eax, x86IndexReg::x86IndexReg_ebx, x86ScaleVal::x86Scale_1, 0);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_edx, x86BaseReg::x86BaseReg_eax, x86IndexReg::x86IndexReg_ebx, x86ScaleVal::x86Scale_1, 4);
@@ -788,7 +794,7 @@ void Emit_LoadVectorBilinearXY(EmitterVariables * const vars, const Nuance &nuan
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ecx, x86BaseReg::x86BaseReg_eax, x86IndexReg::x86IndexReg_ebx, x86ScaleVal::x86Scale_1, 0);
@@ -833,7 +839,7 @@ void Emit_LoadVectorBilinearUV(EmitterVariables * const vars, const Nuance &nuan
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ecx, x86BaseReg::x86BaseReg_eax, x86IndexReg::x86IndexReg_ebx, x86ScaleVal::x86Scale_1, 0);
@@ -897,7 +903,7 @@ void Emit_LoadPixelLinear(EmitterVariables * const vars, const Nuance &nuance)
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_edx);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_edx);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_edx);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_edx, x86Reg::x86Reg_ebx); // edx passed in below
@@ -923,7 +929,7 @@ void Emit_LoadPixelZLinear(EmitterVariables * const vars, const Nuance &nuance)
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_edx);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_edx);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_edx);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_edx, x86Reg::x86Reg_ebx); // edx passed in below
@@ -964,7 +970,7 @@ void Emit_LoadPixelBilinearUV(EmitterVariables * const vars, const Nuance &nuanc
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_eax, x86Reg::x86Reg_ebx);
@@ -1005,7 +1011,7 @@ void Emit_LoadPixelZBilinearUV(EmitterVariables * const vars, const Nuance &nuan
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_eax, x86Reg::x86Reg_ebx);
@@ -1047,7 +1053,7 @@ void Emit_LoadPixelBilinearXY(EmitterVariables * const vars, const Nuance &nuanc
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_eax, x86Reg::x86Reg_ebx);
@@ -1088,7 +1094,7 @@ void Emit_LoadPixelZBilinearXY(EmitterVariables * const vars, const Nuance &nuan
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_eax, x86Reg::x86Reg_ebx);
@@ -1169,7 +1175,7 @@ void Emit_StoreScalarLinear(EmitterVariables * const vars, const Nuance &nuance)
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0xFFF00000, x86Reg::x86Reg_ebx);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFC, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ebp, srcRegReadBaseReg, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, srcRegDisp);
@@ -1207,7 +1213,7 @@ void Emit_StoreScalarBilinearXY(EmitterVariables * const vars, const Nuance &nua
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx,x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ebp, srcRegReadBaseReg, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, srcRegDisp);
@@ -1243,7 +1249,7 @@ void Emit_StoreScalarBilinearUV(EmitterVariables * const vars, const Nuance &nua
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx,x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ebp, srcRegReadBaseReg, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, srcRegDisp);
@@ -1304,7 +1310,7 @@ void Emit_StoreShortVectorLinear(EmitterVariables * const vars, const Nuance &nu
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx,x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFF8, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_eax, x86Reg::x86Reg_ebx);
@@ -1353,7 +1359,7 @@ void Emit_StoreShortVectorBilinearXY(EmitterVariables * const vars, const Nuance
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFC, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ecx, srcRegReadBaseReg_0, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, srcRegDisp);
@@ -1401,7 +1407,7 @@ void Emit_StoreShortVectorBilinearUV(EmitterVariables * const vars, const Nuance
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx,x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFC, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ecx, srcRegReadBaseReg_0, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, srcRegDisp);
@@ -1489,7 +1495,7 @@ void Emit_StoreVectorLinear(EmitterVariables * const vars, const Nuance &nuance)
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0xFFF00000, x86Reg::x86Reg_ebx);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFF0, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ecx, srcRegReadBaseReg_0, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, srcRegDisp);
@@ -1556,7 +1562,7 @@ void Emit_StoreVectorBilinearXY(EmitterVariables * const vars, const Nuance &nua
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx,x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ecx, srcRegReadBaseReg_0, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, srcRegDisp);
@@ -1604,7 +1610,7 @@ void Emit_StoreVectorBilinearUV(EmitterVariables * const vars, const Nuance &nua
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx,x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_MOVMR(x86Reg::x86Reg_ecx, srcRegReadBaseReg_0, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, srcRegDisp);
@@ -1656,7 +1662,7 @@ void Emit_StorePixelLinear(EmitterVariables * const vars, const Nuance &nuance)
 
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_edx);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_edx);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_edx, x86Reg::x86Reg_ebx); // edx passed in below
@@ -1684,7 +1690,7 @@ void Emit_StorePixelZLinear(EmitterVariables * const vars, const Nuance &nuance)
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx, 26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C, x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_eax, x86Reg::x86Reg_ebx);
 
@@ -1724,7 +1730,7 @@ void Emit_StorePixelBilinearUV(EmitterVariables * const vars, const Nuance &nuan
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx,x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_eax, x86Reg::x86Reg_ebx);
 
@@ -1764,7 +1770,7 @@ void Emit_StorePixelZBilinearUV(EmitterVariables * const vars, const Nuance &nua
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx,x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_eax, x86Reg::x86Reg_ebx);
@@ -1805,7 +1811,7 @@ void Emit_StorePixelBilinearXY(EmitterVariables * const vars, const Nuance &nuan
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx,x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
 
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_eax, x86Reg::x86Reg_ebx);
@@ -1846,7 +1852,7 @@ void Emit_StorePixelZBilinearXY(EmitterVariables * const vars, const Nuance &nua
   vars->mpe->nativeCodeCache.X86Emit_MOVRR(x86Reg::x86Reg_ebx,x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_SHRIR(x86Reg::x86Reg_ebx,26);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x3C,x86Reg::x86Reg_ebx);
-  Emit_LoadBankPtr(vars);
+  Emit_LoadBankPtr(vars, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x007FFFFF, x86Reg::x86Reg_eax);
   vars->mpe->nativeCodeCache.X86Emit_ADDRR64(x86Reg::x86Reg_eax, x86Reg::x86Reg_ebx);
 
