@@ -315,9 +315,15 @@ void retro_init(void)
 // MPEs mostly split as: MPE3 runs the game and hands work to MPE1 and MPE2
 // over the commbus (a few packets a frame), MPE1 and MPE2 render and DMA
 // their results to main memory, MPE0 does sound; MPE1 and MPE2 take about
-// three quarters of the emulation time. With the option on, MPE1 and MPE2
-// each run on a thread of their own, in slices of MPE_SLICE steps, beside
-// MPE3 and MPE0 on the frontend's thread. Between slices all four stop:
+// three quarters of the emulation time. With the option on, two threads run
+// them in slices of MPE_SLICE steps: one MPE1 and MPE3, the other MPE2 and
+// MPE0, each pair in the single loop's order, while the frontend's thread
+// waits. MPE3 stays with MPE1 because Merlin Racing hangs at its first logo
+// when they run apart (it needs them interleaved more finely than a slice),
+// and with the frontend's thread only waiting, two fast cores carry all the
+// work (on a big.LITTLE CPU, MPE3 on the frontend's thread put a slow core
+// in the way: about 1.6x against 2.6x with both pairs on the big cores).
+// Between slices all four stop:
 // the commbus delivers its packets, and the timers, video and audio run, as
 // they touch every MPE. Within a slice the MPEs share only main memory
 // (DMA), as on the real machine, but the order of their accesses within a
@@ -330,7 +336,7 @@ static bool opt_mpe_threads;
 
 struct MpeWorker {
     std::thread thread;
-    int mpe = 0;
+    uint32 mask = 0; // the MPEs this thread runs, bit i = MPE i
     int cpu = -1; // core the thread is pinned to, -1 = left to the system
     std::atomic<uint32> go{0}, done{0};
 };
@@ -393,6 +399,14 @@ static void mpe_workers_pick_cpus() {}
 static void mpe_worker_pin(const MpeWorker*) {}
 #endif
 
+// one step of the MPEs in mask, in the single loop's order (3 to 0)
+static inline void mpe_step(uint32 mask)
+{
+    for (int i = 3; i >= 0; --i)
+        if ((mask & (1u << i)) && (i != 3 || nuonEnv.MPE3wait_fieldCounter == 0))
+            nuonEnv.mpe[i].FetchDecodeExecute();
+}
+
 static void mpe_worker_main(MpeWorker* w)
 {
     mpe_worker_pin(w);
@@ -410,9 +424,8 @@ static void mpe_worker_main(MpeWorker* w)
         }
         idle = 0;
         seen = g;
-        MPE& m = nuonEnv.mpe[w->mpe];
         for (uint32 k = 0; k < MPE_SLICE; ++k)
-            m.FetchDecodeExecute();
+            mpe_step(w->mask);
         w->done.store(g, std::memory_order_release);
     }
 }
@@ -424,16 +437,16 @@ static void mpe_workers_start()
     mpe_workers[0].cpu = mpe_workers[1].cpu = -1;
     mpe_workers_pick_cpus();
     for (int i = 0; i < 2; ++i) {
-        mpe_workers[i].mpe = 1 + i;
+        mpe_workers[i].mask = i == 0 ? (1u << 1) | (1u << 3) : (1u << 2) | (1u << 0);
         mpe_workers[i].go = 0;
         mpe_workers[i].done = 0;
         mpe_workers[i].thread = std::thread(mpe_worker_main, &mpe_workers[i]);
     }
     mpe_workers_running = true;
     if (mpe_workers[0].cpu >= 0)
-        log_printf("libretro: MPE1 and MPE2 run on threads of their own, on cores %d and %d\n", mpe_workers[0].cpu, mpe_workers[1].cpu);
+        log_printf("libretro: MPE1+MPE3 and MPE2+MPE0 run on threads of their own, on cores %d and %d\n", mpe_workers[0].cpu, mpe_workers[1].cpu);
     else
-        log_printf("libretro: MPE1 and MPE2 run on threads of their own\n");
+        log_printf("libretro: MPE1+MPE3 and MPE2+MPE0 run on threads of their own\n");
 }
 
 static void mpe_workers_stop()
@@ -445,17 +458,12 @@ static void mpe_workers_stop()
     mpe_workers_running = false;
 }
 
-// one slice: MPE1 and MPE2 on their threads, MPE3 and MPE0 here, then the
+// one slice: the two threads run their MPEs while this one waits, then the
 // commbus delivers what was sent during the slice
 static void mpe_run_slice()
 {
     for (auto& w : mpe_workers)
         w.go.fetch_add(1, std::memory_order_release);
-    for (uint32 k = 0; k < MPE_SLICE; ++k) {
-        if (nuonEnv.MPE3wait_fieldCounter == 0)
-            nuonEnv.mpe[3].FetchDecodeExecute();
-        nuonEnv.mpe[0].FetchDecodeExecute();
-    }
     for (auto& w : mpe_workers)
         for (uint32 spin = 0; w.done.load(std::memory_order_acquire) != w.go.load(std::memory_order_relaxed); ++spin) {
             if (spin < MPE_SPIN) cpu_relax();
