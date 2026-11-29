@@ -1045,6 +1045,9 @@ static void ApplyControllerState(const unsigned int controllerIdx, const uint16 
     if (controller)
     {
         controller[controllerIdx].buttons = SwapBytes(buttons);
+        // Analog stick (see InputManager.h)
+        controller[controllerIdx].d1.xAxis = g_joyAnalogX;
+        controller[controllerIdx].d2.yAxis = g_joyAnalogY;
     }
 }
 

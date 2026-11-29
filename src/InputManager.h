@@ -6,6 +6,11 @@
 #include <windows.h>
 #include <tchar.h>
 
+// Analog stick of the polled joystick, -128..127, up = positive.
+// Written by InputManager::UpdateState(), copied into the NUON controller block
+// (d1.xAxis / d2.yAxis) by the applyControllerState callback.
+extern volatile int8 g_joyAnalogX, g_joyAnalogY;
+
 struct Joystick
 {
   GUID guid;

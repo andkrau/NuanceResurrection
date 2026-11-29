@@ -12,6 +12,9 @@
 
 extern NuonEnvironment nuonEnv;
 
+// Last analog stick position of the polled joystick (see InputManager.h)
+volatile int8 g_joyAnalogX = 0, g_joyAnalogY = 0;
+
 InputManager::~InputManager() {}
 
 class InputManagerImpl final : public InputManager
@@ -91,14 +94,15 @@ BOOL CALLBACK InputManagerImpl::EnumJoystickObjectsCallback(const DIDEVICEOBJECT
     _tcscat_s(objMsg, _countof(objMsg), pDi8DevObj->tszName);
     MessageBox(nullptr, objMsg, "Button found", MB_ICONINFORMATION);*/
 
-    // XXX Hack: Force axis to trinary values (-1, 0, 1)
+    // Axes report -128..127 (was forced to -1, 0, 1). X/Y feed the NUON
+    // analog stick; every axis still acts as a digital min/max "button" past half travel.
     DIPROPRANGE propRange = {};
     propRange.diph.dwSize = sizeof(propRange);
     propRange.diph.dwHeaderSize = sizeof(propRange.diph);
     propRange.diph.dwHow = DIPH_BYID;
     propRange.diph.dwObj = pDi8DevObj->dwType;
-    propRange.lMin = -1;
-    propRange.lMax = 1;
+    propRange.lMin = -128;
+    propRange.lMax = 127;
 
     const HRESULT hr = md->pDi8Dev->SetProperty(DIPROP_RANGE, &propRange.diph);
 
@@ -325,7 +329,10 @@ void InputManagerImpl::UpdateState(CONTROLLER_CALLBACK applyState, ANYPRESSED_CA
   LPDIRECTINPUTDEVICE8 pJoy = pGrabbedJoy ? pGrabbedJoy : pJoystick1;
 
   if (!pJoy)
+  {
+    g_joyAnalogX = g_joyAnalogY = 0;
     return;
+  }
 
   DIJOYSTATE2 js;
   HRESULT hr;
@@ -340,6 +347,14 @@ void InputManagerImpl::UpdateState(CONTROLLER_CALLBACK applyState, ANYPRESSED_CA
     InputType type;
     int idx;
     int subIdx;
+
+    // Analog stick for the NUON controller (DirectInput Y grows downwards;
+    // NUON's yAxis is taken as up = positive)
+    {
+      const LONG x = js.lX, y = -js.lY;
+      g_joyAnalogX = (int8)(x < -128 ? -128 : x > 127 ? 127 : x);
+      g_joyAnalogY = (int8)(y < -128 ? -128 : y > 127 ? 127 : y);
+    }
 
 #define DO_CTRLR1()                                                                             \
   do {                                                                                          \
@@ -449,20 +464,16 @@ void InputManagerImpl::UpdateState(CONTROLLER_CALLBACK applyState, ANYPRESSED_CA
     LONG* pAxis;
     for (idx = 0, pAxis = &js.lX; &pAxis[idx] < &js.rglSlider[_countof(js.rglSlider)]; idx++)
     {
-      // type = JOYAXIS, index = i, subIndex = MIN->0, MAX->1
-      switch (pAxis[idx]) {
-      case -1:
+      // type = JOYAXIS, index = i, subIndex = MIN->0, MAX->1 (past half travel)
+      if (pAxis[idx] <= -64) {
         subIdx = 0;
         DO_CTRLR1();
         DO_ANYPRESSED();
-        break;
-      case 1:
+      }
+      else if (pAxis[idx] >= 64) {
         subIdx = 1;
         DO_CTRLR1();
         DO_ANYPRESSED();
-        break;
-      default:
-        break;
       }
     }
     memcpy_s(&axisLastState[0][0], sizeof(axisLastState), &axisState[0][0], sizeof(axisState));
