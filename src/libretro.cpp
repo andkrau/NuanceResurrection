@@ -12,6 +12,10 @@
 #include <chrono>
 #include <thread>
 #include <atomic>
+#if defined(__linux__) || defined(__ANDROID__)
+#include <sched.h>
+#include <algorithm>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 #include "gl_headers.h"
@@ -327,6 +331,7 @@ static bool opt_mpe_threads;
 struct MpeWorker {
     std::thread thread;
     int mpe = 0;
+    int cpu = -1; // core the thread is pinned to, -1 = left to the system
     std::atomic<uint32> go{0}, done{0};
 };
 static MpeWorker mpe_workers[2];
@@ -342,16 +347,64 @@ static inline void cpu_relax()
 #endif
 }
 
+// Waiting for the other threads between slices: spin only briefly, then
+// yield, so a thread that shares its core with the one it waits for (the
+// system may put two of them on one core) hands the core over instead of
+// burning the time slice the other thread needs to finish
+static const uint32 MPE_SPIN = 256;
+
+#if defined(__linux__) || defined(__ANDROID__)
+// The cores to pin MPE1's and MPE2's threads to: the two fastest of those
+// the process may run on (by their highest clock, so the big cores of a
+// big.LITTLE CPU), or none with fewer than three, where pinning could only
+// crowd out the frontend's thread
+static void mpe_workers_pick_cpus()
+{
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) return;
+    std::vector<std::pair<long, int>> cpus; // (max clock, cpu)
+    for (int c = 0; c < CPU_SETSIZE; ++c) {
+        if (!CPU_ISSET(c, &allowed)) continue;
+        long khz = 0;
+        char path[96];
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
+        if (FILE* f = fopen(path, "r")) { if (fscanf(f, "%ld", &khz) != 1) khz = 0; fclose(f); }
+        cpus.push_back({khz, c});
+    }
+    if (cpus.size() < 3) return;
+    // fastest first; among equals the higher numbers, as big cores usually come last
+    std::sort(cpus.begin(), cpus.end(), [](const std::pair<long, int>& a, const std::pair<long, int>& b) {
+        return a.first != b.first ? a.first > b.first : a.second > b.second; });
+    mpe_workers[0].cpu = cpus[0].second;
+    mpe_workers[1].cpu = cpus[1].second;
+}
+
+static void mpe_worker_pin(const MpeWorker* w)
+{
+    if (w->cpu < 0) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(w->cpu, &set);
+    sched_setaffinity(0, sizeof(set), &set); // 0: the calling thread
+}
+#else
+static void mpe_workers_pick_cpus() {}
+static void mpe_worker_pin(const MpeWorker*) {}
+#endif
+
 static void mpe_worker_main(MpeWorker* w)
 {
+    mpe_worker_pin(w);
     uint32 seen = 0, idle = 0;
     while (!mpe_workers_quit.load(std::memory_order_relaxed)) {
         const uint32 g = w->go.load(std::memory_order_acquire);
         if (g == seen) {
-            // between frames the frontend sleeps: spin a while, then yield,
-            // then sleep, so an idle core costs nothing
-            if (++idle < 20000) cpu_relax();
-            else if (idle < 40000) std::this_thread::yield();
+            // within a frame the next slice comes within microseconds: spin
+            // briefly, then yield; between frames the frontend sleeps, so
+            // after a while sleep, and an idle core costs nothing
+            if (++idle < MPE_SPIN) cpu_relax();
+            else if (idle < 20000) std::this_thread::yield();
             else std::this_thread::sleep_for(std::chrono::microseconds(100));
             continue;
         }
@@ -368,6 +421,8 @@ static void mpe_workers_start()
 {
     if (mpe_workers_running) return;
     mpe_workers_quit = false;
+    mpe_workers[0].cpu = mpe_workers[1].cpu = -1;
+    mpe_workers_pick_cpus();
     for (int i = 0; i < 2; ++i) {
         mpe_workers[i].mpe = 1 + i;
         mpe_workers[i].go = 0;
@@ -375,7 +430,10 @@ static void mpe_workers_start()
         mpe_workers[i].thread = std::thread(mpe_worker_main, &mpe_workers[i]);
     }
     mpe_workers_running = true;
-    log_printf("libretro: MPE1 and MPE2 run on threads of their own\n");
+    if (mpe_workers[0].cpu >= 0)
+        log_printf("libretro: MPE1 and MPE2 run on threads of their own, on cores %d and %d\n", mpe_workers[0].cpu, mpe_workers[1].cpu);
+    else
+        log_printf("libretro: MPE1 and MPE2 run on threads of their own\n");
 }
 
 static void mpe_workers_stop()
@@ -399,8 +457,10 @@ static void mpe_run_slice()
         nuonEnv.mpe[0].FetchDecodeExecute();
     }
     for (auto& w : mpe_workers)
-        while (w.done.load(std::memory_order_acquire) != w.go.load(std::memory_order_relaxed))
-            cpu_relax();
+        for (uint32 spin = 0; w.done.load(std::memory_order_acquire) != w.go.load(std::memory_order_relaxed); ++spin) {
+            if (spin < MPE_SPIN) cpu_relax();
+            else std::this_thread::yield();
+        }
     // the count of pending sends was updated from several threads: take it
     // from the MPEs' transmit buffers instead, then deliver, one packet per
     // call, as many as went out
