@@ -67,6 +67,12 @@ enum retro_hw_context_type {
 #define RETRO_ENVIRONMENT_GET_OVERSCAN              2
 #define RETRO_ENVIRONMENT_GET_CAN_DUPE              3
 #define RETRO_ENVIRONMENT_SET_MESSAGE               6
+/* const struct retro_message * -- the message RETRO_ENVIRONMENT_SET_MESSAGE shows */
+struct retro_message
+{
+   const char *msg;        /* Message to be displayed. */
+   unsigned    frames;     /* Duration in frames of message. */
+};
 #define RETRO_ENVIRONMENT_SHUTDOWN                   7
 #define RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL      8
 #define RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY        9
