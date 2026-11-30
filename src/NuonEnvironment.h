@@ -274,6 +274,8 @@ public:
 
   bool bStartFullscreen; // go fullscreen when a program is loaded from the command line
 
+  bool bAlwaysOnTop; // keep the display window above all other windows once a program is loaded
+
   FILE *debugLogFile;
 
   char** kprintRingBuffer;
