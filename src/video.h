@@ -105,6 +105,8 @@ void VidSetBorderColor(MPE &mpe);
 void VidSetCLUTRange(MPE &mpe);
 void InitializeColorSpaceTables();
 void RenderVideo(int width, int height);
+// When set, RenderVideo keeps the picture at 4:3, centred, with black bars in a window or screen of any other shape
+extern bool bVideoKeep4x3;
 #ifdef LIBRETRO
 void VideoDebugState(char *out, size_t size);
 #endif

@@ -33,6 +33,7 @@ public:
   int fullScreenWidth, fullScreenHeight;
   volatile bool bVisible;
   bool bFullScreen;
+  bool bLockAspect = false; // keep the client area 4:3 when the window is resized or maximized
 
   GLWindow();
   ~GLWindow();
