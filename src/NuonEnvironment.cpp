@@ -16,6 +16,9 @@
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
 #include "byteswap.h"
+#include <cctype>
+#include <cstdlib>
+#include <string>
 
 #ifndef LIBRETRO
 // Standalone only: in the libretro core RetroArch owns audio output, retro_run
@@ -486,6 +489,13 @@ void NuonEnvironment::Init()
 
   bLockAspect4x3 = false;
 
+  windowWidth = 0;
+  windowHeight = 0;
+  windowX = 0;
+  windowY = 0;
+  bWindowPosValid = false;
+  bRememberWindow = false;
+
   bUseCRTshader = true;
 
   bStartFullscreen = true;
@@ -802,6 +812,114 @@ ConfigTokenType NuonEnvironment::ReadConfigLine(FILE *file, char buf[1025])
   }
 }
 
+// Parses "<int><sep><int>", e.g. "960x720" or "100,-20"
+static bool ParseIntPair(const char* str, const char sep, int& a, int& b)
+{
+  char* end;
+  const long v0 = strtol(str, &end, 10);
+  if ((end == str) || (tolower((unsigned char)*end) != sep))
+    return false;
+  const char* const str2 = end + 1;
+  const long v1 = strtol(str2, &end, 10);
+  if ((end == str2) || (*end != '\0'))
+    return false;
+  a = (int)v0;
+  b = (int)v1;
+  return true;
+}
+
+// Sets the value of [section] in the text of a cfg file: replaces the first non-empty
+// line after the section header, or inserts one if that line is a comment or another
+// section. A missing section is appended at the end.
+static void SetConfigValue(std::string& text, const char* const section, const char* const value, const char* const nl)
+{
+  const std::string header = std::string("[") + section + "]";
+  size_t lineStart = 0;
+  while (lineStart < text.size())
+  {
+    size_t lineEnd = text.find('\n', lineStart);
+    if (lineEnd == std::string::npos)
+      lineEnd = text.size();
+    std::string line = text.substr(lineStart, lineEnd - lineStart);
+    while (!line.empty() && isspace((unsigned char)line.back()))
+      line.pop_back();
+    const size_t first = line.find_first_not_of(" \t");
+    if ((first != std::string::npos) && !_stricmp(line.c_str() + first, header.c_str()))
+    {
+      size_t valueStart = (lineEnd < text.size()) ? lineEnd + 1 : text.size();
+      if (lineEnd == text.size())
+      {
+        text += nl;
+        valueStart = text.size();
+      }
+      // Skip empty lines, as ReadConfigLine does
+      size_t pos = valueStart;
+      while (pos < text.size())
+      {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos)
+          end = text.size();
+        const std::string l = text.substr(pos, end - pos);
+        const size_t f = l.find_first_not_of(" \t\r");
+        if (f != std::string::npos)
+        {
+          if ((l[f] != '[') && (l[f] != ';'))
+          {
+            size_t valueEnd = end;
+            if ((valueEnd > pos) && (text[valueEnd - 1] == '\r'))
+              valueEnd--;
+            text.replace(pos, valueEnd - pos, value);
+            return;
+          }
+          break;
+        }
+        pos = (end < text.size()) ? end + 1 : text.size();
+      }
+      text.insert(valueStart, std::string(value) + nl);
+      return;
+    }
+    lineStart = lineEnd + 1;
+  }
+
+  if (!text.empty() && (text.back() != '\n'))
+    text += nl;
+  text += nl + header + nl + value + nl;
+}
+
+bool NuonEnvironment::SaveWindowGeometry(const int width, const int height, const int x, const int y)
+{
+  windowWidth = width;
+  windowHeight = height;
+  windowX = x;
+  windowY = y;
+  bWindowPosValid = true;
+
+  // Only these two values change; the rest of the file (comments, order) stays as it is
+  std::string text;
+  FILE* file;
+  if (fopen_s(&file, cfgFileName.c_str(), "rb") == 0)
+  {
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), file)) > 0)
+      text.append(buf, n);
+    fclose(file);
+  }
+  const char* const nl = (text.find("\r\n") != std::string::npos) ? "\r\n" : "\n";
+
+  char value[32];
+  snprintf(value, sizeof(value), "%dx%d", width, height);
+  SetConfigValue(text, "WindowSize", value, nl);
+  snprintf(value, sizeof(value), "%d,%d", x, y);
+  SetConfigValue(text, "WindowPosition", value, nl);
+
+  if (fopen_s(&file, cfgFileName.c_str(), "wb") != 0)
+    return false;
+  const bool ok = fwrite(text.data(), 1, text.size(), file) == text.size();
+  fclose(file);
+  return ok;
+}
+
 bool NuonEnvironment::SaveConfigFile(const char* const fileName)
 {
   FILE* configFile;
@@ -838,6 +956,21 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
 
   fprintf_s(configFile, "[LockAspect4x3]\n");
   fprintf_s(configFile, "%s\n\n", bLockAspect4x3 ? "Enabled" : "Disabled");
+
+  if (windowWidth > 0)
+  {
+    fprintf_s(configFile, "[WindowSize]\n");
+    fprintf_s(configFile, "%dx%d\n\n", windowWidth, windowHeight);
+  }
+
+  if (bWindowPosValid)
+  {
+    fprintf_s(configFile, "[WindowPosition]\n");
+    fprintf_s(configFile, "%d,%d\n\n", windowX, windowY);
+  }
+
+  fprintf_s(configFile, "[RememberWindow]\n");
+  fprintf_s(configFile, "%s\n\n", bRememberWindow ? "Enabled" : "Disabled");
 
   fprintf_s(configFile, "[UseCRTshader]\n");
   fprintf_s(configFile, "%s\n\n", bUseCRTshader ? "Enabled" : "Disabled");
@@ -1016,6 +1149,29 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           tokenType = ReadConfigLine(configFile,line);
           ReplaceNewline(line, 0, 1024);
           bLockAspect4x3 = !_stricmp(line,"Enabled");
+        }
+        else if(_strnicmp(&line[1],"WindowSize]",sizeof("WindowSize]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          int w, h;
+          if (ParseIntPair(line, 'x', w, h) && (w >= 64) && (h >= 48) && (w <= 16384) && (h <= 16384))
+          {
+            windowWidth = w;
+            windowHeight = h;
+          }
+        }
+        else if(_strnicmp(&line[1],"WindowPosition]",sizeof("WindowPosition]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          bWindowPosValid = ParseIntPair(line, ',', windowX, windowY);
+        }
+        else if(_strnicmp(&line[1],"RememberWindow]",sizeof("RememberWindow]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          bRememberWindow = !_stricmp(line,"Enabled");
         }
         else if(_strnicmp(&line[1],"UseCRTshader]",sizeof("UseCRTshader]")) == 0)
         {

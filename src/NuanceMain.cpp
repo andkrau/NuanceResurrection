@@ -1086,6 +1086,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
   display.paintHandler = OnDisplayPaint;
   display.bLockAspect = nuonEnv.bLockAspect4x3;
   bVideoKeep4x3 = nuonEnv.bLockAspect4x3;
+  if(nuonEnv.windowWidth > 0)
+  {
+    display.clientWidth = nuonEnv.windowWidth;
+    display.clientHeight = nuonEnv.windowHeight; // replaced by width*3/4 with [LockAspect4x3]
+  }
+  if(nuonEnv.bWindowPosValid)
+  {
+    display.x = nuonEnv.windowX;
+    display.y = nuonEnv.windowY;
+  }
 
   display.Create();
   while (!display.bVisible) {}
@@ -1315,6 +1325,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 /********************************************************************
 CLEANUP AND APPLICATION SHUTDOWN CODE
 ********************************************************************/
+
+  if(nuonEnv.bRememberWindow)
+  {
+    int w, h, x, y;
+    display.GetNormalGeometry(w, h, x, y);
+    nuonEnv.SaveWindowGeometry(w, h, x, y);
+  }
 
   ShowWindow(hDlg,FALSE);
   ShowWindow(hStatusDlg,FALSE);

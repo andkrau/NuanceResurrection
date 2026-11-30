@@ -87,6 +87,35 @@ void GLWindow::OnResize(int _width, int _height)
   }
 }
 
+void GLWindow::GetNormalGeometry(int& clientW, int& clientH, int& clientX, int& clientY) const
+{
+  RECT frame = {0, 0, 0, 0};
+  AdjustWindowRectEx(&frame, windowStyle, 0, windowExtendedStyle);
+
+  if(bFullScreen)
+  {
+    // Saved when fullscreen was entered: the window's outer top left and its client size
+    clientW = restoreWidth;
+    clientH = restoreHeight;
+    clientX = restoreX - frame.left;
+    clientY = restoreY - frame.top;
+    return;
+  }
+
+  WINDOWPLACEMENT wp;
+  wp.length = sizeof(wp);
+  GetWindowPlacement(hWnd, &wp);
+  RECT r = wp.rcNormalPosition; // workspace coordinates: relative to the monitor's work area
+  MONITORINFO mi;
+  mi.cbSize = sizeof(mi);
+  if(GetMonitorInfo(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi))
+    OffsetRect(&r, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
+  clientW = (r.right - r.left) - (frame.right - frame.left);
+  clientH = (r.bottom - r.top) - (frame.bottom - frame.top);
+  clientX = r.left - frame.left;
+  clientY = r.top - frame.top;
+}
+
 void GLWindow::ToggleFullscreen()
 {
   PostMessage(hWnd, WM_TOGGLEFULLSCREEN, 0, 0);
@@ -135,6 +164,14 @@ bool GLWindow::CreateWindowGL()
   RECT windowRect = {x, y, clientWidth + x, clientHeight + y};
 
   AdjustWindowRectEx(&windowRect, windowStyle, 0, windowExtendedStyle);
+  if(!MonitorFromRect(&windowRect, MONITOR_DEFAULTTONULL))
+  {
+    // A configured position that is on no monitor (e.g. one that was disconnected)
+    x = 100;
+    y = 100;
+    windowRect = {x, y, clientWidth + x, clientHeight + y};
+    AdjustWindowRectEx(&windowRect, windowStyle, 0, windowExtendedStyle);
+  }
   restoreX = x;
   restoreY = y;
   restoreWidth = windowRect.right - windowRect.left;
