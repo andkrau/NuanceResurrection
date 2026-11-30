@@ -33,6 +33,7 @@ public:
   int fullScreenWidth, fullScreenHeight;
   volatile bool bVisible;
   bool bFullScreen;
+  bool bAlwaysOnTop = true; // stay topmost when leaving fullscreen
 
   GLWindow();
   ~GLWindow();
