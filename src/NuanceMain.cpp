@@ -504,7 +504,7 @@ bool Load(const char* file = nullptr)
       nuonEnv.mpe[3].Go();
       s_loadedOnce = true;
       UpdateControlPanelDisplay();
-      SetWindowPos(display.hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
+      SetWindowPos(display.hWnd, nuonEnv.bAlwaysOnTop ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
       Run();
       return true;
     }
@@ -1084,6 +1084,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
   display.applyControllerState = ApplyControllerState;
   display.resizeHandler = OnDisplayResize;
   display.paintHandler = OnDisplayPaint;
+  display.bAlwaysOnTop = nuonEnv.bAlwaysOnTop;
 
   display.Create();
   while (!display.bVisible) {}
