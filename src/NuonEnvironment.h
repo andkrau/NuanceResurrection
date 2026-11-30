@@ -97,6 +97,8 @@ public:
   {
     for (size_t i = 0; i < _countof(controller1Mapping); i++)
       controller1Mapping[i] = controllerDefaultMapping[i];
+    controller1AnalogMapping[0] = ControllerButtonMapping(InputManager::JOYAXIS, 0, 1); // X: the first axis, right = positive
+    controller1AnalogMapping[1] = ControllerButtonMapping(InputManager::JOYAXIS, 1, 0); // Y: the second axis, up (its minimum) = positive
   }
 
   void Init();
@@ -198,6 +200,11 @@ public:
   const ControllerButtonMapping& GetMappingForCTRLRBitnum(unsigned int bitnum) const;
   const ControllerButtonMapping& GetDefaultMappingForCTRLRBitnum(unsigned int bitnum) const
   { return controllerDefaultMapping[bitnum & 0xF]; }
+  // Analog stick axes (0 = X, 1 = Y). A JOYAXIS_<axis>_<end> mapping: <end> is the end of the
+  // joystick axis that gives positive values (1 = its maximum, 0 = its minimum); right and up are positive
+  void SetAnalogMapping(unsigned int analogAxis, const ControllerButtonMapping& mapping);
+  const ControllerButtonMapping& GetAnalogMapping(unsigned int analogAxis) const
+  { return controller1AnalogMapping[analogAxis & 1]; }
 
   bool SaveConfigFile(const char* const filename);
 
@@ -282,6 +289,7 @@ private:
 
   ControllerButtonMapping controllerDefaultMapping[16]; // Indixed by CTRLR_BITNUM_* macros from joystick.h
   ControllerButtonMapping controller1Mapping[16];       // dto.
+  ControllerButtonMapping controller1AnalogMapping[2];  // analog stick X, Y
   GUID controller1Di8Dev;
 
   // miniaudio backend (opaque pointer; full type lives in miniaudio.h, included only by NuonEnvironment.cpp and the impl TU)

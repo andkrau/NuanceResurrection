@@ -738,12 +738,16 @@ do { \
     CHECK_STR(str, "R", CTRLR_BITNUM_BUTTON_R);
     CHECK_STR(str, "NUON", CTRLR_BITNUM_BUTTON_NUON);
     CHECK_STR(str, "START", CTRLR_BITNUM_BUTTON_START);
+    // The analog stick axes take the two slots after the 16 button bits
+    CHECK_STR(str, "ANALOG_X", 16);
+    CHECK_STR(str, "ANALOG_Y", 17);
   }
 
   return false;
 }
 
 // Format is <CPAD_[UP,DOWN,LEFT,RIGHT]>|<DPAD_[UP,DOWN,LEFT,RIGHT]>|<A,B,L,R,NUON,START> = <JOYBUT,JOYAXIS,JOYPOV>_<idx>_<subIdx>
+// or <ANALOG_X,ANALOG_Y> = JOYAXIS_<idx>_<subIdx> (bitnum 16, 17)
 bool NuonEnvironment::ParseJoyButtonConf(char buf[1025], unsigned int *bitnum, ControllerButtonMapping *mapping)
 {
   char tmpBuf[1025];
@@ -907,6 +911,12 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
     controller1Mapping[i].toString(mappingStr, _countof(mappingStr));
     fprintf_s(configFile, "%s = %s\n", ctrlrStr, mappingStr);
   }
+  for (unsigned int i = 0; i < _countof(controller1AnalogMapping); i++)
+  {
+    char mappingStr[ControllerButtonMapping::MAPPING_STRING_SIZE];
+    controller1AnalogMapping[i].toString(mappingStr, _countof(mappingStr));
+    fprintf_s(configFile, "%s = %s\n", i ? "ANALOG_Y" : "ANALOG_X", mappingStr);
+  }
   fprintf_s(configFile, "\n");
 
   fprintf_s(configFile, "[Controller1GUID]\n");
@@ -1038,7 +1048,10 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
             if ((tokenType == ConfigTokenType::CONFIG_STRING) &&
               ParseJoyButtonConf(line, &bitnum, &mapping))
             {
-              controller1Mapping[bitnum] = mapping;
+              if (bitnum < _countof(controller1Mapping))
+                controller1Mapping[bitnum] = mapping;
+              else
+                SetAnalogMapping(bitnum - (unsigned int)_countof(controller1Mapping), mapping);
             }
             else
             {
@@ -1090,6 +1103,15 @@ void NuonEnvironment::SetControllerButtonMapping(unsigned int ctrlrBitnum, const
   if (ctrlrBitnum < 16)
   {
     controller1Mapping[ctrlrBitnum] = mapping;
+  }
+}
+
+void NuonEnvironment::SetAnalogMapping(unsigned int analogAxis, const ControllerButtonMapping& mapping)
+{
+  // Only joystick axes can drive the analog stick
+  if ((analogAxis < _countof(controller1AnalogMapping)) && (mapping.type == InputManager::JOYAXIS))
+  {
+    controller1AnalogMapping[analogAxis] = mapping;
   }
 }
 const GUID& NuonEnvironment::GetController1Joystick() const

@@ -564,6 +564,37 @@ static int EditIDToCtrlrBitnum(int id)
   }
 }
 
+// Analog stick axis (0 = X, 1 = Y) set by an edit control, or -1 for a button control
+static int EditIDToAnalogAxis(int id)
+{
+  switch (id)
+  {
+  case IDD_SET_ANALOGX:
+    return 0;
+
+  case IDD_SET_ANALOGY:
+    return 1;
+
+  default:
+    return -1;
+  }
+}
+
+static const ControllerButtonMapping& GetEditMapping(int id)
+{
+  const int axis = EditIDToAnalogAxis(id);
+  return (axis >= 0) ? nuonEnv.GetAnalogMapping(axis) : nuonEnv.GetMappingForCTRLRBitnum(EditIDToCtrlrBitnum(id));
+}
+
+static void SetEditMapping(int id, const ControllerButtonMapping& mapping)
+{
+  const int axis = EditIDToAnalogAxis(id);
+  if (axis >= 0)
+    nuonEnv.SetAnalogMapping(axis, mapping);
+  else
+    nuonEnv.SetControllerButtonMapping(EditIDToCtrlrBitnum(id), mapping);
+}
+
 void SetNewMapping(HWND hWnd, InputManager::InputType type, int idx, int subIdx)
 {
   char mappingStr[ControllerButtonMapping::MAPPING_STRING_SIZE];
@@ -584,7 +615,8 @@ LRESULT APIENTRY SetButtonControlProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
   {
     MSG* msg = (MSG*)lParam;
 
-    if (msg->message == WM_KEYDOWN)
+    // The analog stick boxes only take joystick axes, so keys keep their default processing (Tab, Escape)
+    if ((msg->message == WM_KEYDOWN) && (EditIDToAnalogAxis(GetDlgCtrlID(hWnd)) < 0))
     {
       switch (msg->wParam)
       {
@@ -637,7 +669,9 @@ static void AnyJoyPressed(void* ctx, InputManager::InputType type, int idx, int 
     _op(IDC_SET_A); \
     _op(IDC_SET_B); \
     _op(IDC_SET_L); \
-    _op(IDC_SET_R)
+    _op(IDC_SET_R); \
+    _op(IDD_SET_ANALOGX); \
+    _op(IDD_SET_ANALOGY)
 
 static constexpr unsigned int IDT_JOY_TIMER = 0x00000001;
 static HWND hFocusedWnd = nullptr;
@@ -689,7 +723,7 @@ do { \
   { \
     pOrigEditProc = proc; \
   } \
-  nuonEnv.GetMappingForCTRLRBitnum(EditIDToCtrlrBitnum(id)).toString(mappingStr, _countof(mappingStr)); \
+  GetEditMapping(id).toString(mappingStr, _countof(mappingStr)); \
   SetWindowText(hwndCtrl, mappingStr); \
 } while (0)
       FOR_ALL_JOY_EDIT_CTRLS(INIT_CTRLR_EDIT);
@@ -753,7 +787,7 @@ do { \
   GetWindowTextA(hEditWnd, dlgText, _countof(dlgText)); \
   ControllerButtonMapping newMap; \
   ControllerButtonMapping::fromString(dlgText, &newMap); \
-  nuonEnv.SetControllerButtonMapping(EditIDToCtrlrBitnum(id), newMap); \
+  SetEditMapping(id, newMap); \
 } while (0)
         FOR_ALL_JOY_EDIT_CTRLS(APPLY_MAPPING);
 #undef APPLY_MAPPING
@@ -806,6 +840,8 @@ do { \
     case IDC_SET_B:
     case IDC_SET_L:
     case IDC_SET_R:
+    case IDD_SET_ANALOGX:
+    case IDD_SET_ANALOGY:
       switch (HIWORD(wParam))
       {
       case EN_SETFOCUS:
@@ -847,7 +883,8 @@ do { \
 
       im->UpdateState(NULL, AnyJoyPressed, &ctx);
 
-      if (ctx.pressed)
+      // An analog stick box takes only a joystick axis: push the stick right (X) or up (Y)
+      if (ctx.pressed && ((ctx.type == InputManager::JOYAXIS) || (EditIDToAnalogAxis(GetDlgCtrlID(hFocusedWnd)) < 0)))
       {
         SetNewMapping(hFocusedWnd, ctx.type, ctx.idx, ctx.subIdx);
       }
