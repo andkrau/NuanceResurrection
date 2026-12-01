@@ -42,6 +42,8 @@ public:
   void MessagePump();
   void ToggleFullscreen();
   void UpdateRestoreValues();
+  // Client area size and top left corner of the window in its normal (not maximized, not fullscreen) state
+  void GetNormalGeometry(int& clientW, int& clientH, int& clientX, int& clientY) const;
   InputManager* GetInputManager() { return inputManager; }
 
   GLWINDOW_KEYCALLBACK keyDownHandler;

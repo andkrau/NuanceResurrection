@@ -259,6 +259,13 @@ public:
 
   bool bLockAspect4x3; // keep the display window (and the picture in fullscreen) at 4:3
 
+  // Display window: client area size (0 = default) and the client area's top left corner on screen
+  int windowWidth, windowHeight;
+  int windowX, windowY;
+  bool bWindowPosValid;  // windowX/windowY were given
+  bool bRememberWindow;  // write the size and position back to the cfg file on exit
+  bool SaveWindowGeometry(int width, int height, int x, int y);
+
   bool bUseCRTshader;
 
   bool bStartFullscreen; // go fullscreen when a program is loaded from the command line
