@@ -257,6 +257,8 @@ public:
 
   bool bAutomaticLoadPopup;
 
+  bool bLockAspect4x3; // keep the display window (and the picture in fullscreen) at 4:3
+
   bool bUseCRTshader;
 
   bool bStartFullscreen; // go fullscreen when a program is loaded from the command line

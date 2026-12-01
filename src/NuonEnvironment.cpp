@@ -484,6 +484,8 @@ void NuonEnvironment::Init()
 
   bAutomaticLoadPopup = true;
 
+  bLockAspect4x3 = false;
+
   bUseCRTshader = true;
 
   bStartFullscreen = true;
@@ -838,6 +840,9 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
   fprintf_s(configFile, "[AutomaticLoadPopup]\n");
   fprintf_s(configFile, "%s\n\n", bAutomaticLoadPopup ? "Enabled" : "Disabled");
 
+  fprintf_s(configFile, "[LockAspect4x3]\n");
+  fprintf_s(configFile, "%s\n\n", bLockAspect4x3 ? "Enabled" : "Disabled");
+
   fprintf_s(configFile, "[UseCRTshader]\n");
   fprintf_s(configFile, "%s\n\n", bUseCRTshader ? "Enabled" : "Disabled");
 
@@ -1015,6 +1020,12 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
         {
           tokenType = ReadConfigLine(configFile,line);
           bAutomaticLoadPopup = !_stricmp(line,"Enabled");
+        }
+        else if(_strnicmp(&line[1],"LockAspect4x3]",sizeof("LockAspect4x3]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          bLockAspect4x3 = !_stricmp(line,"Enabled");
         }
         else if(_strnicmp(&line[1],"UseCRTshader]",sizeof("UseCRTshader]")) == 0)
         {

@@ -1121,6 +1121,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
   display.applyControllerState = ApplyControllerState;
   display.resizeHandler = OnDisplayResize;
   display.paintHandler = OnDisplayPaint;
+  display.bLockAspect = nuonEnv.bLockAspect4x3;
+  bVideoKeep4x3 = nuonEnv.bLockAspect4x3;
 
   display.Create();
   while (!display.bVisible) {}

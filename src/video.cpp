@@ -100,6 +100,30 @@ static bool bTexturesInitialized = false;
 static bool bShadersInstalled = false;
 static bool bSetupViewport = false;
 
+bool bVideoKeep4x3 = false;
+
+// The part of the window the picture is drawn into: all of it, or with
+// bVideoKeep4x3 the largest centred 4:3 rectangle
+static void GetVideoViewport(const int winwidth, const int winheight, int &x, int &y, int &w, int &h)
+{
+  x = 0;
+  y = 0;
+  w = winwidth;
+  h = winheight;
+  if(!bVideoKeep4x3 || winwidth <= 0 || winheight <= 0)
+    return;
+  if(winwidth * 3 > winheight * 4)      // wider than 4:3: bars left and right
+  {
+    w = (winheight * 4 + 1) / 3;
+    x = (winwidth - w) / 2;
+  }
+  else if(winwidth * 3 < winheight * 4) // taller than 4:3: bars top and bottom
+  {
+    h = (winwidth * 3 + 2) / 4;
+    y = (winheight - h) / 2;
+  }
+}
+
 static uint32 mainChannelBuffer[ALLOCATED_TEXTURE_WIDTH*ALLOCATED_TEXTURE_HEIGHT];
 static uint32 overlayChannelBuffer[ALLOCATED_TEXTURE_WIDTH*ALLOCATED_TEXTURE_HEIGHT];
 
@@ -193,8 +217,10 @@ void UpdateTextureStates()
   glUniform1f(uniformLoc, bMainChannelActive ? ((pixType == 2) ? 1.0f : 0.0f) : -1.0f);
   uniformLoc = glGetUniformLocation(shaderProgram.GetProgramObject(), "resy");
   glUniform1f(uniformLoc, VIDEO_HEIGHT);
+  int vx, vy, vw, vh;
+  GetVideoViewport(display.clientWidth, display.clientHeight, vx, vy, vw, vh);
   uniformLoc = glGetUniformLocation(shaderProgram.GetProgramObject(), "windowRes");
-  glUniform2f(uniformLoc, (float)display.clientWidth, (float)display.clientHeight);
+  glUniform2f(uniformLoc, (float)vw, (float)vh);
   uniformLoc = glGetUniformLocation(shaderProgram.GetProgramObject(), "scaleInternal");
   glUniform4f(uniformLoc, (float)((double)structMainChannel.src_width * (1.0 / ALLOCATED_TEXTURE_WIDTH)), (float)((double)structMainChannel.src_height * (1.0 / ALLOCATED_TEXTURE_HEIGHT)), (float)((double)structOverlayChannel.src_width * (1.0 / ALLOCATED_TEXTURE_WIDTH)), (float)((double)structOverlayChannel.src_height * (1.0 / ALLOCATED_TEXTURE_HEIGHT)));
   }
@@ -349,13 +375,15 @@ void UpdateDisplayList()
     videoTexInfo.displayListName[3] = glGenLists(1);
   }
 
+  int vx, vy, vw, vh;
+  GetVideoViewport(display.clientWidth, display.clientHeight, vx, vy, vw, vh);
   videoTexInfo.windowTexCoords[0] = 0.f;
   videoTexInfo.windowTexCoords[1] = 0.f;
   videoTexInfo.windowTexCoords[2] = 0.f;
-  videoTexInfo.windowTexCoords[3] = (float)display.clientHeight;
-  videoTexInfo.windowTexCoords[4] = (float)display.clientWidth;
-  videoTexInfo.windowTexCoords[5] = (float)display.clientHeight;
-  videoTexInfo.windowTexCoords[6] = (float)display.clientWidth;
+  videoTexInfo.windowTexCoords[3] = (float)vh;
+  videoTexInfo.windowTexCoords[4] = (float)vw;
+  videoTexInfo.windowTexCoords[5] = (float)vh;
+  videoTexInfo.windowTexCoords[6] = (float)vw;
   videoTexInfo.windowTexCoords[7] = 0.f;
 
   if(channelState == (CHANNELSTATE_MAIN_ACTIVE|CHANNELSTATE_OVERLAY_ACTIVE))
@@ -628,6 +656,19 @@ void RenderVideo(const int winwidth, const int winheight)
 
     if(bUseSeparateThread) gfx_lock.unlock();
     bSetupViewport = true;
+  }
+
+  if(bVideoKeep4x3)
+  {
+    // Clear the whole window (the bars), then draw into the centred 4:3 rectangle.
+    // Done every frame: resize handlers reset the viewport to the whole window.
+    int vx, vy, vw, vh;
+    GetVideoViewport(winwidth, winheight, vx, vy, vw, vh);
+    if(bUseSeparateThread) gfx_lock.lock();
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glViewport(vx, vy, vw, vh);
+    if(bUseSeparateThread) gfx_lock.unlock();
   }
 
   if (videoTexInfo.bUpdateTextureStates)

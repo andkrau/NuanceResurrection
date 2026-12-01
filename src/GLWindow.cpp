@@ -129,6 +129,9 @@ bool GLWindow::CreateWindowGL()
   pfd.dwVisibleMask = 0;
   pfd.dwDamageMask = 0;
 
+  if(bLockAspect)
+    clientHeight = (clientWidth * 3 + 2) / 4;
+
   RECT windowRect = {x, y, clientWidth + x, clientHeight + y};
 
   AdjustWindowRectEx(&windowRect, windowStyle, 0, windowExtendedStyle);
@@ -502,6 +505,70 @@ LRESULT CALLBACK GLWindow::GLWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
         window->x = windowRect.left;
         window->y = windowRect.top;
         window->UpdateRestoreValues();
+      }
+      break;
+
+    case WM_SIZING:
+      if(window && window->bLockAspect && !window->bFullScreen)
+      {
+        // Keep the client area 4:3: the dragged edge decides the size, the other
+        // dimension follows (height follows width when a corner is dragged)
+        RECT* const r = (RECT*)lParam;
+        RECT frame = {0, 0, 0, 0};
+        AdjustWindowRectEx(&frame, window->windowStyle, 0, window->windowExtendedStyle);
+        const int frameW = frame.right - frame.left;
+        const int frameH = frame.bottom - frame.top;
+        int cw = (r->right - r->left) - frameW;
+        int ch = (r->bottom - r->top) - frameH;
+        if(wParam == WMSZ_TOP || wParam == WMSZ_BOTTOM)
+          cw = (ch * 4 + 1) / 3;
+        else
+          ch = (cw * 3 + 2) / 4;
+
+        if(wParam == WMSZ_LEFT || wParam == WMSZ_TOPLEFT || wParam == WMSZ_BOTTOMLEFT)
+          r->left = r->right - (cw + frameW);
+        else
+          r->right = r->left + (cw + frameW);
+        if(wParam == WMSZ_TOP || wParam == WMSZ_TOPLEFT || wParam == WMSZ_TOPRIGHT)
+          r->top = r->bottom - (ch + frameH);
+        else
+          r->bottom = r->top + (ch + frameH);
+        return TRUE;
+      }
+      break;
+
+    case WM_GETMINMAXINFO:
+      // Sent before WM_CREATE, so window can still be null here
+      if(window && window->bLockAspect)
+      {
+        // Maximize to the largest 4:3 client area that fits the monitor's work area, centred.
+        // The positions are relative to the monitor's top left corner.
+        MONITORINFO mi;
+        mi.cbSize = sizeof(mi);
+        if(GetMonitorInfo(MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST), &mi))
+        {
+          MINMAXINFO* const mmi = (MINMAXINFO*)lParam;
+          RECT frame = {0, 0, 0, 0};
+          AdjustWindowRectEx(&frame, window->windowStyle, 0, window->windowExtendedStyle);
+          const int frameW = frame.right - frame.left;
+          const int frameH = frame.bottom - frame.top;
+          const int workW = mi.rcWork.right - mi.rcWork.left;
+          const int workH = mi.rcWork.bottom - mi.rcWork.top;
+          int cw = workW - frameW;
+          int ch = workH - frameH;
+          if(cw > 0 && ch > 0)
+          {
+            if(cw * 3 > ch * 4)
+              cw = (ch * 4 + 1) / 3;
+            else
+              ch = (cw * 3 + 2) / 4;
+            mmi->ptMaxSize.x = cw + frameW;
+            mmi->ptMaxSize.y = ch + frameH;
+            mmi->ptMaxPosition.x = (mi.rcWork.left - mi.rcMonitor.left) + (workW - mmi->ptMaxSize.x) / 2;
+            mmi->ptMaxPosition.y = (mi.rcWork.top - mi.rcMonitor.top) + (workH - mmi->ptMaxSize.y) / 2;
+          }
+        }
+        return 0;
       }
       break;
 
