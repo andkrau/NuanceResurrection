@@ -348,12 +348,26 @@ void InputManagerImpl::UpdateState(CONTROLLER_CALLBACK applyState, ANYPRESSED_CA
     int idx;
     int subIdx;
 
-    // Analog stick for the NUON controller (DirectInput Y grows downwards;
-    // NUON's yAxis is taken as up = positive)
+    // The joystick axes lX..rglSlider[1], in the order JOYAXIS_<idx> numbers them
+    constexpr size_t AxisCount = (offsetof(DIJOYSTATE2, rglSlider) + sizeof(js.rglSlider) -
+                                  offsetof(DIJOYSTATE2, lX)) / sizeof(LONG);
+
+    // Analog stick for the NUON controller (right and up = positive). Each axis
+    // reads the joystick axis its mapping names, negated when the mapping says
+    // that axis's minimum is the positive end (DirectInput Y grows downwards)
     {
-      const LONG x = js.lX, y = -js.lY;
-      g_joyAnalogX = (int8)(x < -128 ? -128 : x > 127 ? 127 : x);
-      g_joyAnalogY = (int8)(y < -128 ? -128 : y > 127 ? 127 : y);
+      const LONG* const axes = &js.lX;
+      int8 analog[2];
+      for (unsigned int a = 0; a < 2; a++)
+      {
+        const ControllerButtonMapping& m = nuonEnv.GetAnalogMapping(a);
+        LONG v = 0;
+        if ((m.idx >= 0) && ((size_t)m.idx < AxisCount))
+          v = m.subIdx ? axes[m.idx] : -axes[m.idx];
+        analog[a] = (int8)(v < -128 ? -128 : v > 127 ? 127 : v);
+      }
+      g_joyAnalogX = analog[0];
+      g_joyAnalogY = analog[1];
     }
 
 #define DO_CTRLR1()                                                                             \
@@ -454,8 +468,6 @@ void InputManagerImpl::UpdateState(CONTROLLER_CALLBACK applyState, ANYPRESSED_CA
 #undef CURSTATE
 #undef PREVSTATE
 
-    constexpr size_t AxisCount = (offsetof(DIJOYSTATE2, rglSlider) + sizeof(js.rglSlider) -
-                                  offsetof(DIJOYSTATE2, lX)) / sizeof(LONG);
     static bool axisLastState[AxisCount][2] = {};
     bool axisState[AxisCount][2] = {};
 #define CURSTATE() (axisState[idx][subIdx])
