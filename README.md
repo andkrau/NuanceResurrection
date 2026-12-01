@@ -828,6 +828,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Windows x64: the Visual Studio project now builds the asmjit dynamic compiler (x64 builds interpreted every packet)
 - Generate the AC-3 tables of the MPE 0 data ROM, which AC-3 decoders read
 - Clang/GCC builds now enforce SSSE3
+- Add optional deterministic timing (`SetDeterministicTiming`): emulated time follows the executed emulation loop cycles instead of the host clock, so a run can be repeated exactly
 - Add `make bios` to rebuild bios.cof, minibios.cof and minibiosX.cof from their sources with the VM Labs SDK (see Building the BIOS)
 - BIOS: the comm receive handler queues packets for `CommRecvInfo`, `CommRecvInfoQuery`, `_comm_recv` and `_comm_query` instead of keeping only the latest one (Iron Soldier 3 no longer hangs at the end of a movie)
 - BIOS: the comm receive interrupt handler saves and restores `commctl` and `comminfo`, as the level 1 handler does (fixes a hang in Iron Soldier 3's levels)
