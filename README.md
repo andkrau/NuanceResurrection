@@ -580,7 +580,8 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Fix video channels stepping of framebuffer rows (now uses the (clamped) DMA-flags width)
 - Fix IL blocks to keep NOP delay slots, so the branch is taken after the second delay slot
 - Properly report the analog stick axes: now reports -128..127 instead of -1/0/+1
-- Add [StartFullscreen] option to nuance.cfg
+- Add `StartFullscreen`, `LockAspect4x3`, `WindowSize`, `WindowPosition` and `RememberWindow` options to nuance.cfg
+- Add `ANALOG_X` and `ANALOG_Y` to the `Controller1Mappings` in nuance.cfg, also configurable in the UI
 - Clang/GCC builds now enforce SSSE3
 
 **05/30/2026 version 0.6.7:**

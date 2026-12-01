@@ -837,7 +837,7 @@ static bool ParseIntPair(const char* str, const char sep, int& a, int& b)
 // section. A missing section is appended at the end.
 static void SetConfigValue(std::string& text, const char* const section, const char* const value, const char* const nl)
 {
-  const std::string header = std::string("[") + section + "]";
+  const std::string header = std::string("[") + section + ']';
   size_t lineStart = 0;
   while (lineStart < text.size())
   {
@@ -1040,7 +1040,7 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
     case CTRLR_BITNUM_UNUSED_1:
       // Fall through
     case CTRLR_BITNUM_UNUSED_2:
-      //Fall through
+      // Fall through
     default:
       continue;
     }
