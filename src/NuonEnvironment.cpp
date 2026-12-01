@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <string>
 #include "mpeg_hw.h"
+#include "comm.h"
 
 #ifndef LIBRETRO
 // Standalone only: in the libretro core RetroArch owns audio output, retro_run
@@ -554,6 +555,35 @@ void NuonEnvironment::WriteFile(MPE &MPE, uint32 fd, uint32 buf, uint32 len)
   }
 
   pBuf[len] = tempChar;
+}
+
+void NuonEnvironment::ExecuteCycle()
+{
+  for(int i = 3; i >= 0; --i)
+    if(i != 3 || MPE3wait_fieldCounter == 0) // is MPE3 'stuck' in the VidSync call?
+      mpe[i].FetchDecodeExecute(); // execute a single cycle
+
+  if(pendingCommRequests)
+    DoCommBusController();
+}
+
+void NuonEnvironment::OnVideoField()
+{
+  IncrementVideoFieldCounter();
+  TriggerVideoInterrupt();
+  trigger_render_video = true;
+
+  // check if the vsync that has passed allows the MPE3 now to continue (if it was blocked by VidSync)
+  const uint32 fieldCounter = SwapBytes(*((uint32*)&systemBusDRAM[VIDEO_FIELD_COUNTER_ADDRESS & SYSTEM_BUS_VALID_MEMORY_MASK]));
+  if(fieldCounter >= MPE3wait_fieldCounter)
+    MPE3wait_fieldCounter = 0;
+}
+
+bool NuonEnvironment::AudioPeriodRequested() const
+{
+  return pNuonAudioBuffer && // was nuon audio setup already?
+    ((nuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT)) != (oldNuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT))) && // was a new audio interrupt requested?
+    ((((mpe[0].intsrc & mpe[0].inten1) | (mpe[1].intsrc & mpe[1].inten1) | (mpe[2].intsrc & mpe[2].inten1) | (mpe[3].intsrc & mpe[3].inten1)) & INT_AUDIO) == 0); // are any audio interrupts still pending?
 }
 
 void NuonEnvironment::Init()

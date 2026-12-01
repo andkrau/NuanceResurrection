@@ -107,6 +107,18 @@ public:
   void ResetForReload();
   ~NuonEnvironment();
 
+  // The steps of the emulation loop that every frontend shares. Pacing (when the timers fire) stays
+  // with the frontend, so a loop iteration is: ExecuteCycle(), the frontend's timer checks (calling
+  // OnVideoField() and TryPushAudioPeriod() as due), then TriggerScheduledInterrupts()
+
+  // One packet (or compiled block) on every running MPE - MPE3 not while VidSync holds it - then the comm bus
+  void ExecuteCycle();
+  // The vidTimer fired: count the field, raise the video interrupt, ask for a redraw,
+  // and let MPE3 continue if VidSync was waiting for this field
+  void OnVideoField();
+  // The game re-armed its HALF/WRAP audio interrupt and no INT_AUDIO is pending, so it wants the next period
+  bool AudioPeriodRequested() const;
+
   void WriteFile(MPE &mpe, uint32 fd, uint32 buf, uint32 len);
   void *GetPointerToMemory(const uint32 mpe_idx, const uint32 address, const bool bCheckAddress = true);
 #ifdef USE_A64_JIT
