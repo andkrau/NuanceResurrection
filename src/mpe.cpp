@@ -2314,7 +2314,7 @@ bool MPE::FetchDecodeExecute()
               // run, so that stopping here leaves exactly the state the
               // scheduler would have found without chaining.)
               const uint32 nextPc = pcexec & ~0x01U;
-              if(nextPc == breakpointAddress)
+              if(breakpointAddress && nextPc == breakpointAddress)
               {
                 a64EndReason = A64END_BREAKPOINT;
                 break;
@@ -2523,7 +2523,7 @@ bool MPE::FetchDecodeExecute()
     if(!(excephalten & excepsrc) && (mpectl & MPECTRL_MPEGO))
       TickMediaCallbacks(*this);
 
-    if (pcexec == breakpointAddress)
+    if (breakpointAddress && pcexec == breakpointAddress) // 0: no breakpoint
       StopEmulation(mpeIndex);
 
     if((excephalten & excepsrc))
