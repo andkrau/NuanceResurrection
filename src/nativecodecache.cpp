@@ -328,8 +328,10 @@ void NativeCodeCache::X86Emit_Group1IR(const intptr_t imm, const x86Reg regDest,
   if (asmjitAs) {
     auto& a = *asmjitAs;
     // If imm doesn't fit in 32 bits, load into R15 and use reg-reg op
-    // This handles host pointer values (e.g. dtrom addr) on 64-bit
-    if ((uintptr_t)imm > (uintptr_t)INT32_MAX) {
+    // This handles host pointer values (e.g. dtrom addr) on 64-bit.
+    // NUON immediates arrive zero-extended (e.g. $FFFFFFFE) or as negative ints (e.g. ~0x04),
+    // both of which are 32-bit operands: a 64-bit op on them gets C/Z/N/V wrong (addwc, #103)
+    if (imm < (intptr_t)INT32_MIN || imm > (intptr_t)UINT32_MAX) {
       auto d = NuanceJit::toGp64(regDest); // use 64-bit register for pointer arithmetic
       a.mov(asmjit::x86::r15, (uint64_t)(uintptr_t)imm);
       switch(groupIndex) {
