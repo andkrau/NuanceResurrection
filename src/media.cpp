@@ -15,6 +15,17 @@
 #include "NuonMemoryMap.h"
 #include "iso9660.h"
 
+// The NUANCE_PERF reports below go to the frontend's log in the libretro core, and to stderr elsewhere
+static void PerfLog(const char* text)
+{
+#ifdef LIBRETRO
+  extern void libretro_log_info(const char* text);
+  libretro_log_info(text);
+#else
+  fprintf(stderr, "%s\n", text);
+#endif
+}
+
 // MEDIA_ASYNC_CALLBACKS makes MediaRead/MediaWrite defer the callback dispatch
 // roughly the way the vmlabs_bios2.dis would - read the disc into an emulator-side
 // intermediate buffer immediately, then trickle the data into the NUON memory one
@@ -557,7 +568,6 @@ void MediaRead(MPE &mpe)
     // frames the game has drawn - landmarks for telling whether a game paces
     // itself by frames or by the clock.
     extern unsigned perfVidSyncTotal;
-    extern void libretro_log_info(const char* text);
     static const bool bEvents = getenv("NUANCE_PERF_EVENTS") != nullptr;
     if(bEvents)
     {
@@ -565,7 +575,7 @@ void MediaRead(MPE &mpe)
       char line[160];
       snprintf(line, sizeof(line), "event: MediaRead block %u count %u at %.2f s, frame %u",
         (unsigned)mpe.regs[2], (unsigned)mpe.regs[3], std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), perfVidSyncTotal);
-      libretro_log_info(line);
+      PerfLog(line);
     }
   }
   const int32 handle = mpe.regs[0];
@@ -633,10 +643,9 @@ void MediaRead(MPE &mpe)
       const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
       if(bReport && ms > 5.0)
       {
-        extern void libretro_log_info(const char* text);
         char line[128];
         snprintf(line, sizeof(line), "perf: disc read of %u blocks at %u took %.0f ms", count, block, ms);
-        libretro_log_info(line);
+        PerfLog(line);
       }
     }
   } readTimer;

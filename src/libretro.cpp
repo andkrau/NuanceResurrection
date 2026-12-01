@@ -43,6 +43,15 @@
 #include "timer.h"
 #include "Bios.h"
 #include "archive.h"
+
+#ifndef USE_A64_JIT
+// The NUANCE_PERF time split samples these. Only the Arm64 backend sets them while it runs
+// generated code, so without it they just stay at the round loop's values
+static volatile unsigned a64DebugBlockRunning = 0, a64DebugBlockMpe = 0;
+#ifndef NUANCE_PERF_COUNTERS
+#define NUANCE_PERF_COUNTERS 0
+#endif
+#endif
 #include "NativeCodeCache.h"
 
 extern unsigned perfVidSyncCalls, perfVidChangeBaseCalls, perfVidSyncFields; // video.cpp
@@ -1063,6 +1072,8 @@ static void RunEmulation(const bool bThreaded)
 #ifdef USE_A64_JIT
     // NUANCE_PERF: round counters and the round-level sampler state (the flag is set from retro_run before this runs).
     const bool bPerfOn = A64_COUNTING;
+#else
+    const bool bPerfOn = false;
 #endif
     while (bRun && (bThreaded ? (!emuMainWants.load(std::memory_order_relaxed) && !emuThreadStop.load(std::memory_order_relaxed)) : !nuonEnv.trigger_render_video))
     {
