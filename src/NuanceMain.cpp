@@ -1,4 +1,5 @@
 #include "basetypes.h"
+#include "liveaudio.h"
 
 #include <cstdio>
 #include <string>
@@ -1250,6 +1251,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
           IncrementVideoFieldCounter();
           nuonEnv.TriggerVideoInterrupt();
           nuonEnv.trigger_render_video = true;
+          LiveAudio_Poll();   // live audio injection mailbox (liveaudio.h)
 
           // check if the vsync that has passed allows the MPE3 now to continue (if it was blocked by VidSync)
           const uint32 fieldCounter = SwapBytes(*((uint32*)&nuonEnv.systemBusDRAM[VIDEO_FIELD_COUNTER_ADDRESS & SYSTEM_BUS_VALID_MEMORY_MASK]));
