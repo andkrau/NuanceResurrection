@@ -395,6 +395,12 @@ public:
   OverlayManager overlayManager;
 
   uint8 *bankPtrTable[16];
+  // The offset mask for each bank, as NuonEnvironment::GetPointerToMemory
+  // applies it: the JIT's indirect loads and stores AND the address with it
+  // before taking bankPtrTable's pointer (banks 0-1 read zero, bank 15 is the
+  // 2 MB flash, the rest wrap at 8 MB)
+  uint32 bankMaskTable[16];
+  alignas(16) uint8 zeroBank[16];
 
   static constexpr uint32 numCacheEntries[] = { 4096,2048,2048,262144 };
   //static constexpr uint32 numTLBEntries[] = {4096,2048,2048,98304};
