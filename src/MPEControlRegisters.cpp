@@ -507,6 +507,8 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
         //}
 
         DMALinear(*this,dmaflags,baseaddr,intaddr);
+        //transfers complete immediately: the command buffer is free again
+        TriggerInterrupt(INT_ODMADONE | INT_ODMAREADY);
       }
       return;
     case 0x60:
@@ -630,6 +632,8 @@ do_mdmacmd: // for batch commands
 
               mdmactl |= (done_cnt_wr << 24);
             }
+            //transfers complete immediately: the command buffer is free again
+            TriggerInterrupt(INT_MDMADONE | INT_MDMAREADY);
           }
           return;
         case 3:
@@ -676,6 +680,8 @@ do_mdmacmd: // for batch commands
 
               mdmactl |= (done_cnt_wr << 24);
             }
+            //transfers complete immediately: the command buffer is free again
+            TriggerInterrupt(INT_MDMADONE | INT_MDMAREADY);
           }
           return;
         }
