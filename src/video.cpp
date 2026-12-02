@@ -7,6 +7,7 @@
 #include "GLWindow.h"
 #include "Bios.h"
 #include "byteswap.h"
+#include "media.h"
 #include "mpe.h"
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
@@ -1556,6 +1557,7 @@ void VidSync(MPE& mpe) // should wait (as seen by the app) for mpe.regs[0] field
   if ((int)mpe.regs[0] > 0)
   {
     fieldCounter += (int)mpe.regs[0];             // fast forward the passed vsyncs to be able to finish up this call here
+    MediaAdvanceFields(mpe, mpe.regs[0]);          // the drive keeps reading while the program waits
     nuonEnv.MPE3wait_fieldCounter = fieldCounter; // but actually stall MPE3 emu in the main cycle loop
   }
 

@@ -203,9 +203,19 @@ void TickMediaCallbacks(MPE &mpe)
   }
 }
 
+// A program waiting in VidSync sleeps for whole fields and runs no code, so the tick counter
+// above doesn't advance although the drive keeps reading. Credit the MPE with the blocks a DVD
+// delivers in that time, so reads that the program waits for in a VidSync loop still complete
+void MediaAdvanceFields(MPE &mpe, const uint32 fields)
+{
+  constexpr uint64 blocksPerField = (DATA_RATE_DVD / BLOCK_SIZE_DVD) / 60 + 1;
+  s_tickCounter[mpe.mpeIndex] += (uint64)fields * blocksPerField * MEDIA_CYCLES_PER_BLOCK;
+}
+
 #else // !MEDIA_ASYNC_CALLBACKS
 
 void TickMediaCallbacks(MPE& /*mpe*/) {} // provide, so mpe.cpp links
+void MediaAdvanceFields(MPE& /*mpe*/, const uint32 /*fields*/) {}
 
 #endif // MEDIA_ASYNC_CALLBACKS
 
