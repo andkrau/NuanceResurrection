@@ -33,7 +33,7 @@ compatibility_mode:
 jmp riff_commsend, nop
 jmp riff_commsendinfo, nop
 jmp riff_commrecvinfo, nop
-jmp riff_commrecvinfoquery, nop
+jmp riff_commq_recvinfoquery, nop
 jmp riff_commsendrecv, nop
 jmp riff_commsendrecvinfo, nop
 ;6
@@ -189,9 +189,9 @@ jmp riff_nullroutine, nop
 ;81
 jmp riff_commsenddirect, nop
 ;82
-jmp riff_comm_recv, nop
+jmp riff_commq_comm_recv, nop
 ;83
-jmp riff_comm_query, nop
+jmp riff_commq_comm_query, nop
 ;84
 jmp riff_nullroutine, nop
 ;85
@@ -253,10 +253,12 @@ nop
 
 .section commrecv_vars
 .origin $800009D0
+; byte offsets into commrecv_queue1 (commrecv_queue2 follows it and is part of the
+; same ring): 128 entries of 32 bytes (packet, sender id, comminfo, 2 unused longs)
 comm_queue1_head:
-.dc.s commrecv_queue1 
+.dc.s 0
 comm_queue1_tail:
-.dc.s commrecv_queue1
+.dc.s 0
 comm_queue2_head:
 .dc.s commrecv_queue2 
 comm_queue2_tail:
@@ -1190,7 +1192,7 @@ mv_s r0, r28
 mv_s r1, r30
 
 wait_for_comm_recv_packet:
-jsr riff_commrecvinfoquery,nop
+jsr riff_commq_recvinfoquery,nop
 cmp #-1, r0
 bra ne, got_comm_recv_info_packet, nop
 mv_s r28, r0
@@ -1218,7 +1220,7 @@ push v7, rz
 st_s #((1 << 24)|1), configa
 mv_s r0, r28
 mv_s r1, r30
-jsr riff_commrecvinfoquery,nop
+jsr riff_commq_recvinfoquery,nop
 cmp #-1, r0
 mv_s r28, r0
 mv_s r30, r1
@@ -1687,7 +1689,7 @@ ld_s (r19), r16
 }
 
 calldefaultrecvhandler:
-jsr t, riff_defaultrecvhandler, nop
+jsr t, riff_commq_put, nop
 
 level2_epilogue:
 st_s r12, sp
@@ -1883,6 +1885,137 @@ nop
 bra level2_epilogue, nop
 
 riff_nullroutine:
+rts nop
+
+;**********************************************************************
+;* Comm bus packet queue: the last handler in the commrecv chain queues the
+;* packet for CommRecvInfo/CommRecvInfoQuery (bios.pdf 4.x), so packets that
+;* arrive before the program reads the previous one are not lost.
+;* Single producer (level 2 ISR) / single consumer: the ISR writes only the
+;* tail, readers write only the head. Kept at the end of the section so the
+;* fixed entry points above do not move; the old single-slot routines are unused.
+;**********************************************************************
+
+COMMQ_MASK = $FFF
+
+;r0 = sender id, r1 = comminfo, v1 = packet. Called from the level 2 ISR,
+;which has saved v0-v4 and v7.
+riff_commq_put:
+mv_s #comm_queue1_tail, r3
+ld_s (r3), r8
+nop
+mv_s #comm_queue1_head, r2
+ld_s (r2), r9
+nop
+add #32, r8, r10
+and #COMMQ_MASK, r10
+cmp r9, r10
+bra eq, `commq_full, nop
+mv_s #commrecv_queue1, r11
+add r8, r11
+st_v v1, (r11)
+add #16, r11
+st_s r0, (r11)
+add #4, r11
+st_s r1, (r11)
+st_s r10, (r3)
+mv_s #bios_commrecv_packet_available, r3
+mv_s #1, r2
+st_s r2, (r3)
+mv_s #-1, r0
+rts nop
+`commq_full:
+mv_s #bios_commrecv_packet_dropped, r3
+ld_s (r3), r2
+nop
+add #1, r2
+st_s r2, (r3)
+mv_s #-1, r0
+rts nop
+
+;CommRecvInfoQuery: r0 = pInfo, r1 = pPacket. Returns the sender id, or -1.
+riff_commq_recvinfoquery:
+push v2
+mv_s #comm_queue1_head, r8
+ld_s (r8), r9
+nop
+mv_s #comm_queue1_tail, r10
+ld_s (r10), r10
+nop
+cmp r9, r10
+bra ne, `commq_query_got, nop
+pop v2
+nop
+mv_s #-1, r0
+rts nop
+`commq_query_got:
+mv_s #commrecv_queue1, r10
+add r9, r10
+ld_v (r10), v1
+add #20, r10, r11
+ld_s (r11), r11
+nop
+st_s r11, (r0)
+add #16, r10, r11
+ld_s (r11), r0
+st_s r4, (r1)
+add #4, r1
+st_s r5, (r1)
+add #4, r1
+st_s r6, (r1)
+add #4, r1
+st_s r7, (r1)
+add #32, r9
+and #COMMQ_MASK, r9
+st_s r9, (r8)
+pop v2
+nop
+rts nop
+
+;_comm_recv: waits for a packet; returns v0 = packet, r4 = sender id, r5 = comminfo
+riff_commq_comm_recv:
+push v2
+`commq_recv_wait:
+mv_s #comm_queue1_head, r8
+ld_s (r8), r9
+nop
+mv_s #comm_queue1_tail, r10
+ld_s (r10), r10
+nop
+cmp r9, r10
+bra ne, `commq_recv_got, nop
+;syscall: WaitForCommPacket
+st_s #(1 << 24)|1, configa
+bra `commq_recv_wait, nop
+`commq_recv_got:
+mv_s #commrecv_queue1, r10
+add r9, r10
+ld_v (r10), v0
+add #16, r10, r11
+ld_s (r11), r4
+add #20, r10, r11
+ld_s (r11), r5
+add #32, r9
+and #COMMQ_MASK, r9
+st_s r9, (r8)
+pop v2
+nop
+rts nop
+
+;_comm_query: returns 0 if a packet is waiting, -1 if not
+riff_commq_comm_query:
+mv_s #comm_queue1_head, r0
+ld_s (r0), r0
+nop
+mv_s #comm_queue1_tail, r1
+ld_s (r1), r1
+nop
+cmp r0, r1
+bra eq, `commq_none, nop
+mv_s #0, r0
+rts nop
+`commq_none:
+mv_s #-1, r0
 rts nop
 ;**********************************************************************
 ;* BiosGetInfo
