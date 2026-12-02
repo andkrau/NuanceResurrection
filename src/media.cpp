@@ -63,6 +63,10 @@ uint32 media_mpe = 0;
 #define MEDIA_CB_SHIM_INDEX   (151U)
 #define MEDIA_CB_SHIM_ADDRESS (ROM_BIOS_BASE + (MEDIA_CB_SHIM_INDEX << 1))
 
+// BIOS interrupt stack (bios_istack_low/high in bios.s), used to run async media callbacks
+#define MEDIA_CB_ISTACK_LOW  (0x807FBC80U)
+#define MEDIA_CB_ISTACK_HIGH (0x807FDC80U)
+
 // Synchronous (legacy) shim state
 static uint32 s_cbSavedRz = 0;
 static uint32 s_cbReturnR0 = 0;
@@ -193,6 +197,14 @@ void TickMediaCallbacks(MPE &mpe)
       mpe.regs[1] = top.cbR1;
       mpe.rz      = MEDIA_CB_SHIM_ADDRESS;
       mpe.pcexec  = top.callback;
+
+      // Run the callback on the BIOS interrupt stack, like the BIOS ISR that dispatches it on hardware:
+      // compiled code may keep saved registers below r31, which a callback frame on the
+      // interrupted stack would overwrite. If r31 is already on that stack (nested), go below it with a margin
+      if(mpe.regs[31] > MEDIA_CB_ISTACK_LOW && mpe.regs[31] <= MEDIA_CB_ISTACK_HIGH)
+        mpe.regs[31] = (mpe.regs[31] - 512U) & ~15U;
+      else
+        mpe.regs[31] = MEDIA_CB_ISTACK_HIGH;
 
       q.pop_front();
       return; // wait for the shim before processing the next entry
