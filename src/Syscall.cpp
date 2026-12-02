@@ -54,9 +54,9 @@ void Syscall_WaitForCommPacket(MPE &mpe)
   }
   else if(mpeIndex == 3)
   {
-    //MPE3 is running the BIOS so check the BIOS commrecv packet storage address
-    const uint32 * const memPtr = (uint32 *)nuonEnv.GetPointerToMemory(mpeIndex, COMMRECV_PACKET_AVAILABLE_ADDRESS, false);
-    if(!*memPtr)
+    //MPE3 is running the BIOS so check the BIOS comm receive queue
+    const uint32 * const memPtr = (uint32 *)nuonEnv.GetPointerToMemory(mpeIndex, COMMRECV_QUEUE_HEAD_ADDRESS, false);
+    if(*memPtr == *(memPtr + 1))
     {
       //No user comm packet is available so wait for interrupts
       Syscall_WaitForInterruptCommon(mpe, mpe.inten1 | (1u << mpe.inten2sel));
