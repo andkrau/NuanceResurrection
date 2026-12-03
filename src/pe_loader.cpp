@@ -61,7 +61,7 @@ constexpr uint32 COMM_ID_CDI = 0x4A;
 constexpr uint32 CDI_QUERY = 0x80;
 constexpr uint32 CDI_CONFIG = 0x90;
 constexpr uint32 CDI_REGISTER = 0xA0;
-constexpr uint32 CDI_STATUS_TOP_BYTE = 0x20; // program stream: first long word of a pack
+constexpr uint32 CDI_STATUS_TOP_BYTE = 0x20; // first long word of a sector
 uint32 cdiConfig;
 uint32 cdiRegister[16];
 
@@ -70,15 +70,20 @@ uint32 CDIDestination()
   return (cdiConfig >> 5) & 0x7FU;
 }
 
-// Drive: reads 2048 byte sectors of the disc file into the CDI
+// Drive: reads 2048 byte sectors of the disc file into the CDI as DVD data sectors of 2064
+// bytes: ID (sector information byte, 24 bit sector number), IED (2), CPR_MAI (6), the 2048
+// data bytes, EDC (4). The receiver checks the sector numbers against the ones it was asked to
+// present, which count from the sector GET_PHYSICAL returned.
 constexpr uint32 SECTOR_SIZE = 2048;
+constexpr uint32 SECTOR_HEADER_SIZE = 12;
+constexpr uint32 RAW_SECTOR_SIZE = SECTOR_HEADER_SIZE + SECTOR_SIZE + 4;
 constexpr uint64 DRIVE_BYTES_PER_SECOND = 2 * 1385000; // twice DVD speed
 std::string discFile;
 FILE* disc;
 bool bReading;
 uint32 readSector;     // sector being sent
 uint32 readOffset;     // bytes of it already sent
-uint8 sector[SECTOR_SIZE];
+uint8 sector[RAW_SECTOR_SIZE];
 uint64 readStart;      // host time (usec) at which reading started
 uint64 readDue;        // packets due by the last host time check
 uint64 readSent;       // packets sent since reading started
@@ -104,14 +109,22 @@ bool ReadSector()
 {
   if(fseek(disc, (long)readSector * (long)SECTOR_SIZE, SEEK_SET) != 0)
     return false;
-  return fread(sector, 1, SECTOR_SIZE, disc) == SECTOR_SIZE;
+  if(fread(&sector[SECTOR_HEADER_SIZE], 1, SECTOR_SIZE, disc) != SECTOR_SIZE)
+    return false;
+  const uint32 id = readSector & 0xFFFFFFU;
+  memset(sector, 0, SECTOR_HEADER_SIZE);
+  sector[1] = (uint8)(id >> 16);
+  sector[2] = (uint8)(id >> 8);
+  sector[3] = (uint8)id;
+  memset(&sector[SECTOR_HEADER_SIZE + SECTOR_SIZE], 0, 4);
+  return true;
 }
 
 // one packet of disc data to the CDI destination MPE when its receive buffer is free
 void PumpDisc(const bool bRefresh)
 {
   if(bRefresh)
-    readDue = ((useconds_since_start() - readStart) * DRIVE_BYTES_PER_SECOND) / (1000000 * 16);
+    readDue = ((useconds_since_start() - readStart) * DRIVE_BYTES_PER_SECOND) / (1000000 * 16) * RAW_SECTOR_SIZE / SECTOR_SIZE;
   if(readSent >= readDue)
     return;
 
@@ -139,7 +152,7 @@ void PumpDisc(const bool bRefresh)
 
   readSent++;
   readOffset += 16;
-  if(readOffset == SECTOR_SIZE)
+  if(readOffset == RAW_SECTOR_SIZE)
   {
     readOffset = 0;
     readSector++;
