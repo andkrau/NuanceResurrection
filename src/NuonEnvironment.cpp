@@ -505,6 +505,7 @@ void NuonEnvironment::Init()
   timer_rate[0] = -1;
   timer_rate[1] = -1;
   timer_rate[2] = -1;
+  timer_rate[3] = -1;
 
   schedule_intsrc = 0;
 
