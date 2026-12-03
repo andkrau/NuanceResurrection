@@ -1596,6 +1596,7 @@ jmp riff_level1handler_body, nop
 ;* Level2 ISR
 ;**********************************************************************
 riff_level2handler:
+push v5
 push v7
 push v4
 push v3
@@ -1627,6 +1628,22 @@ bra ls, isr_stack_ok2, nop
 set_isr_stack2:
 mv_s r0, r31
 isr_stack_ok2:
+;wait for a pending comm transmit to finish, then save commctl and comminfo: a recv
+;handler may send packets, and the interrupted code may be part way through a send
+;(comminfo and commctl written, packet not yet sent)
+`l2_wait_xmit_clear1:
+ld_s commctl, r0
+nop
+btst #15, r0
+bra ne, `l2_wait_xmit_clear1, nop
+
+;r20 = saved_commctl | (xmit_failed << 5), in case a pending comm transfer was interrupted and failed
+ld_s commctl, r20
+bits #0, >>#14, r0
+;r21 = saved_comminfo
+ld_s comminfo, r21
+or r0, >>#-5, r20
+
 ;avoid cache bug
 mv_s #commsendrecv_target, r2
 ld_s commctl, r0
@@ -1692,6 +1709,15 @@ calldefaultrecvhandler:
 jsr t, riff_commq_put, nop
 
 level2_epilogue:
+;wait for any comm transmit started by a recv handler, then restore commctl and comminfo
+`l2_wait_xmit_clear2:
+ld_s commctl, r0
+nop
+btst #15, r0
+bra ne, `l2_wait_xmit_clear2, nop
+st_s r20, commctl
+st_s r21, comminfo
+
 st_s r12, sp
 st_s r13, rc0
 st_s r14, rc1
@@ -1702,6 +1728,7 @@ pop v2
 pop v3
 pop v4
 pop v7
+pop v5
 rti t, (rzi2), nop
 
 ;level1 handler body (entered from riff_level1handler)
