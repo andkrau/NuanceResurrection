@@ -43,9 +43,11 @@ struct SavedMPE3
 // PE time (usec): the clock behind the PE's timers, its video line counter, the audio output
 // and the drive. The PE expects its decoders to keep pace with these clocks and stalls when
 // they do not, so PE time follows emulated progress: each PE_Pump call is one packet on every
-// MPE, counted at the MPE clock, and PE time never runs ahead of host time. When the emulation
-// is slower than the hardware, the presentation plays slower, in step with its decoding.
-constexpr uint64 MPE_PACKETS_PER_SECOND = 54000000;
+// MPE, and PE time never runs ahead of host time. When the emulation is slower than the
+// hardware, the presentation plays slower, in step with its decoding.
+// The emulated decoders need more packets per second of video than the 54 MHz hardware has
+// cycles: a DVD clip deadlocks at 12 million packets per PE second and plays at 18 million.
+constexpr uint64 MPE_PACKETS_PER_SECOND = 20000000;
 constexpr uint32 PE_TIME_STEP_CALLS = 64; // PE_Pump calls per PE time update
 uint64 peTime;
 uint64 peHostTime;     // host time (usec) of the last PE time update
