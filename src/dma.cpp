@@ -365,19 +365,19 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Write_0,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
 //Read
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Read_0,
@@ -400,19 +400,19 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Write_0,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
 //Read
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Read_0,
@@ -435,19 +435,19 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Write_0,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
 //Read
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Read_0,
@@ -505,19 +505,19 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Write_0,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
 //Read
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Read_0,
@@ -540,19 +540,19 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Write_0,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
 //Read
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Read_0,

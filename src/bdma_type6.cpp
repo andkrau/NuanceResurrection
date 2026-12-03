@@ -13,7 +13,7 @@ extern NuonEnvironment nuonEnv;
 //
 // Pixel type 7 writes only the Z field of type 6 DRAM data, from 32 bit values in MPE memory.
 
-static bool Type6ZInhibitsWrite(const uint32 zcompare, const uint32 ztarget, const uint32 ztransfer)
+bool BilinearZInhibitsWrite(const uint32 zcompare, const uint32 ztarget, const uint32 ztransfer)
 {
   switch(zcompare)
   {
@@ -28,7 +28,7 @@ static bool Type6ZInhibitsWrite(const uint32 zcompare, const uint32 ztarget, con
 }
 
 //walk order of the DRAM pixels, in pixels relative to (xpos, ypos)
-static void Type6WalkOrder(const uint32 bva, const int32 xsize, const int32 xlen, const int32 ylen,
+void BilinearWalkOrder(const uint32 bva, const int32 xsize, const int32 xlen, const int32 ylen,
   int32& aStart, int32& aStep, int32& bStart, int32& bStep, int32& aCount, int32& bCount)
 {
   switch(bva)
@@ -77,7 +77,7 @@ void BDMA_Type6(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint3
   uint32* const baseMemory = (uint32*)nuonEnv.GetPointerToMemory((sdramBase >> 23) & 0x1Fu, sdramBase, false);
 
   int32 aStart, aStep, bStart, bStep, aCount, bCount;
-  Type6WalkOrder(bva, xsize, xlen, ylen, aStart, aStep, bStart, bStep, aCount, bCount);
+  BilinearWalkOrder(bva, xsize, xlen, ylen, aStart, aStep, bStart, bStep, aCount, bCount);
 
   uint32* const pDram = baseMemory + 2 * (ypos * xsize + xpos);
 
@@ -134,7 +134,7 @@ void BDMA_Type6(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint3
       uint32* const p = pDram + 2 * (bStart + b * bStep + aStart + a * aStep);
       if(!bWithZ)
         p[0] = pSrc[0];
-      else if(!Type6ZInhibitsWrite(zcompare, SwapBytes(p[1]), SwapBytes(pSrc[1])))
+      else if(!BilinearZInhibitsWrite(zcompare, SwapBytes(p[1]), SwapBytes(pSrc[1])))
       {
         p[0] = pSrc[0];
         p[1] = pSrc[1];
@@ -161,7 +161,7 @@ void BDMA_Type7(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint3
   uint32* const baseMemory = (uint32*)nuonEnv.GetPointerToMemory((sdramBase >> 23) & 0x1Fu, sdramBase, false);
 
   int32 aStart, aStep, bStart, bStep, aCount, bCount;
-  Type6WalkOrder(bva, xsize, xlen, ylen, aStart, aStep, bStart, bStep, aCount, bCount);
+  BilinearWalkOrder(bva, xsize, xlen, ylen, aStart, aStep, bStart, bStep, aCount, bCount);
 
   uint32* const pDram = baseMemory + 2 * (ypos * xsize + xpos);
 
