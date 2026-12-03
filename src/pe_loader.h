@@ -19,6 +19,9 @@ class MPE;
 void PE_Load(MPE &mpe);
 // Called by BiosResume: restore the state saved by PE_Load
 void PE_Unload();
+// Emulator reset or reload: drop the PE without returning to the program (the tables it
+// replaced are restored, its timers, interrupts and display stop)
+void PE_Reset();
 bool PE_IsLoaded();
 
 // HAL jump table entries jump to ROM_HAL_BASE + 8 * index

@@ -1190,8 +1190,85 @@ void VidQueryConfig(MPE &mpe)
   mpe.regs[0] = VIDEO_MODE;
 }
 
+static bool bPresentation = false;
+static VidChannel presentationMainChannel;
+static VidChannel presentationOverlayChannel;
+static bool bPresentationMainChannelActive;
+static bool bPresentationOverlayChannelActive;
+static uint32 presentationChannelState;
+
+static void SetChannelsChanged(const bool bLayout)
+{
+  mainChannelScaleX = structMainChannel.src_width ? (float)((double)structMainChannel.dest_width/(double)structMainChannel.src_width) : 1.0f;
+  mainChannelScaleY = structMainChannel.src_height ? (float)((double)structMainChannel.dest_height/(double)structMainChannel.src_height) : 1.0f;
+  UpdateBufferLengths();
+  if(bLayout || (channelState != channelStatePrev))
+  {
+    videoTexInfo.bUpdateDisplayList = true;
+    videoTexInfo.bUpdateTextureStates = true;
+  }
+}
+
+void VidShowPresentationFrame(const uint32 base, const uint32 width, const uint32 height, const bool bInterlaced)
+{
+  if(!bPresentation)
+  {
+    presentationMainChannel = structMainChannel;
+    presentationOverlayChannel = structOverlayChannel;
+    bPresentationMainChannelActive = bMainChannelActive;
+    bPresentationOverlayChannelActive = bOverlayChannelActive;
+    presentationChannelState = channelState;
+    bPresentation = true;
+  }
+
+  const bool bActive = (base != 0);
+  VidChannel channel;
+  memset(&channel, 0, sizeof(channel));
+  channel.dmaflags = bInterlaced ? 1 : 0;
+  channel.base = (int32)base;
+  channel.dest_width = structMainDisplay.dispwidth;
+  channel.dest_height = structMainDisplay.dispheight;
+  channel.src_width = (int32)width;
+  channel.src_height = (int32)height;
+
+  const bool bLayout = (bMainChannelActive != bActive) || bOverlayChannelActive ||
+    (bActive && ((channel.dmaflags != structMainChannel.dmaflags) || (memcmp(&channel.dest_xoff, &structMainChannel.dest_xoff, 8*sizeof(int32) + 4*sizeof(uint8)) != 0)));
+  if(!bLayout && (!bActive || (channel.base == structMainChannel.base)))
+    return;
+
+  if(bActive)
+  {
+    structMainChannelPrev = structMainChannel;
+    structMainChannel = channel;
+  }
+  bMainChannelActive = bActive;
+  bOverlayChannelActive = false;
+  channelStatePrev = channelState;
+  channelState = bActive ? CHANNELSTATE_MAIN_ACTIVE : 0;
+  SetChannelsChanged(bLayout);
+}
+
+void VidEndPresentation()
+{
+  if(!bPresentation)
+    return;
+  bPresentation = false;
+
+  structMainChannelPrev = structMainChannel;
+  structMainChannel = presentationMainChannel;
+  structOverlayChannel = presentationOverlayChannel;
+  bMainChannelActive = bPresentationMainChannelActive;
+  bOverlayChannelActive = bPresentationOverlayChannelActive;
+  channelStatePrev = channelState;
+  channelState = presentationChannelState;
+  SetChannelsChanged(true);
+}
+
 void VidConfig(MPE &mpe)
 {
+  //the program sets up the display itself: a presentation that drove it has no state to restore
+  bPresentation = false;
+
   const uint32 display_addr = mpe.regs[0];
   const uint32 main = mpe.regs[1];
   const uint32 osd = mpe.regs[2];

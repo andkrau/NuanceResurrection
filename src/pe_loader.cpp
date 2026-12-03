@@ -11,6 +11,7 @@
 #include "PresentationEngine.h"
 #include "audio.h"
 #include "timer.h"
+#include "video.h"
 
 extern NuonEnvironment nuonEnv;
 
@@ -132,6 +133,35 @@ uint64 videoLine;      // lines counted by the last PE time update
 uint64 videoLastLine;  // last line checked against vidVint
 constexpr uint64 VIDEO_LATE_LINES = 64;
 bool bVidVintNew;      // vidVint written since the last video interrupt
+
+// Main video channel. The PE sets up the VDG with mode 2 register writes (long word 0 bit 30 set,
+// register in bits 24-29, data in bits 0-23 of each long word): vidCtrl1 (main display enable,
+// display mode), pixPlen (4 x pixels per line), pixVstart/pixVend (lines per field). It gives
+// the frame buffer address to the DMA controller in a way the hardware documentation does not
+// describe, so the frame shown is read from the PE's display state instead: the address of the
+// luma map at PE_DISPLAY_FRAME, in the PE image whose code reads it from there (checked at
+// PE_DISPLAY_FRAME_CODE). The chroma map follows the luma map.
+constexpr uint32 VDG_MODE2 = 0x40000000;
+constexpr uint32 VDG2_CTRL1 = 0x01;
+constexpr uint32 VDG2_PIX_VSTART = 0x13;
+constexpr uint32 VDG2_PIX_VEND = 0x14;
+constexpr uint32 VDG2_PIX_PLEN = 0x1A;
+constexpr uint32 VDG_PIX_VSTART = 0x0AC;
+constexpr uint32 VDG_PIX_VEND = 0x0B0;
+constexpr uint32 VDG_PIX_PLEN = 0x104;
+constexpr uint32 VDG_CTRL1_MAIN_ENABLE = 0x80;
+constexpr uint32 VDG_MODE_MPEG_PROGRESSIVE = 16; // modes 16, 17: progressive source
+constexpr uint32 VDG_MODE_MPEG_INTERLACED = 18;  // modes 18, 19: interlaced source
+constexpr uint32 PE_DISPLAY_FRAME = 0x8060B244;
+constexpr uint32 PE_DISPLAY_FRAME_CODE = 0x805AB2EA;
+constexpr uint8 PE_DISPLAY_FRAME_CODE_BYTES[8] = { 0x8C, 0x03, 0x05, 0x92, 0xDD, 0x64, 0x9B, 0xAA }; // mv_s #PE_DISPLAY_FRAME,r11
+uint32 vdgCtrl1;
+uint32 vdgPixVstart;
+uint32 vdgPixVend;
+uint32 vdgPixPlen;
+bool bDisplayFrameKnown; // the PE image is the one PE_DISPLAY_FRAME belongs to
+bool bDisplayTaken;      // the PE has enabled the main display: it drives the display from then on
+uint64 displayField;     // field of the last display update
 
 // Nuance audio state while the PE is loaded
 struct SavedAudio
@@ -347,6 +377,40 @@ void SetVideoInterruptLine(const uint32 line)
   }
 }
 
+void SetVDGRegister(const uint32 reg, const uint32 data, const bool bMode2)
+{
+  if(bMode2 && (reg == VDG2_CTRL1))
+    vdgCtrl1 = data;
+  else if(bMode2 ? (reg == VDG2_PIX_VSTART) : (reg == VDG_PIX_VSTART))
+    vdgPixVstart = data;
+  else if(bMode2 ? (reg == VDG2_PIX_VEND) : (reg == VDG_PIX_VEND))
+    vdgPixVend = data;
+  else if(bMode2 ? (reg == VDG2_PIX_PLEN) : (reg == VDG_PIX_PLEN))
+    vdgPixPlen = data;
+}
+
+//once per field: the main channel shows the frame the PE displays
+void UpdateDisplay()
+{
+  const uint32 mode = vdgCtrl1 & 0x1FU;
+  const bool bEnabled = (vdgCtrl1 & VDG_CTRL1_MAIN_ENABLE) != 0;
+  if(!bEnabled && !bDisplayTaken)
+    return;
+  bDisplayTaken = true;
+
+  const uint32 width = vdgPixPlen >> 2;
+  const uint32 height = (vdgPixVend > vdgPixVstart) ? ((vdgPixVend - vdgPixVstart) << 1) : 0;
+  uint32 frame = 0;
+  if(bEnabled && bDisplayFrameKnown && (mode >= VDG_MODE_MPEG_PROGRESSIVE) && (mode <= VDG_MODE_MPEG_INTERLACED + 1) &&
+     width && height && (width <= ALLOCATED_TEXTURE_WIDTH) && (height <= ALLOCATED_TEXTURE_HEIGHT))
+  {
+    frame = Read32(PE_DISPLAY_FRAME);
+    if((frame < MAIN_BUS_BASE) || ((frame - MAIN_BUS_BASE) + ((width * height * 3) >> 1) > MAIN_BUS_SIZE))
+      frame = 0;
+  }
+  VidShowPresentationFrame(frame, width, height, mode >= VDG_MODE_MPEG_INTERLACED);
+}
+
 void PumpVideo(const bool bRefresh)
 {
   if(bRefresh)
@@ -488,6 +552,12 @@ void PE_Load(MPE &mpe)
   audioDMACtrl = 0;
   bAudio = false;
   vidVint = 0;
+  vdgCtrl1 = 0;
+  vdgPixVstart = 0;
+  vdgPixVend = 0;
+  vdgPixPlen = 0;
+  bDisplayTaken = false;
+  displayField = ~0ull;
   cdiConfig = 0;
   memset(cdiRegister, 0, sizeof(cdiRegister));
   StopReading();
@@ -507,6 +577,8 @@ void PE_Load(MPE &mpe)
   savedAudio = { nuonEnv.nuonAudioPlaybackRate, nuonEnv.nuonAudioBufferSize, nuonEnv.nuonAudioChannelMode,
                  nuonEnv.oldNuonAudioChannelMode, nuonEnv.pNuonAudioBuffer };
   nuonEnv.pNuonAudioBuffer = nullptr;
+
+  bDisplayFrameKnown = (memcmp(SystemRAM(PE_DISPLAY_FRAME_CODE), PE_DISPLAY_FRAME_CODE_BYTES, sizeof(PE_DISPLAY_FRAME_CODE_BYTES)) == 0);
 
   InvalidateCode();
   bLoaded = true;
@@ -550,6 +622,7 @@ void PE_Unload()
 
   bAudio = false;
   nuonEnv.bPEVideoInterrupt = false;
+  VidEndPresentation();
   const bool bRestartAudio = (nuonEnv.nuonAudioPlaybackRate != savedAudio.rate) || (nuonEnv.nuonAudioBufferSize != savedAudio.bufferSize);
   nuonEnv.nuonAudioPlaybackRate = savedAudio.rate;
   nuonEnv.nuonAudioBufferSize = savedAudio.bufferSize;
@@ -559,6 +632,31 @@ void PE_Unload()
   if(bRestartAudio)
     nuonEnv.RestartAudio();
 
+  InvalidateCode();
+  bLoaded = false;
+}
+
+void PE_Reset()
+{
+  if(!bLoaded)
+    return;
+
+  memcpy(SystemRAM(PE_TABLE_START), savedPETable, PE_TABLE_SIZE);
+  memcpy(SystemRAM(HAL_JUMPTABLE_START), savedHALTable, HAL_TABLE_SIZE);
+  timer[0].bRunning = false;
+  timer[1].bRunning = false;
+  nuonEnv.timer_rate[0] = savedTimerRate[0];
+  nuonEnv.timer_rate[1] = savedTimerRate[1];
+  nuonEnv.bPEPump = false;
+  nuonEnv.bPEVideoInterrupt = false;
+  StopReading();
+  if(disc)
+  {
+    fclose(disc);
+    disc = nullptr;
+  }
+  bAudio = false;
+  VidEndPresentation();
   InvalidateCode();
   bLoaded = false;
 }
@@ -589,7 +687,15 @@ void PE_Pump()
     PumpAudio(bRefresh);
 
   if(nuonEnv.bPEVideoInterrupt)
+  {
     PumpVideo(bRefresh);
+    const uint64 field = (videoLine << 1) / VIDEO_LINES;
+    if(bRefresh && (field != displayField))
+    {
+      displayField = field;
+      UpdateDisplay();
+    }
+  }
 
   for(uint32 i = 0; i < 2; i++)
     if(timer[i].bRunning)
@@ -660,11 +766,23 @@ bool PE_CommDevice(const uint32 source, const uint32 target, const uint32 packet
 
   if(target == COMM_ID_VDG)
   {
-    //video display generator: register writes (bit 31) in long words 0/1 and 2/3; the vertical
-    //interrupt line is taken here, everything goes on to the display emulation
+    //video display generator. Mode 1: register writes (bit 31) in long words 0/1 and 2/3.
+    //Mode 2: four register writes. The vertical interrupt line and the main channel set-up
+    //are taken here, everything goes on to the display emulation.
+    if(!(packet[0] >> 31) && (packet[0] & VDG_MODE2))
+    {
+      for(uint32 i = 0; i < 4; i++)
+        SetVDGRegister((packet[i] >> 24) & 0x3FU, packet[i] & 0xFFFFFFU, true);
+      return false;
+    }
     for(uint32 i = 0; i < 4; i += 2)
-      if((packet[i] >> 31) && ((packet[i] & 0xFFFFU) == VDG_VID_VINT))
-        SetVideoInterruptLine(packet[i + 1]);
+      if(packet[i] >> 31)
+      {
+        if((packet[i] & 0xFFFFU) == VDG_VID_VINT)
+          SetVideoInterruptLine(packet[i + 1]);
+        else
+          SetVDGRegister(packet[i] & 0xFFFFU, packet[i + 1], false);
+      }
     return false;
   }
 
