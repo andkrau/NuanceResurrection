@@ -627,7 +627,10 @@ void DMALinear(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32
   {
     if((baseaddr & 0xF0700000) != MPE_CTRL_BASE) // this is the standard case here for the vast majority of linear DMAs and the only path that continues with the different copy cases below
     {
-      baseMemory = nuonEnv.GetPointerToMemory((baseaddr >> 23) & 0x1Fu, (baseaddr & 0xFFFFFFFC));
+      //an external address in MPE memory selects the MPE with bits 23-27 (e.g. $21900C80 is
+      //address $20100C80 of MPE 3), so pass only the address within that MPE
+      const uint32 memaddr = (baseaddr < MAIN_BUS_BASE) ? (baseaddr & 0x207FFFFCU) : (baseaddr & 0xFFFFFFFCU);
+      baseMemory = nuonEnv.GetPointerToMemory((baseaddr >> 23) & 0x1Fu, memaddr);
     }
     else // handle control register read/write and exit
     {
