@@ -4,6 +4,7 @@
 #include <windows.h>
 #endif
 #include "bdma_type5.h"
+#include "bdma_type6.h"
 #include "bdma_type8.h"
 #include "bdma_type12.h"
 #include "byteswap.h"
@@ -258,38 +259,38 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
 //Pixel Type 6: 32-bit with 32-bit Z
 //Write
   //Horizontal, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
 //Read
   //Horizontal, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
 //Pixel Type 7: Allows Z write only of pixel type 6
 //Write
   //Horizontal, A = 0, B = 0
