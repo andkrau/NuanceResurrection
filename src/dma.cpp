@@ -1,4 +1,5 @@
 #include "basetypes.h"
+#include <cstdio>
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -609,7 +610,10 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
 void UnimplementedBilinearDMAHandler(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  EmulationMessageBox("UnimplementedBilinearDMAHandler", "Error");
+  char msg[256];
+  snprintf(msg, sizeof(msg), "UnimplementedBilinearDMAHandler\nMPE%u pc $%8.8X\nflags $%8.8X (pixel type %u, %s)\nbase $%8.8X xinfo $%8.8X yinfo $%8.8X intaddr $%8.8X",
+    mpe.mpeIndex, mpe.pcexec, flags, (flags >> 4) & 0xFu, (flags & (1u << 13)) ? "read" : "write", baseaddr, xinfo, yinfo, intaddr);
+  EmulationMessageBox(msg, "Error");
 #endif
   return;
 }
