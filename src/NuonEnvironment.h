@@ -257,7 +257,7 @@ public:
 
   uint32 maxGameFps = 0; // [MaxFrameRate]: the most frames a second a game may draw, 0 = no limit (see VidSync)
   uint32 MPE3wait_fieldCounter; // tells how many vsyncs the MPE3 emulation is stalled due to a VidSync call
-  int32 timer_rate[3]; // sysTimer0, sysTimer1 and vidTimer
+  int32 timer_rate[4]; // sysTimer0, sysTimer1, vidTimer and sysTimer2
 
   bool bAutomaticLoadPopup;
 
