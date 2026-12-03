@@ -84,6 +84,8 @@ uint32 vidVint;
 uint64 videoStart;     // host time (usec) of line count 0
 uint64 videoLine;      // lines counted by the last host time check
 uint64 videoLastLine;  // last line checked against vidVint
+constexpr uint64 VIDEO_LATE_LINES = 64;
+bool bVidVintNew;      // vidVint written since the last video interrupt
 
 // Nuance audio state while the PE is loaded
 struct SavedAudio
@@ -289,6 +291,7 @@ void PumpAudio(const bool bRefresh)
 void SetVideoInterruptLine(const uint32 line)
 {
   vidVint = line;
+  bVidVintNew = true;
   if(!nuonEnv.bPEVideoInterrupt)
   {
     videoStart = useconds_since_start();
@@ -310,11 +313,17 @@ void PumpVideo(const bool bRefresh)
   if(videoLine - videoLastLine > VIDEO_LINES * 60)
     videoLastLine = videoLine - 1;
 
-  //first line after the last one checked whose counter (line % 525 + 1) is vidVint
+  //first line after the last one checked whose counter (line % 525 + 1) is vidVint. The
+  //handler programs the next line while the counter runs on from host time; a line it
+  //programs late (already passed by up to VIDEO_LATE_LINES) is taken as reached now
+  //rather than in the next frame, as the emulated MPE cannot always answer within a line.
   const uint64 first = videoLastLine + 1;
   const uint64 target = (vidVint >= 1 && vidVint <= VIDEO_LINES) ? (vidVint - 1) : 0;
-  const uint64 hit = first + ((target + VIDEO_LINES - (first % VIDEO_LINES)) % VIDEO_LINES);
-  if(hit > videoLine)
+  const uint64 wait = (target + VIDEO_LINES - (first % VIDEO_LINES)) % VIDEO_LINES;
+  uint64 hit = first + wait;
+  if(bVidVintNew && (wait >= VIDEO_LINES - VIDEO_LATE_LINES))
+    hit = videoLastLine;
+  else if(hit > videoLine)
   {
     videoLastLine = videoLine;
     return;
@@ -323,6 +332,7 @@ void PumpVideo(const bool bRefresh)
   //the interrupt is taken as raised on that line: a new line programmed in the
   //interrupt handler is compared from there on
   videoLastLine = hit;
+  bVidVintNew = false;
   for(uint32 i = 0; i < 4; i++)
     nuonEnv.mpe[i].TriggerInterrupt(INT_VIDTIMER);
 }
