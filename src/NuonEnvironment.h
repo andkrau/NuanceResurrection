@@ -125,6 +125,10 @@ public:
   // try again on the next loop iteration
   bool TryPushAudioPeriod();
 
+  // Push one period (audioRingPeriodBytes of big-endian 16-bit stereo) into the host audio
+  // ring, without an audio interrupt. Returns false if the ring isn't ready or has no free slot.
+  bool PushAudioPeriod(const uint8* pPeriod);
+
   // Drain up to maxFrames stereo frames from the host audio ring into dst
   // (already little-endian int16 interleaved L/R). Returns the number of frames
   // written. Used by the libretro core's audio_batch_cb path; the standalone

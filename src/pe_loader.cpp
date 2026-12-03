@@ -9,6 +9,7 @@
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
 #include "PresentationEngine.h"
+#include "audio.h"
 #include "timer.h"
 
 extern NuonEnvironment nuonEnv;
@@ -53,6 +54,32 @@ bool bTimer0;          // timer 0 runs from PE_Pump
 
 // HAL table the PE hands over with HAL $6148; its third word points to the PE's clock
 uint32 halTable;
+
+// Audio output interface ($43), driven by the PE's audio code: a circular DMA buffer in
+// main bus DRAM, with interrupts when the fetch pointer passes the middle and wraps. The
+// buffer is played at 48 kHz (the PE's rate); the main left and right channels go to the
+// host as 16-bit stereo.
+constexpr uint32 AUDIO_DMA_BASE = 0x28;
+constexpr uint32 AUDIO_DMA_CTRL = 0x2C;
+constexpr uint32 AUDIO_DMA_POINTER = 0x30;
+constexpr uint32 AUDIO_RATE = 48000;
+uint32 audioDMABase;
+uint32 audioDMACtrl;
+bool bAudio;            // DMA enabled with the half and wrap interrupts
+uint32 audioFrameBytes; // bytes per sample in the DMA buffer
+uint32 audioRightOffset;
+uint32 audioHalfFrames; // samples per half buffer
+uint64 audioStart;      // host time (usec) at which DMA was enabled
+uint64 audioDue;        // half buffers played by the last host time check
+uint64 audioRaised;     // half buffer interrupts raised since DMA was enabled
+uint8* audioPeriod;     // one half buffer as 16-bit stereo
+
+// Nuance audio state while the PE is loaded
+struct SavedAudio
+{
+  uint32 rate, bufferSize, channelMode, oldChannelMode;
+  uint8* buffer;
+} savedAudio;
 
 // Coded Data Interface. Commands from an MPE carry a code in the transmit status (comminfo):
 // $80 query the configuration, $90 write the configuration (long word 0), $A0 write register
@@ -175,6 +202,78 @@ uint32 Read32(const uint32 address)
   return SwapBytes(*(const uint32*)nuonEnv.GetPointerToMemory(3, address & ~3U, false));
 }
 
+void SetAudioDMA(const uint32 ctrl)
+{
+  audioDMACtrl = ctrl;
+  const uint32 bufferBytes = nuonEnv.GetBufferSize(ctrl);
+  const uint32 ints = ENABLE_WRAP_INT | ENABLE_HALF_INT;
+  if(!(ctrl & ENABLE_AUDIO_DMA) || !bufferBytes || ((ctrl & ints) != ints))
+  {
+    bAudio = false;
+    return;
+  }
+  if(bAudio)
+    return;
+
+  //bytes per sample and offset of the right channel by mode (bits 13 and 4-3)
+  switch(((ctrl >> 11) & 4U) | ((ctrl >> 3) & 3U))
+  {
+    case 0: audioFrameBytes = 4; audioRightOffset = 2; break;  //two 16 bit
+    case 1: audioFrameBytes = 8; audioRightOffset = 2; break;  //four 16 bit
+    case 2: audioFrameBytes = 8; audioRightOffset = 4; break;  //two 32 bit
+    case 3: audioFrameBytes = 16; audioRightOffset = 2; break; //eight 16 bit
+    case 7: audioFrameBytes = 16; audioRightOffset = 4; break; //four 32 bit
+    default: audioFrameBytes = 32; audioRightOffset = 4; break; //eight 32 bit
+  }
+  audioHalfFrames = (bufferBytes / audioFrameBytes) >> 1;
+
+  //host output: 16-bit stereo periods of one half buffer each
+  delete[] audioPeriod;
+  audioPeriod = new uint8[audioHalfFrames * 4];
+  nuonEnv.nuonAudioPlaybackRate = AUDIO_RATE;
+  nuonEnv.nuonAudioBufferSize = audioHalfFrames * 8;
+  nuonEnv.RestartAudio();
+  nuonEnv.MuteAudio(false);
+
+  audioStart = useconds_since_start();
+  audioDue = 0;
+  audioRaised = 0;
+  bAudio = true;
+}
+
+void PumpAudio(const bool bRefresh)
+{
+  if(bRefresh)
+    audioDue = ((useconds_since_start() - audioStart) * AUDIO_RATE) / ((uint64)audioHalfFrames * 1000000);
+
+  if(audioRaised >= audioDue)
+    return;
+
+  //more than a second behind (host stalled): drop the backlog
+  if((audioDue - audioRaised) * audioHalfFrames > AUDIO_RATE)
+    audioRaised = audioDue - 1;
+
+  for(uint32 i = 0; i < 4; i++)
+    if(nuonEnv.mpe[i].intsrc & INT_AUDIO)
+      return;
+
+  //the half just played goes to the host
+  const uint8* src = (const uint8*)nuonEnv.GetPointerToMemory(0, audioDMABase, false) + ((audioRaised & 1) ? audioHalfFrames * audioFrameBytes : 0);
+  uint8* dst = audioPeriod;
+  for(uint32 i = 0; i < audioHalfFrames; i++, src += audioFrameBytes, dst += 4)
+  {
+    dst[0] = src[0];
+    dst[1] = src[1];
+    dst[2] = src[audioRightOffset];
+    dst[3] = src[audioRightOffset + 1];
+  }
+  nuonEnv.PushAudioPeriod(audioPeriod);
+
+  audioRaised++;
+  for(uint32 i = 0; i < 4; i++)
+    nuonEnv.mpe[i].TriggerInterrupt(INT_AUDIO);
+}
+
 void SetTimer(const uint32 which, const uint32 count)
 {
   const uint64 clocks = (uint64)(timerPre + 1) * (uint64)((count & 0xFFFFFU) + 1);
@@ -247,6 +346,9 @@ void PE_Load(MPE &mpe)
   savedTimerRate[1] = nuonEnv.timer_rate[1];
   timerPre = 0;
   halTable = 0;
+  audioDMABase = 0;
+  audioDMACtrl = 0;
+  bAudio = false;
   cdiConfig = 0;
   memset(cdiRegister, 0, sizeof(cdiRegister));
   StopReading();
@@ -261,6 +363,11 @@ void PE_Load(MPE &mpe)
 
   for(uint32 i = 0; i < HAL_ENTRIES; i++)
     PatchJumptable(HAL_JUMPTABLE_START + (i << 3), ROM_HAL_BASE + (i << 3));
+
+  //the program's audio buffer is not played while the PE is loaded
+  savedAudio = { nuonEnv.nuonAudioPlaybackRate, nuonEnv.nuonAudioBufferSize, nuonEnv.nuonAudioChannelMode,
+                 nuonEnv.oldNuonAudioChannelMode, nuonEnv.pNuonAudioBuffer };
+  nuonEnv.pNuonAudioBuffer = nullptr;
 
   InvalidateCode();
   bLoaded = true;
@@ -301,6 +408,16 @@ void PE_Unload()
   nuonEnv.timer_rate[0] = savedTimerRate[0];
   nuonEnv.timer_rate[1] = savedTimerRate[1];
 
+  bAudio = false;
+  const bool bRestartAudio = (nuonEnv.nuonAudioPlaybackRate != savedAudio.rate) || (nuonEnv.nuonAudioBufferSize != savedAudio.bufferSize);
+  nuonEnv.nuonAudioPlaybackRate = savedAudio.rate;
+  nuonEnv.nuonAudioBufferSize = savedAudio.bufferSize;
+  nuonEnv.nuonAudioChannelMode = savedAudio.channelMode;
+  nuonEnv.oldNuonAudioChannelMode = savedAudio.oldChannelMode;
+  nuonEnv.pNuonAudioBuffer = savedAudio.buffer;
+  if(bRestartAudio)
+    nuonEnv.RestartAudio();
+
   InvalidateCode();
   bLoaded = false;
 }
@@ -324,6 +441,9 @@ void PE_Pump()
 
   if(bReading)
     PumpDisc(bRefresh);
+
+  if(bAudio)
+    PumpAudio(bRefresh);
 
   if(!bTimer0)
     return;
@@ -405,6 +525,20 @@ bool PE_CommDevice(const uint32 source, const uint32 target, const uint32 packet
       timerPre = packet[1] & 0xFFU;
     else if(reg <= 2)
       SetTimer(reg - 1, packet[1]);
+    return true;
+  }
+
+  if(target == COMM_ID_AUDIO)
+  {
+    //audio output interface: bit 31 clear is a register read, answered like the
+    //miscellaneous IO interface; the DMA fetch pointer follows the played half buffers
+    const uint32 reg = packet[0] & 0xFFFFU;
+    if(!(packet[0] >> 31))
+      Reply(source, COMM_ID_AUDIO, reg << 16, (reg == AUDIO_DMA_POINTER && bAudio) ? (uint32)((audioRaised & 1) * audioHalfFrames * audioFrameBytes) : 0);
+    else if(reg == AUDIO_DMA_BASE)
+      audioDMABase = packet[1];
+    else if(reg == AUDIO_DMA_CTRL)
+      SetAudioDMA(packet[1]);
     return true;
   }
 

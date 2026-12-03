@@ -277,6 +277,23 @@ void NuonEnvironment::SetAudioVolume(uint32 volume)
 #endif
 }
 
+bool NuonEnvironment::PushAudioPeriod(const uint8* pPeriod)
+{
+  if(!audioRing)
+    return false;
+
+  const uint32 periodBytes = audioRingPeriodBytes;
+  const uint32 ringSize    = audioRingSize;
+  const uint32 w           = audioRingWritePos.load(std::memory_order_relaxed);
+  const uint32 r           = audioRingReadPos.load(std::memory_order_acquire);
+  if((w - r) + periodBytes > ringSize) // ring is full - back-pressure
+    return false;
+
+  ConvertNuonAudioData(pPeriod, audioRing + (w % ringSize), periodBytes);
+  audioRingWritePos.store(w + periodBytes, std::memory_order_release);
+  return true;
+}
+
 bool NuonEnvironment::TryPushAudioPeriod()
 {
   if(!pNuonAudioBuffer || !audioRing)
