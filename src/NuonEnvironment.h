@@ -28,6 +28,8 @@ enum class ConfigTokenType
   CONFIG_STRING
 };
 
+void PE_Timer0Pump();
+
 class ControllerButtonMapping final
 {
 public:
@@ -184,8 +186,12 @@ public:
     _InterlockedOr(&schedule_intsrc,(LONG)which);
   }
 
+  bool bPETimer0; // system timer 0 is run by PE_Timer0Pump (presentation engine loaded)
+
   inline void TriggerScheduledInterrupts()
   {
+    if(bPETimer0)
+      PE_Timer0Pump();
     const uint32 which = _InterlockedExchange(&schedule_intsrc,(LONG)0);
     if(which)
     {
