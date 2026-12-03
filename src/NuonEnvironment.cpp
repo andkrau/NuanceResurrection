@@ -1040,6 +1040,12 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
   fprintf_s(configFile, "[StartFullscreen]\n");
   fprintf_s(configFile, "%s\n\n", bStartFullscreen ? "Enabled" : "Disabled");
 
+  if (!presentationEngineFile.empty())
+  {
+    fprintf_s(configFile, "[PresentationEngine]\n");
+    fprintf_s(configFile, "%s\n\n", presentationEngineFile.c_str());
+  }
+
   if (debugLogFileName)
   {
     fprintf_s(configFile, "[DebugLogFile]\n");
@@ -1266,6 +1272,12 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           tokenType = ReadConfigLine(configFile,line);
           ReplaceNewline(line, 0, 1024);
           bStartFullscreen = !_stricmp(line,"Enabled");
+        }
+        else if (_strnicmp(&line[1],"PresentationEngine]",sizeof("PresentationEngine]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          presentationEngineFile = line;
         }
         else if (_strnicmp(&line[1],"DebugLogFile]",sizeof("DebugLogFile]")) == 0)
         {

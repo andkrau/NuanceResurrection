@@ -207,6 +207,7 @@ set(NUANCE_SOURCES
     src/OverlayManager.cpp
     src/PageMap.cpp
     src/PatchManager.cpp
+    src/pe_loader.cpp
     src/PerformanceTimer.cpp
     src/PresentationEngine.cpp
     src/PrintALU.cpp
