@@ -74,6 +74,17 @@ uint64 audioDue;        // half buffers played by the last host time check
 uint64 audioRaised;     // half buffer interrupts raised since DMA was enabled
 uint8* audioPeriod;     // one half buffer as 16-bit stereo
 
+// Video display generator ($41) vertical interrupt line (vidVint). The PE moves it on in each
+// video interrupt to get several interrupts per field. The line counter runs from host time
+// at the NTSC line rate, 1 to 525.
+constexpr uint32 VDG_VID_VINT = 0x12C;
+constexpr uint32 VIDEO_LINES = 525;
+constexpr uint64 VIDEO_LINES_PER_SECOND_X1000 = 525ull * 29970ull; // lines per 1000 seconds
+uint32 vidVint;
+uint64 videoStart;     // host time (usec) of line count 0
+uint64 videoLine;      // lines counted by the last host time check
+uint64 videoLastLine;  // last line checked against vidVint
+
 // Nuance audio state while the PE is loaded
 struct SavedAudio
 {
@@ -253,8 +264,9 @@ void PumpAudio(const bool bRefresh)
   if((audioDue - audioRaised) * audioHalfFrames > AUDIO_RATE)
     audioRaised = audioDue - 1;
 
+  //the previous interrupt has not been taken yet by an MPE that enables it
   for(uint32 i = 0; i < 4; i++)
-    if(nuonEnv.mpe[i].intsrc & INT_AUDIO)
+    if(nuonEnv.mpe[i].intsrc & nuonEnv.mpe[i].inten1 & INT_AUDIO)
       return;
 
   //the half just played goes to the host
@@ -272,6 +284,47 @@ void PumpAudio(const bool bRefresh)
   audioRaised++;
   for(uint32 i = 0; i < 4; i++)
     nuonEnv.mpe[i].TriggerInterrupt(INT_AUDIO);
+}
+
+void SetVideoInterruptLine(const uint32 line)
+{
+  vidVint = line;
+  if(!nuonEnv.bPEVideoInterrupt)
+  {
+    videoStart = useconds_since_start();
+    videoLine = 0;
+    videoLastLine = 0;
+    nuonEnv.bPEVideoInterrupt = true;
+  }
+}
+
+void PumpVideo(const bool bRefresh)
+{
+  if(bRefresh)
+    videoLine = ((useconds_since_start() - videoStart) * VIDEO_LINES_PER_SECOND_X1000) / 1000000000ull;
+
+  if(videoLine <= videoLastLine)
+    return;
+
+  //more than a second behind (host stalled): drop the backlog
+  if(videoLine - videoLastLine > VIDEO_LINES * 60)
+    videoLastLine = videoLine - 1;
+
+  //first line after the last one checked whose counter (line % 525 + 1) is vidVint
+  const uint64 first = videoLastLine + 1;
+  const uint64 target = (vidVint >= 1 && vidVint <= VIDEO_LINES) ? (vidVint - 1) : 0;
+  const uint64 hit = first + ((target + VIDEO_LINES - (first % VIDEO_LINES)) % VIDEO_LINES);
+  if(hit > videoLine)
+  {
+    videoLastLine = videoLine;
+    return;
+  }
+
+  //the interrupt is taken as raised on that line: a new line programmed in the
+  //interrupt handler is compared from there on
+  videoLastLine = hit;
+  for(uint32 i = 0; i < 4; i++)
+    nuonEnv.mpe[i].TriggerInterrupt(INT_VIDTIMER);
 }
 
 void SetTimer(const uint32 which, const uint32 count)
@@ -349,6 +402,7 @@ void PE_Load(MPE &mpe)
   audioDMABase = 0;
   audioDMACtrl = 0;
   bAudio = false;
+  vidVint = 0;
   cdiConfig = 0;
   memset(cdiRegister, 0, sizeof(cdiRegister));
   StopReading();
@@ -409,6 +463,7 @@ void PE_Unload()
   nuonEnv.timer_rate[1] = savedTimerRate[1];
 
   bAudio = false;
+  nuonEnv.bPEVideoInterrupt = false;
   const bool bRestartAudio = (nuonEnv.nuonAudioPlaybackRate != savedAudio.rate) || (nuonEnv.nuonAudioBufferSize != savedAudio.bufferSize);
   nuonEnv.nuonAudioPlaybackRate = savedAudio.rate;
   nuonEnv.nuonAudioBufferSize = savedAudio.bufferSize;
@@ -444,6 +499,9 @@ void PE_Pump()
 
   if(bAudio)
     PumpAudio(bRefresh);
+
+  if(nuonEnv.bPEVideoInterrupt)
+    PumpVideo(bRefresh);
 
   if(!bTimer0)
     return;
@@ -526,6 +584,16 @@ bool PE_CommDevice(const uint32 source, const uint32 target, const uint32 packet
     else if(reg <= 2)
       SetTimer(reg - 1, packet[1]);
     return true;
+  }
+
+  if(target == COMM_ID_VDG)
+  {
+    //video display generator: register writes (bit 31) in long words 0/1 and 2/3; the vertical
+    //interrupt line is taken here, everything goes on to the display emulation
+    for(uint32 i = 0; i < 4; i += 2)
+      if((packet[i] >> 31) && ((packet[i] & 0xFFFFU) == VDG_VID_VINT))
+        SetVideoInterruptLine(packet[i + 1]);
+    return false;
   }
 
   if(target == COMM_ID_AUDIO)
