@@ -553,6 +553,7 @@ void NuonEnvironment::Init()
 
   schedule_intsrc = 0;
   bPEPump = false;
+  bPEVideoInterrupt = false;
 
   for(uint32 i = 0; i < 4; i++)
     mpe[i].Init(i, mainBusDRAM, systemBusDRAM, flashEEPROM.GetBasePointer());

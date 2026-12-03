@@ -180,7 +180,8 @@ public:
 
   void TriggerVideoInterrupt()
   {
-    ScheduleInterrupt(INT_VIDTIMER);
+    if(!bPEVideoInterrupt)
+      ScheduleInterrupt(INT_VIDTIMER);
   }
 
   LONG schedule_intsrc;
@@ -191,6 +192,7 @@ public:
   }
 
   bool bPEPump; // presentation engine loaded: PE_Pump runs its system timer 0 and disc data
+  bool bPEVideoInterrupt; // the video interrupt comes from the PE's vertical interrupt line (PE_Pump), not once per field
 
   inline void TriggerScheduledInterrupts()
   {
