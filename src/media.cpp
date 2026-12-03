@@ -11,6 +11,7 @@
 #include "media.h"
 #include "mpe_alloc.h"
 #include "NuonEnvironment.h"
+#include "pe_loader.h"
 #include "NuonMemoryMap.h"
 #include "iso9660.h"
 
@@ -850,6 +851,8 @@ void MediaIoctl(MPE &mpe)
         case eMedia::MEDIA_IOCTL_SET_END:
           break;
         case eMedia::MEDIA_IOCTL_GET_PHYSICAL: //!! Ballistic and Tetris trigger this
+          //a program that plays a clip with the presentation engine passes this sector to it
+          PE_SetDiscFile(fileNameArray[handle]);
           if(value)
           {
             uint32* const ptr = (uint32 *)nuonEnv.GetPointerToMemory(mpe.mpeIndex, value);
