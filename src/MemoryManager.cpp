@@ -147,7 +147,7 @@ uint32 MemoryManager::Allocate(uint32 requestedBytes, uint32 requestedAlignment)
   if(TestForInvalidPowerOfTwo(requestedAlignment))
   {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-    MessageBox(NULL,"TestForInvalidPowerOfTwo","TestForInvalidPowerOfTwo",MB_OK);
+    EmulationMessageBox("TestForInvalidPowerOfTwo","TestForInvalidPowerOfTwo");
 #endif
     return 0;
   }
@@ -160,7 +160,7 @@ uint32 MemoryManager::Allocate(uint32 requestedBytes, uint32 requestedAlignment)
   if(vectorSize == 0)
   {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-    MessageBox(NULL,"vectorSize == 0","vectorSize == 0",MB_OK);
+    EmulationMessageBox("vectorSize == 0","vectorSize == 0");
 #endif
     return 0;
   }

@@ -242,6 +242,10 @@ public:
 
   bool bInterlaced;
   bool bProcessorStartStopChange;
+  //set by a frontend that can stop emulation after an emulation error message
+  bool bStopOnEmulationError;
+  //an emulation error message was shown; the frontend should stop emulation
+  volatile bool bEmulationErrorStop;
   bool whichAudioInterrupt;
 
   volatile bool trigger_render_video;

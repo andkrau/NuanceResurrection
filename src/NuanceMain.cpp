@@ -1227,6 +1227,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
   //
 
+  //stop emulation after an emulation error message, so the messages do not repeat endlessly
+  nuonEnv.bStopOnEmulationError = true;
   nuonEnv.videoDisplayCycleCount = 0;
   nuonEnv.MPE3wait_fieldCounter = 0;
 
@@ -1250,7 +1252,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     }
 
     uint64 cycles = 0;
-    while(bRun && !nuonEnv.trigger_render_video)
+    while(bRun && !nuonEnv.trigger_render_video && !nuonEnv.bEmulationErrorStop)
     {
       cycles++;
 
@@ -1326,6 +1328,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
       }
 
       nuonEnv.TriggerScheduledInterrupts();
+    }
+
+    if(nuonEnv.bEmulationErrorStop)
+    {
+      //an emulation error message was closed: stop as the Stop button does
+      nuonEnv.bEmulationErrorStop = false;
+      StopEmulation(disassemblyMPE);
     }
 
     if(nuonEnv.trigger_render_video) // set by the ~50 or 60Hz timer.cpp routine

@@ -15,6 +15,12 @@
 #define ENABLE_ASSERTS
 #define ENABLE_EMULATION_MESSAGEBOXES // also enables "DumpCompiledBlocks" option
 
+#ifdef ENABLE_EMULATION_MESSAGEBOXES
+// Shows an emulation error message. If the frontend sets nuonEnv.bStopOnEmulationError,
+// emulation is stopped when the message is closed (see NuonEnvironment.cpp).
+void EmulationMessageBox(const char* text, const char* caption);
+#endif
+
 #ifdef _WIN32
 #define STRICT
 #define WIN32_LEAN_AND_MEAN
