@@ -15,6 +15,7 @@
 #include "joystick.h"
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
+#include "pe_loader.h"
 #include "byteswap.h"
 #include <cctype>
 #include <cstdlib>
@@ -187,6 +188,9 @@ void NuonEnvironment::InitAudio()
 // pNuonAudioBuffer points at the previous game's memory.
 void NuonEnvironment::ResetForReload()
 {
+  // A presentation engine left loaded by the previous run must not keep running
+  PE_Reset();
+
   // Drop audio device, the new game's BIOS calls will lazily re-create it
   CloseAudio();
 
