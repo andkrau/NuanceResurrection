@@ -601,6 +601,19 @@ void PE_Unload()
   for(uint32 i = 0; i < 3; i++)
     nuonEnv.mpe[i].Halt();
 
+  //Leave their comm interfaces as a reset would. A packet that the drive, the BDU or another MPE
+  //delivered just before the unload would otherwise be taken as the first command by the program
+  //that the game starts on that MPE next (Freefall: drive data in MPE1's receive buffer, read as a
+  //DMA request by the game's MPE1 DMA server)
+  for(uint32 i = 0; i < 3; i++)
+  {
+    MPE& m = nuonEnv.mpe[i];
+    if((m.commctl & COMM_XMIT_BUFFER_FULL_BIT) && nuonEnv.pendingCommRequests)
+      nuonEnv.pendingCommRequests--;
+    m.commctl &= ~(COMM_RECV_BUFFER_FULL_BIT | COMM_SOURCE_ID_BITS | COMM_XMIT_BUFFER_FULL_BIT | COMM_XMIT_FAILED_BIT);
+    m.intsrc &= ~(INT_COMMRECV | INT_COMMXMIT);
+  }
+
   memcpy(SystemRAM(PE_TABLE_START), savedPETable, PE_TABLE_SIZE);
   memcpy(SystemRAM(HAL_JUMPTABLE_START), savedHALTable, HAL_TABLE_SIZE);
   memcpy(MPE3Local(MPE3_IRAM_START), savedIRAM, MPE3_IRAM_SIZE);
