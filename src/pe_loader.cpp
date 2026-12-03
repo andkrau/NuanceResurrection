@@ -106,6 +106,8 @@ uint32 halTable;
 // main bus DRAM, with interrupts when the fetch pointer passes the middle and wraps. The
 // buffer is played at 48 kHz (the PE's rate); the main left and right channels go to the
 // host as 16-bit stereo.
+constexpr uint32 AUDIO_SS_CTRL = 0x00;
+constexpr uint32 AUDIO_SS_LEFT_ALIGN = 1U << 28;
 constexpr uint32 AUDIO_DMA_BASE = 0x28;
 constexpr uint32 AUDIO_DMA_CTRL = 0x2C;
 constexpr uint32 AUDIO_DMA_POINTER = 0x30;
@@ -115,6 +117,7 @@ uint32 audioDMACtrl;
 bool bAudio;            // DMA enabled with the half and wrap interrupts
 uint32 audioFrameBytes; // bytes per sample in the DMA buffer
 uint32 audioRightOffset;
+uint32 audioSSCtrl;      // synchronous serial control: data alignment of 32-bit samples
 uint32 audioHalfFrames; // samples per half buffer
 uint64 audioStart;      // PE time at which DMA was enabled
 uint64 audioDue;        // half buffers played by the last PE time update
@@ -350,12 +353,14 @@ void PumpAudio(const bool bRefresh)
   //the half just played goes to the host
   const uint8* src = (const uint8*)nuonEnv.GetPointerToMemory(0, audioDMABase, false) + ((audioRaised & 1) ? audioHalfFrames * audioFrameBytes : 0);
   uint8* dst = audioPeriod;
+  //32-bit samples that the serial interface sends right aligned carry 24 bits in bits 23-0
+  const uint32 msb = ((audioRightOffset == 4) && !(audioSSCtrl & AUDIO_SS_LEFT_ALIGN)) ? 1 : 0;
   for(uint32 i = 0; i < audioHalfFrames; i++, src += audioFrameBytes, dst += 4)
   {
-    dst[0] = src[0];
-    dst[1] = src[1];
-    dst[2] = src[audioRightOffset];
-    dst[3] = src[audioRightOffset + 1];
+    dst[0] = src[msb];
+    dst[1] = src[msb + 1];
+    dst[2] = src[audioRightOffset + msb];
+    dst[3] = src[audioRightOffset + msb + 1];
   }
   nuonEnv.PushAudioPeriod(audioPeriod);
 
@@ -550,6 +555,7 @@ void PE_Load(MPE &mpe)
   halTable = 0;
   audioDMABase = 0;
   audioDMACtrl = 0;
+  audioSSCtrl = 0;
   bAudio = false;
   vidVint = 0;
   vdgCtrl1 = 0;
@@ -793,6 +799,8 @@ bool PE_CommDevice(const uint32 source, const uint32 target, const uint32 packet
     const uint32 reg = packet[0] & 0xFFFFU;
     if(!(packet[0] >> 31))
       Reply(source, COMM_ID_AUDIO, reg << 16, (reg == AUDIO_DMA_POINTER && bAudio) ? (uint32)((audioRaised & 1) * audioHalfFrames * audioFrameBytes) : 0);
+    else if(reg == AUDIO_SS_CTRL)
+      audioSSCtrl = packet[1];
     else if(reg == AUDIO_DMA_BASE)
       audioDMABase = packet[1];
     else if(reg == AUDIO_DMA_CTRL)
