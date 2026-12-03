@@ -30,4 +30,9 @@ void PE_CallHal(MPE &mpe, const uint32 address);
 // controller ($47) while the PE is loaded. Returns false if the packet is not handled here.
 bool PE_CommDevice(const uint32 source, const uint32 target, const uint32 packet[4]);
 
+// The PE programs system timer 0 for a 90 kHz clock (its system time clock). While it does, this
+// raises one timer 0 interrupt per elapsed timer period (host time) instead of the main loop's
+// timer 0, each as soon as the previous one has been taken. Called by TriggerScheduledInterrupts.
+void PE_Timer0Pump();
+
 #endif
