@@ -2007,6 +2007,15 @@ bool MPE::FetchDecodeExecute()
     {
       if (!only_find_icache_entry)
       {
+        // The native code cache had no block for this address, so a compiled flag is stale: the block
+        // was flushed (e.g. its overlay slot was reused) or was compiled for another overlay. Clear it,
+        // so the packet can be compiled again once it reaches the threshold
+        if(pInstructionCacheEntry->packetInfo & PACKETINFO_COMPILED)
+        {
+          pInstructionCacheEntry->packetInfo &= ~PACKETINFO_COMPILED;
+          pInstructionCacheEntry->frequencyCount = 1;
+        }
+
         if(!(pInstructionCacheEntry->packetInfo & (PACKETINFO_COMPILED | PACKETINFO_NEVERCOMPILE)) && (pInstructionCacheEntry->frequencyCount >= COMPILE_THRESHOLD))
         {
           if(nativeCodeCache.IsBeyondThreshold())
