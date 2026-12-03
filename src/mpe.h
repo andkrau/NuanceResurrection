@@ -412,7 +412,11 @@ public:
   void GetInstructionTripletDependencies(uint32& comboScalarDep, uint32& comboMiscDep, const InstructionCacheEntry &srcEntry, const uint32 slot1, const uint32 slot2, const uint32 slot3);
   void ScheduleInstructionTriplet(InstructionCacheEntry &destEntry, const uint32 baseSlot, const InstructionCacheEntry &srcEntry, const uint32 slot1, const uint32 slot2, const uint32 slot3);
   void ScheduleInstructionQuartet(InstructionCacheEntry &destEntry, const uint32 baseSlot, const InstructionCacheEntry &srcEntry);
+  __forceinline bool FetchDecodeExecuteBody(const int copy);
   bool FetchDecodeExecute();
+  // The same as FetchDecodeExecute, in one copy of the code per MPE: the main loop calls the copy of
+  // each MPE, so the host's branch predictors learn each MPE's branches and block calls on their own
+  template<int copy> bool FetchDecodeExecuteCopy();
   void ExecuteSingleStep();
 
   void ExecuteNuances(const InstructionCacheEntry& entry)

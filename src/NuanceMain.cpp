@@ -1257,9 +1257,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     {
       cycles++;
 
-      for(int i = 3; i >= 0; --i)
-        if(i != 3 || nuonEnv.MPE3wait_fieldCounter == 0) // is MPE3 'stuck' in the VidSync call?
-          nuonEnv.mpe[i].FetchDecodeExecute(); // execute a single cycle
+      // execute a single cycle on each MPE, unless MPE3 is 'stuck' in the VidSync call
+      if(nuonEnv.MPE3wait_fieldCounter == 0)
+        nuonEnv.mpe[3].FetchDecodeExecuteCopy<3>();
+      nuonEnv.mpe[2].FetchDecodeExecuteCopy<2>();
+      nuonEnv.mpe[1].FetchDecodeExecuteCopy<1>();
+      nuonEnv.mpe[0].FetchDecodeExecuteCopy<0>();
 
       if(nuonEnv.pendingCommRequests)
         DoCommBusController();

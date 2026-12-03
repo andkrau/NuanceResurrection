@@ -1855,8 +1855,10 @@ void MPE::UpdateInvalidateRegion(const uint32 start, const uint32 length)
   if(end > interpreterInvalidateRegionEnd) interpreterInvalidateRegionEnd = end;
 }
 
-bool MPE::FetchDecodeExecute()
+// copy: -1, or the index of the MPE that this copy of the code always runs on
+__forceinline bool MPE::FetchDecodeExecuteBody(const int copy)
 {
+  const uint32 mpeIdx = (copy >= 0) ? (uint32)copy : mpeIndex; // = mpeIndex
   cycleCounter = 0;
   if(mpectl & MPECTRL_MPEGO)
   {
@@ -1924,11 +1926,11 @@ bool MPE::FetchDecodeExecute()
     /* require compilation every time new overlay code was loaded into an MPE even when ping-ponging between two sets of overlay code. */
     /* The code cache entries would also require invalidation each time this happened. */
 
-    if((pcexec < (MPE_IRAM_BASE + MPE::overlayLengths[mpeIndex])) && (pcexec >= MPE_IRAM_BASE))
+    if((pcexec < (MPE_IRAM_BASE + MPE::overlayLengths[mpeIdx])) && (pcexec >= MPE_IRAM_BASE))
     {
 #if 0
       //invalidated region is within local MPE IRAM address space
-      if((MPE_IRAM_BASE <= invalidateRegionEnd) && ((MPE_IRAM_BASE + MPE::overlayLengths[mpeIndex] - 1) >= invalidateRegionStart)) //!! very conservative, BUT not 100% clear to me if this is needed, e.g. in case only a part of the IRAM region was updated
+      if((MPE_IRAM_BASE <= invalidateRegionEnd) && ((MPE_IRAM_BASE + MPE::overlayLengths[mpeIdx] - 1) >= invalidateRegionStart)) //!! very conservative, BUT not 100% clear to me if this is needed, e.g. in case only a part of the IRAM region was updated
 #else
       //pcexec is within invalidated region
       if((pcexec <= invalidateRegionEnd) && (pcexec >= invalidateRegionStart))
@@ -1950,13 +1952,13 @@ bool MPE::FetchDecodeExecute()
           //The overlay manager assigned a previously used overlay ID so invalidate the code cache entries
           //associated with the overlay address range
           numNativeCodeCacheFlushes++;
-          nativeCodeCache.FlushRegion(MPE_IRAM_BASE | overlayMask, (MPE_IRAM_BASE + MPE::overlayLengths[mpeIndex] - 1) | overlayMask); // always invalidate whole MPE IRAM region, as previously cached code must be erased
+          nativeCodeCache.FlushRegion(MPE_IRAM_BASE | overlayMask, (MPE_IRAM_BASE + MPE::overlayLengths[mpeIdx] - 1) | overlayMask); // always invalidate whole MPE IRAM region, as previously cached code must be erased
         }
 
         // if not only IRAM was affected, handle the leftover invalid regions
         // numNativeCodeCacheFlushes++;
         nativeCodeCache.FlushRegion(invalidateRegionStart, MPE_IRAM_BASE - 1);
-        nativeCodeCache.FlushRegion(MPE_IRAM_BASE + MPE::overlayLengths[mpeIndex], invalidateRegionEnd);
+        nativeCodeCache.FlushRegion(MPE_IRAM_BASE + MPE::overlayLengths[mpeIdx], invalidateRegionEnd);
 
         //Reset/Invalidate the IRAM invalidation indicators
         invalidateRegionStart = 0xFFFFFFFFU;
@@ -1974,7 +1976,7 @@ bool MPE::FetchDecodeExecute()
       {
         bInvalidateInstructionCaches = false;
         InvalidateICache();
-        if((mpeIndex == 0) || (mpeIndex == 3))
+        if((mpeIdx == 0) || (mpeIdx == 3))
         {
           numNativeCodeCacheFlushes++;
           nativeCodeCache.FlushRegion(MAIN_BUS_BASE, MAIN_BUS_BASE + MAIN_BUS_SIZE - 1);
@@ -2196,7 +2198,7 @@ bool MPE::FetchDecodeExecute()
       bCallingMediaCallback = false;
     }
 
-    if(mpeIndex == 2 && mpegBduInUse)
+    if(mpeIdx == 2 && mpegBduInUse)
     {
       if(mpegHwBusy)
         MpegHW_Tick((uint32)cycleCounter);
@@ -2250,8 +2252,8 @@ bool MPE::FetchDecodeExecute()
     // no user code to interrupt in those states
     if(!(excephalten & excepsrc) && (mpectl & MPECTRL_MPEGO))
     {
-      mediaTickCounter[mpeIndex]++;
-      if(mediaCallbacksQueued[mpeIndex])
+      mediaTickCounter[mpeIdx]++;
+      if(mediaCallbacksQueued[mpeIdx])
         TickMediaCallbacks(*this);
     }
 
@@ -2270,6 +2272,21 @@ bool MPE::FetchDecodeExecute()
   //timeDelta = GetTimeDeltaMs();
   return false;
 }
+
+bool MPE::FetchDecodeExecute()
+{
+  return FetchDecodeExecuteBody(-1);
+}
+
+// only to be called on mpe[copy]
+template<int copy> bool MPE::FetchDecodeExecuteCopy()
+{
+  return FetchDecodeExecuteBody(copy);
+}
+template bool MPE::FetchDecodeExecuteCopy<0>();
+template bool MPE::FetchDecodeExecuteCopy<1>();
+template bool MPE::FetchDecodeExecuteCopy<2>();
+template bool MPE::FetchDecodeExecuteCopy<3>();
 
 uint8 MPE::DecodeSingleInstruction(const uint8 *const iPtr, InstructionCacheEntry *const entry, uint32 * const immExt, bool &bTerminating)
 {
