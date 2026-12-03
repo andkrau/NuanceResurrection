@@ -294,21 +294,21 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
 //Pixel Type 7: Allows Z write only of pixel type 6
 //Write
   //Horizontal, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
 //Read
   //Horizontal, A = 0, B = 0
   UnimplementedBilinearDMAHandler,
@@ -1087,6 +1087,7 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
       }
       break;
     case 6:
+    case 7:
       BilinearDMAHandlers[whichRoutine](mpe,flags,baseaddr,xinfo,yinfo,intaddr);
       return;
       break;
