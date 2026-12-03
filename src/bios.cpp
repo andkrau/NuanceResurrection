@@ -218,6 +218,14 @@ void AssemblyBiosHandler(MPE &mpe)
 {
 }
 
+//Return from the presentation engine (LoadPE/SecureForPE). The presentation engine uses every
+//MPE, so on return none of them is still allocated to the application: restore the allocation
+//state the BIOS starts with. (_PlayClip in libmovie calls this, then allocates its MPEs again.)
+void BiosResume(MPE &mpe)
+{
+  ResetMPEFlags(mpe);
+}
+
 void WillNotImplement(MPE &mpe)
 {
   //char msg[512];
@@ -495,7 +503,7 @@ NullBiosHandler, //_LoadPE (99)
 DMAWait, //_Dma_wait (100)
 DMADo, //_Dma_do (101)
 PatchJumptable, //_PatchJumptable (102)
-NullBiosHandler, //_BiosResume (103)
+BiosResume, //_BiosResume (103)
 MPEStop, //_MPEStop (104)
 MPERun, //_MPERun (105)
 AssemblyBiosHandler, //_MPEWait (106)
