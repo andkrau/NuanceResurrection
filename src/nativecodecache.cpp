@@ -1777,6 +1777,17 @@ void NativeCodeCache::X86Emit_CALLI(uintptr_t offset, uint16 seg)
   #ifdef USE_ASMJIT
   if (asmjitAs) {
     auto& a = *asmjitAs;
+#ifdef _WIN32
+    // Windows x64 calling convention: the __fastcall arguments (ECX, EDX) are already the first
+    // two arguments (RCX, RDX), and RSI/RDI are preserved by the callee. The caller provides 32
+    // bytes of shadow space and a 16 byte aligned stack: the block entry return address and the
+    // 8 pushes of X86Emit_PUSHAD leave RSP 8 bytes off alignment, so reserve 40 bytes.
+    a.sub(asmjit::x86::rsp, 40);
+    a.mov(asmjit::x86::r15, (uint64_t)offset);
+    a.call(asmjit::x86::r15);
+    a.add(asmjit::x86::rsp, 40);
+    return;
+#endif
     // Save RSI/RDI (used as MPE register base pointers by the JIT)
     a.push(asmjit::x86::rsi);
     a.push(asmjit::x86::rdi);
