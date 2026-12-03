@@ -219,11 +219,14 @@ void AssemblyBiosHandler(MPE &mpe)
 }
 
 //Return from the presentation engine (LoadPE/SecureForPE). The presentation engine uses every
-//MPE, so on return none of them is still allocated to the application: restore the allocation
-//state the BIOS starts with. (_PlayClip in libmovie calls this, then allocates its MPEs again.)
+//MPE and replaces the BIOS state, so on return none of the MPEs is still allocated to the
+//application and no comm receive handler is installed: restore the state the BIOS starts with.
+//(_PlayClip in libmovie calls this, then allocates its MPEs and installs its handlers again;
+//installing a handler that is still listed would remove it instead.)
 void BiosResume(MPE &mpe)
 {
   ResetMPEFlags(mpe);
+  *((uint32 *)nuonEnv.GetPointerToMemory(mpe.mpeIndex,NUM_INSTALLED_COMMRECV_HANDLERS_ADDRESS)) = 0;
 }
 
 void WillNotImplement(MPE &mpe)
