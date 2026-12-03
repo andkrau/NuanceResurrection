@@ -21,7 +21,7 @@
 // block at a time and (optionally) fire user callbacks on the same schedule
 // (every-block and/or end, dependent on the mode bits the caller set).
 // Each block-delivery / callback is queued in a per-MPE FIFO that MPE::FetchDecodeExecute
-// drains via TickMediaCallbacks(), once s_tickCounter passes the entry's fire time
+// drains via TickMediaCallbacks(), once mediaTickCounter passes the entry's fire time
 //
 // If not defined, fall back to the previous tail-call shim: the callback fires
 // synchronously inside the BIOS handler, and the shim restores the caller's
@@ -48,6 +48,9 @@ extern uint32 mpeFlags[];
 extern NuonBiosHandler BiosJumpTable[];
 
 bool bCallingMediaCallback = false; // globally used
+
+uint64 mediaTickCounter[4] = {0, 0, 0, 0};
+bool mediaCallbacksQueued[4] = {false, false, false, false}; // = !s_cbFifo[mpe].empty()
 
 uint32 media_mpe_allocated = 0;
 uint32 media_mpe = 0;
@@ -81,20 +84,18 @@ struct PendingMediaCB
   uint32 callback;           // 0 = "delivery only", no user callback fires
   uint32 cbR0;               // reg0 handed to the callback (MCB_END/MCB_EVERY/MCB_ERROR)
   uint32 cbR1;               // reg1 handed to the callback (block index / -1 / count)
-  uint64 fireAtCycle;        // s_tickCounter threshold at which to act
+  uint64 fireAtCycle;        // mediaTickCounter threshold at which to act
   uint32 destAddr;           // NUON RAM address to copy data to (0 = no copy)
   std::vector<uint8_t> data; // intermediate buffer slice; empty = no copy
 };
 
 static std::deque<PendingMediaCB> s_cbFifo[4]; // queue per MPE
 
-// Per-MPE step counter for callback scheduling. Using mpe.cycleCounter
-// is not feasible at the moment, as FetchDecodeExecute resets
-// it to 0 at the start of every call. s_tickCounter is bumped
-// once per TickMediaCallbacks for the MPE in question and is the
-// reference clock both MediaRead/MediaWrite (when scheduling) and
-// the tick (when checking due times) read
-static uint64 s_tickCounter[4] = {0, 0, 0, 0};
+// Per-MPE step counter for callback scheduling: mediaTickCounter (defined above, outside
+// MEDIA_ASYNC_CALLBACKS). Using mpe.cycleCounter is not feasible at the moment, as
+// FetchDecodeExecute resets it to 0 at the start of every call. mediaTickCounter is bumped
+// once per FetchDecodeExecute step of the MPE in question and is the reference clock both
+// MediaRead/MediaWrite (when scheduling) and the tick (when checking due times) read
 
 // User context is saved while an async-fired callback is in flight (so the shim
 // can resume the interrupted code exactly where it left off). There is
@@ -152,14 +153,15 @@ static void InvokeMediaCallback(MPE &mpe, const uint32 callback, const uint32 cb
 }
 
 #ifdef MEDIA_ASYNC_CALLBACKS
-// Called by MPE::FetchDecodeExecute once per emulator step. If the head of
+// Called by MPE::FetchDecodeExecute once per emulator step while this MPE's FIFO has
+// entries; FetchDecodeExecute advances mediaTickCounter. If the head of
 // this MPE's FIFO is due, copy the pending block data into NUON RAM and
 // (if the entry had a user callback assigned) interrupt user code to run it.
 // Multiple data-only deliveries can be processed in a single tick; only one callback
 // fires per tick (the rest stays queued until that callback's shim returns)
-void TickMediaCallbacks(MPE &mpe)
-{  
-  const uint64 nowTick = ++s_tickCounter[mpe.mpeIndex]; // Advance the per-MPE tick counter
+static void TickMediaCallbackQueue(MPE &mpe)
+{
+  const uint64 nowTick = mediaTickCounter[mpe.mpeIndex];
 
   if(s_asyncCbActive || s_cbReturnPending) return; // Re-entry guard: if either kind of callback is mid-flight we mustn't destroy the saved context.
 
@@ -216,18 +218,24 @@ void TickMediaCallbacks(MPE &mpe)
   }
 }
 
+void TickMediaCallbacks(MPE &mpe)
+{
+  TickMediaCallbackQueue(mpe);
+  mediaCallbacksQueued[mpe.mpeIndex] = !s_cbFifo[mpe.mpeIndex].empty();
+}
+
 // A program waiting in VidSync sleeps for whole fields and runs no code, so the tick counter
 // above doesn't advance although the drive keeps reading. Credit the MPE with the blocks a DVD
 // delivers in that time, so reads that the program waits for in a VidSync loop still complete
 void MediaAdvanceFields(MPE &mpe, const uint32 fields)
 {
   constexpr uint64 blocksPerField = (DATA_RATE_DVD / BLOCK_SIZE_DVD) / 60 + 1;
-  s_tickCounter[mpe.mpeIndex] += (uint64)fields * blocksPerField * MEDIA_CYCLES_PER_BLOCK;
+  mediaTickCounter[mpe.mpeIndex] += (uint64)fields * blocksPerField * MEDIA_CYCLES_PER_BLOCK;
 }
 
 #else // !MEDIA_ASYNC_CALLBACKS
 
-void TickMediaCallbacks(MPE& /*mpe*/) {} // provide, so mpe.cpp links
+void TickMediaCallbacks(MPE& /*mpe*/) {} // provide, so mpe.cpp links (never called: nothing is queued)
 void MediaAdvanceFields(MPE& /*mpe*/, const uint32 /*fields*/) {}
 
 #endif // MEDIA_ASYNC_CALLBACKS
@@ -255,9 +263,10 @@ void MediaShutdownMPE(MPE &mpe)
 #ifdef MEDIA_ASYNC_CALLBACKS
   // Discard any pending block deliveries / callbacks targeted for the now-shut-down media MPE - they would dispatch into a halted processor otherwise
   s_cbFifo[media_mpe].clear();
+  mediaCallbacksQueued[media_mpe] = false;
   s_asyncCbActive = false;
   s_cbReturnPending = false;
-  s_tickCounter[media_mpe] = 0; // Reset monotonic clock so fresh MediaInitMPE starts from 0
+  mediaTickCounter[media_mpe] = 0; // Reset monotonic clock so fresh MediaInitMPE starts from 0
 #endif
 
   media_mpe_allocated = 0;
@@ -546,7 +555,7 @@ void MediaRead(MPE &mpe)
 
   // Disc data is loaded into a host-side intermediate buffer directly here, then either:
   // - async path: schedule into the FIFO, so block 'i' of NUON memory is
-  //   written at s_tickCounter + '(i+1)*MEDIA_CYCLES_PER_BLOCK', with optional
+  //   written at mediaTickCounter + '(i+1)*MEDIA_CYCLES_PER_BLOCK', with optional
   //   MCB_EVERY/MCB_END callbacks per the mode bits
   // - sync path (legacy): copied directly to NUON memory and the (always single :/)
   //   callback is fired immediately via the tail-call shim
@@ -617,11 +626,12 @@ void MediaRead(MPE &mpe)
 #ifdef MEDIA_ASYNC_CALLBACKS
       // Schedule an MCB_ERROR notification, due immediately: No data; the tick just interrupts user code to run the callback
       PendingMediaCB e;
-      e.fireAtCycle = s_tickCounter[mpe.mpeIndex];
+      e.fireAtCycle = mediaTickCounter[mpe.mpeIndex];
       e.callback    = callback;
       e.cbR0        = (uint32)eMedia::MCB_ERROR;
       e.cbR1        = 0u;
       s_cbFifo[mpe.mpeIndex].push_back(std::move(e));
+      mediaCallbacksQueued[mpe.mpeIndex] = true;
       mpe.regs[0]   = (uint32)-1; // visible to caller immediately
 #else
       InvokeMediaCallback(mpe, callback,
@@ -656,7 +666,7 @@ void MediaRead(MPE &mpe)
       // destination buffer still holds whatever was there before the read.
       // This may be helpful for apps/games that expect that their buffers are intact until
       // they get the notice
-      const uint64 now = s_tickCounter[mpe.mpeIndex];
+      const uint64 now = mediaTickCounter[mpe.mpeIndex];
       for(uint32 i = 0; i < blockcount; i++)
       {
         PendingMediaCB e;
@@ -675,6 +685,7 @@ void MediaRead(MPE &mpe)
           e.callback = 0; // delivery only
         }
         s_cbFifo[mpe.mpeIndex].push_back(std::move(e));
+        mediaCallbacksQueued[mpe.mpeIndex] = true;
       }
       if(wantsEnd)
       {
@@ -685,6 +696,7 @@ void MediaRead(MPE &mpe)
         e.cbR0        = (uint32)eMedia::MCB_END;
         e.cbR1        = blockcount;
         s_cbFifo[mpe.mpeIndex].push_back(std::move(e));
+        mediaCallbacksQueued[mpe.mpeIndex] = true;
       }
     }
     else
@@ -728,11 +740,12 @@ void MediaRead(MPE &mpe)
 #ifdef MEDIA_ASYNC_CALLBACKS
       // Schedule MCB_ERROR, due immediately, carrying the partial count in r1 so the callback knows how much actually loaded
       PendingMediaCB e;
-      e.fireAtCycle = s_tickCounter[mpe.mpeIndex];
+      e.fireAtCycle = mediaTickCounter[mpe.mpeIndex];
       e.callback    = callback;
       e.cbR0        = (uint32)eMedia::MCB_ERROR;
       e.cbR1        = readCount;
       s_cbFifo[mpe.mpeIndex].push_back(std::move(e));
+      mediaCallbacksQueued[mpe.mpeIndex] = true;
       mpe.regs[0]   = (uint32)-1;
 #else
       InvokeMediaCallback(mpe, callback,

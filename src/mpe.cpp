@@ -51,6 +51,8 @@ extern void NullBiosHandler(MPE& mpe);
 extern void WillNotImplement(MPE& mpe);
 extern void AssemblyBiosHandler(MPE& mpe);
 extern void TickMediaCallbacks(MPE& mpe); // media.cpp: drains the per-MPE delayed-callback FIFO for MediaRead
+extern uint64 mediaTickCounter[4];        // media.cpp: per-MPE step clock for that FIFO
+extern bool mediaCallbacksQueued[4];      // media.cpp: the FIFO of that MPE has entries
 extern void UnimplementedCacheHandler(MPE& mpe);
 extern void UnimplementedMediaHandler(MPE& mpe);
 extern bool bCallingMediaCallback;
@@ -2247,7 +2249,11 @@ bool MPE::FetchDecodeExecute()
     // Skip while the MPE is halted or has an exception pending, as there's
     // no user code to interrupt in those states
     if(!(excephalten & excepsrc) && (mpectl & MPECTRL_MPEGO))
-      TickMediaCallbacks(*this);
+    {
+      mediaTickCounter[mpeIndex]++;
+      if(mediaCallbacksQueued[mpeIndex])
+        TickMediaCallbacks(*this);
+    }
 
     if (pcexec == breakpointAddress)
       StopEmulation(mpeIndex);

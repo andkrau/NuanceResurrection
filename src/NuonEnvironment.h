@@ -195,6 +195,9 @@ public:
   {
     if(bPEPump)
       PE_Pump();
+    // other threads only set bits (ScheduleInterrupt), so a plain read that sees 0 loses nothing
+    if(*(volatile LONG*)&schedule_intsrc == 0)
+      return;
     const uint32 which = _InterlockedExchange(&schedule_intsrc,(LONG)0);
     if(which)
     {

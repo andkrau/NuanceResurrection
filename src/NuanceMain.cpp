@@ -1252,6 +1252,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     }
 
     uint64 cycles = 0;
+    uint32 timerCountdown = 500;
     while(bRun && !nuonEnv.trigger_render_video && !nuonEnv.bEmulationErrorStop)
     {
       cycles++;
@@ -1265,8 +1266,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
       // handle the sysTimer0, sysTimer1 and vidTimer (video refresh at 50/60Hz)
       // note that these all run at the real hostCPU time rate, NOT the actual emulated time/cycles!
-      if ((cycles % 500) == 0) // only pull hostCPU timer from time to time, otherwise too costly
+      if (--timerCountdown == 0) // only pull hostCPU timer every 500 passes, otherwise too costly
       {
+        timerCountdown = 500;
         static uint64 last_time0 = useconds_since_start();
         static uint64 last_time1 = useconds_since_start();
         static uint64 last_time2 = useconds_since_start();
