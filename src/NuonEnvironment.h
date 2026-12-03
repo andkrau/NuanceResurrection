@@ -269,6 +269,7 @@ public:
   bool bUseCRTshader;
 
   bool bStartFullscreen; // go fullscreen when a program is loaded from the command line
+  std::string presentationEngineFile; // unpacked presentation engine COFF image from a player firmware, loaded by LoadPE ([PresentationEngine])
 
   FILE *debugLogFile;
 
