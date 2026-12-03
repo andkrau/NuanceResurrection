@@ -1,4 +1,5 @@
 #include "basetypes.h"
+#include <cstdio>
 #include <cstring>
 #include "pe_loader.h"
 #include "Bios.h"
@@ -47,10 +48,103 @@ uint64 timer0Clocks;   // system clocks per timer 0 interrupt
 uint64 timer0Start;    // host time (usec) at which timer 0 was started
 uint64 timer0Due;      // interrupts due by the last host time check
 uint64 timer0Raised;   // interrupts raised since timer 0 was started
-uint32 timer0Calls;
+uint32 pumpCalls;
+bool bTimer0;          // timer 0 runs from PE_Pump
 
 // HAL table the PE hands over with HAL $6148; its third word points to the PE's clock
 uint32 halTable;
+
+// Coded Data Interface. Commands from an MPE carry a code in the transmit status (comminfo):
+// $80 query the configuration, $90 write the configuration (long word 0), $A0 write register
+// (long word 0 bit 31 set, register in bits 0-15, value in long word 1).
+constexpr uint32 COMM_ID_CDI = 0x4A;
+constexpr uint32 CDI_QUERY = 0x80;
+constexpr uint32 CDI_CONFIG = 0x90;
+constexpr uint32 CDI_REGISTER = 0xA0;
+constexpr uint32 CDI_STATUS_TOP_BYTE = 0x20; // program stream: first long word of a pack
+uint32 cdiConfig;
+uint32 cdiRegister[16];
+
+uint32 CDIDestination()
+{
+  return (cdiConfig >> 5) & 0x7FU;
+}
+
+// Drive: reads 2048 byte sectors of the disc file into the CDI
+constexpr uint32 SECTOR_SIZE = 2048;
+constexpr uint64 DRIVE_BYTES_PER_SECOND = 2 * 1385000; // twice DVD speed
+std::string discFile;
+FILE* disc;
+bool bReading;
+uint32 readSector;     // sector being sent
+uint32 readOffset;     // bytes of it already sent
+uint8 sector[SECTOR_SIZE];
+uint64 readStart;      // host time (usec) at which reading started
+uint64 readDue;        // packets due by the last host time check
+uint64 readSent;       // packets sent since reading started
+
+void StopReading()
+{
+  bReading = false;
+}
+
+void StartReading(const uint32 lba)
+{
+  if(!disc && !discFile.empty())
+    disc = fopen(discFile.c_str(), "rb");
+  bReading = (disc != nullptr);
+  readSector = lba;
+  readOffset = 0;
+  readStart = useconds_since_start();
+  readDue = 0;
+  readSent = 0;
+}
+
+bool ReadSector()
+{
+  if(fseek(disc, (long)readSector * (long)SECTOR_SIZE, SEEK_SET) != 0)
+    return false;
+  return fread(sector, 1, SECTOR_SIZE, disc) == SECTOR_SIZE;
+}
+
+// one packet of disc data to the CDI destination MPE when its receive buffer is free
+void PumpDisc(const bool bRefresh)
+{
+  if(bRefresh)
+    readDue = ((useconds_since_start() - readStart) * DRIVE_BYTES_PER_SECOND) / (1000000 * 16);
+  if(readSent >= readDue)
+    return;
+
+  const uint32 target = CDIDestination();
+  if(target > 3)
+    return;
+  MPE& mpe = nuonEnv.mpe[target];
+  if(mpe.commctl & (COMM_DISABLED_BITS | COMM_RECV_BUFFER_FULL_BIT))
+    return;
+
+  if(readOffset == 0 && !ReadSector())
+  {
+    //end of the disc file
+    StopReading();
+    return;
+  }
+
+  const uint8* const p = &sector[readOffset];
+  for(uint32 i = 0; i < 4; i++)
+    mpe.commrecv[i] = ((uint32)p[i * 4] << 24) | ((uint32)p[i * 4 + 1] << 16) | ((uint32)p[i * 4 + 2] << 8) | (uint32)p[i * 4 + 3];
+  mpe.comminfo = (mpe.comminfo & 0xFFU) | ((readOffset == 0 ? CDI_STATUS_TOP_BYTE : 0) << 16);
+  mpe.commctl &= ~(COMM_SOURCE_ID_BITS);
+  mpe.commctl |= (COMM_RECV_BUFFER_FULL_BIT | (COMM_ID_CDI << 16));
+  mpe.TriggerInterrupt(INT_COMMRECV);
+
+  readSent++;
+  readOffset += 16;
+  if(readOffset == SECTOR_SIZE)
+  {
+    readOffset = 0;
+    readSector++;
+  }
+}
 
 uint8* SystemRAM(const uint32 address)
 {
@@ -80,10 +174,10 @@ void SetTimer(const uint32 which, const uint32 count)
       timer0Due = 0;
       timer0Raised = 0;
       nuonEnv.timer_rate[0] = 0;
-      nuonEnv.bPETimer0 = true;
+      bTimer0 = true;
     }
     else
-      nuonEnv.bPETimer0 = false;
+      bTimer0 = false;
   }
   else if(which == 1)
   {
@@ -98,7 +192,7 @@ void InvalidateCode()
     nuonEnv.mpe[i].bInvalidateInstructionCaches = true;
 }
 
-void Reply(const uint32 target, const uint32 source, const uint32 w0, const uint32 w1)
+void Reply(const uint32 target, const uint32 source, const uint32 w0, const uint32 w1, const uint32 info = 0)
 {
   if(target > 3)
     return;
@@ -109,7 +203,7 @@ void Reply(const uint32 target, const uint32 source, const uint32 w0, const uint
   mpe.commrecv[1] = w1;
   mpe.commrecv[2] = 0;
   mpe.commrecv[3] = 0;
-  mpe.comminfo &= 0xFFU;
+  mpe.comminfo = (mpe.comminfo & 0xFFU) | (info << 16);
   mpe.commctl &= ~(COMM_SOURCE_ID_BITS);
   mpe.commctl |= (COMM_RECV_BUFFER_FULL_BIT | (source << 16));
   mpe.TriggerInterrupt(INT_COMMRECV);
@@ -140,6 +234,9 @@ void PE_Load(MPE &mpe)
   savedTimerRate[1] = nuonEnv.timer_rate[1];
   timerPre = 0;
   halTable = 0;
+  cdiConfig = 0;
+  memset(cdiRegister, 0, sizeof(cdiRegister));
+  StopReading();
 
   //The image's placeholder sections for the firmware's own tables (BIOS, HAL) are not loaded;
   //its PE API jump table replaces the stub table
@@ -154,6 +251,7 @@ void PE_Load(MPE &mpe)
 
   InvalidateCode();
   bLoaded = true;
+  nuonEnv.bPEPump = true;
 }
 
 void PE_Unload()
@@ -179,7 +277,14 @@ void PE_Unload()
   mpe3.inten2sel = savedMPE3.inten2sel;
   mpe3.sp = savedMPE3.sp;
 
-  nuonEnv.bPETimer0 = false;
+  bTimer0 = false;
+  nuonEnv.bPEPump = false;
+  StopReading();
+  if(disc)
+  {
+    fclose(disc);
+    disc = nullptr;
+  }
   nuonEnv.timer_rate[0] = savedTimerRate[0];
   nuonEnv.timer_rate[1] = savedTimerRate[1];
 
@@ -187,10 +292,30 @@ void PE_Unload()
   bLoaded = false;
 }
 
-void PE_Timer0Pump()
+void PE_SetDiscFile(const std::string& file)
 {
-  //refresh the due count from host time every 64 calls
-  if((++timer0Calls & 63U) == 0)
+  if(file == discFile)
+    return;
+  discFile = file;
+  if(disc)
+  {
+    fclose(disc);
+    disc = nullptr;
+  }
+}
+
+void PE_Pump()
+{
+  //refresh the due counts from host time every 64 calls
+  const bool bRefresh = ((++pumpCalls & 63U) == 0);
+
+  if(bReading)
+    PumpDisc(bRefresh);
+
+  if(!bTimer0)
+    return;
+
+  if(bRefresh)
     timer0Due = ((useconds_since_start() - timer0Start) * SYSTEM_CLOCKS_PER_USEC) / timer0Clocks;
 
   if(timer0Raised < timer0Due)
@@ -222,6 +347,24 @@ void PE_CallHal(MPE &mpe, const uint32 address)
       halTable = mpe.regs[0];
       mpe.regs[0] = 0;
       return;
+    case 0x318:
+      //drive command: r1 sector, r2 flags. Bit 0 sends the data through the CDI, $1000 leaves
+      //the CDI alone. The command completes at once ($6350 returns 0).
+      if((mpe.regs[2] & 0x1000U) == 0)
+      {
+        if(mpe.regs[2] & 1U)
+          StartReading(mpe.regs[1]);
+        else
+          StopReading();
+      }
+      mpe.regs[0] = 0;
+      return;
+    case 0x328:
+    case 0x330:
+      //drive stop / pause
+      StopReading();
+      mpe.regs[0] = 0;
+      return;
     case 0x378:
       //drive status: 0 is disc loaded and ready
       mpe.regs[0] = 0;
@@ -249,6 +392,23 @@ bool PE_CommDevice(const uint32 source, const uint32 target, const uint32 packet
       timerPre = packet[1] & 0xFFU;
     else if(reg <= 2)
       SetTimer(reg - 1, packet[1]);
+    return true;
+  }
+
+  if(target == COMM_ID_CDI)
+  {
+    const uint32 code = nuonEnv.mpe[source].comminfo & 0xF0U;
+    if(code == CDI_QUERY)
+      Reply(source, COMM_ID_CDI, cdiConfig, 0, CDI_QUERY);
+    else if(code == CDI_CONFIG)
+    {
+      cdiConfig = packet[0];
+      //soft reset drops the data in flight
+      if(cdiConfig & 1U)
+        readOffset = 0;
+    }
+    else if(code == CDI_REGISTER && (packet[0] >> 31))
+      cdiRegister[packet[0] & 0xFU] = packet[1];
     return true;
   }
 

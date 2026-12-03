@@ -2,6 +2,7 @@
 #define PE_LOADER_H
 
 #include "basetypes.h"
+#include <string>
 
 class MPE;
 
@@ -26,13 +27,20 @@ bool PE_IsLoaded();
 inline bool PE_IsHalAddress(const uint32 address) { return (address >= ROM_HAL_BASE) && (address < ROM_HAL_BASE + (HAL_ENTRIES << 3)); }
 void PE_CallHal(MPE &mpe, const uint32 address);
 
-// Communication bus packet from an MPE to the miscellaneous IO interface ($45) or the DMA
-// controller ($47) while the PE is loaded. Returns false if the packet is not handled here.
+// Communication bus packet from an MPE to the miscellaneous IO interface ($45), the DMA
+// controller ($47) or the CDI ($4A) while the PE is loaded. Returns false if the packet is not handled here.
 bool PE_CommDevice(const uint32 source, const uint32 target, const uint32 packet[4]);
 
-// The PE programs system timer 0 for a 90 kHz clock (its system time clock). While it does, this
-// raises one timer 0 interrupt per elapsed timer period (host time) instead of the main loop's
-// timer 0, each as soon as the previous one has been taken. Called by TriggerScheduledInterrupts.
-void PE_Timer0Pump();
+// Called by TriggerScheduledInterrupts while the PE is loaded.
+// System timer 0: the PE programs it for a 90 kHz clock (its system time clock). This raises one
+// timer 0 interrupt per elapsed timer period (host time) instead of the main loop's timer 0, each
+// as soon as the previous one has been taken.
+// Disc data: while the PE has the drive reading, sectors go to the Coded Data Interface (CDI)
+// destination MPE as communication bus packets, at a limited rate, whenever its receive buffer
+// is free.
+void PE_Pump();
+
+// MediaIoctl(GET_PHYSICAL), which returns sector 0: the drive reads this file from sector 0 on
+void PE_SetDiscFile(const std::string& file);
 
 #endif
