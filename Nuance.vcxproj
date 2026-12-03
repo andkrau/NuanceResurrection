@@ -320,6 +320,7 @@
     </ClCompile>
     <ClCompile Include="src\mpe_alloc.cpp">
     </ClCompile>
+    <ClCompile Include="src\mpe_rom.cpp" />
     <ClCompile Include="src\nativecodecache.cpp">
     </ClCompile>
     <ClCompile Include="src\NuanceMain.cpp">
@@ -418,6 +419,7 @@
     <ClInclude Include="src\MemoryManager.h" />
     <ClInclude Include="src\mpe.h" />
     <ClInclude Include="src\mpe_alloc.h" />
+    <ClInclude Include="src\mpe_rom.h" />
     <ClInclude Include="src\nativecodecache.h" />
     <ClInclude Include="src\NuanceRes.h" />
     <ClInclude Include="src\NuonEnvironment.h" />

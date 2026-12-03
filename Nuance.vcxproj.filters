@@ -183,6 +183,9 @@
     <ClCompile Include="src\mpe_alloc.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\mpe_rom.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\MPEControlRegisters.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -402,6 +405,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\mpe_alloc.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\mpe_rom.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\nativecodecache.h">
