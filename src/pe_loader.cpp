@@ -40,17 +40,61 @@ struct SavedMPE3
   uint32 intvec1, intvec2, intctl, inten1, inten2sel, sp;
 } savedMPE3;
 
+// PE time (usec): the clock behind the PE's timers, its video line counter, the audio output
+// and the drive. The PE expects its decoders to keep pace with these clocks and stalls when
+// they do not, so PE time follows emulated progress: each PE_Pump call is one packet on every
+// MPE, counted at the MPE clock, and PE time never runs ahead of host time. When the emulation
+// is slower than the hardware, the presentation plays slower, in step with its decoding.
+constexpr uint64 MPE_PACKETS_PER_SECOND = 54000000;
+constexpr uint32 PE_TIME_STEP_CALLS = 64; // PE_Pump calls per PE time update
+uint64 peTime;
+uint64 peHostTime;     // host time (usec) of the last PE time update
+uint64 pePacketUnits;  // packets * 1000000 not yet counted in peTime
+uint32 pumpCalls;
+
+uint64 PETime()
+{
+  return peTime;
+}
+
+void ResetPETime()
+{
+  peTime = 0;
+  peHostTime = useconds_since_start();
+  pePacketUnits = 0;
+  pumpCalls = 0;
+}
+
+void AdvancePETime()
+{
+  const uint64 host = useconds_since_start();
+  const uint64 hostElapsed = host - peHostTime;
+  peHostTime = host;
+  pePacketUnits += (uint64)PE_TIME_STEP_CALLS * 1000000;
+  uint64 emulated = pePacketUnits / MPE_PACKETS_PER_SECOND;
+  pePacketUnits %= MPE_PACKETS_PER_SECOND;
+  if(emulated > hostElapsed)
+  {
+    emulated = hostElapsed;
+    pePacketUnits = 0;
+  }
+  peTime += emulated;
+}
+
 // System timers as programmed by the PE over the miscellaneous IO interface. The timers count
 // the 54 MHz system clock divided by (timerPre + 1).
 constexpr uint64 SYSTEM_CLOCKS_PER_USEC = 54;
 uint32 timerPre;
 int32 savedTimerRate[2];
-uint64 timer0Clocks;   // system clocks per timer 0 interrupt
-uint64 timer0Start;    // host time (usec) at which timer 0 was started
-uint64 timer0Due;      // interrupts due by the last host time check
-uint64 timer0Raised;   // interrupts raised since timer 0 was started
-uint32 pumpCalls;
-bool bTimer0;          // timer 0 runs from PE_Pump
+struct SystemTimer
+{
+  bool bRunning;
+  uint64 clocks;  // system clocks per interrupt
+  uint64 start;   // PE time at which the timer was started
+  uint64 due;     // interrupts due by the last PE time update
+  uint64 raised;  // interrupts raised since the timer was started
+} timer[2];
+constexpr uint32 timerInterrupt[2] = { INT_SYSTIMER0, INT_SYSTIMER1 };
 
 // HAL table the PE hands over with HAL $6148; its third word points to the PE's clock
 uint32 halTable;
@@ -69,20 +113,20 @@ bool bAudio;            // DMA enabled with the half and wrap interrupts
 uint32 audioFrameBytes; // bytes per sample in the DMA buffer
 uint32 audioRightOffset;
 uint32 audioHalfFrames; // samples per half buffer
-uint64 audioStart;      // host time (usec) at which DMA was enabled
-uint64 audioDue;        // half buffers played by the last host time check
+uint64 audioStart;      // PE time at which DMA was enabled
+uint64 audioDue;        // half buffers played by the last PE time update
 uint64 audioRaised;     // half buffer interrupts raised since DMA was enabled
 uint8* audioPeriod;     // one half buffer as 16-bit stereo
 
 // Video display generator ($41) vertical interrupt line (vidVint). The PE moves it on in each
-// video interrupt to get several interrupts per field. The line counter runs from host time
+// video interrupt to get several interrupts per field. The line counter runs from PE time
 // at the NTSC line rate, 1 to 525.
 constexpr uint32 VDG_VID_VINT = 0x12C;
 constexpr uint32 VIDEO_LINES = 525;
 constexpr uint64 VIDEO_LINES_PER_SECOND_X1000 = 525ull * 29970ull; // lines per 1000 seconds
 uint32 vidVint;
-uint64 videoStart;     // host time (usec) of line count 0
-uint64 videoLine;      // lines counted by the last host time check
+uint64 videoStart;     // PE time of line count 0
+uint64 videoLine;      // lines counted by the last PE time update
 uint64 videoLastLine;  // last line checked against vidVint
 constexpr uint64 VIDEO_LATE_LINES = 64;
 bool bVidVintNew;      // vidVint written since the last video interrupt
@@ -124,8 +168,8 @@ bool bReading;
 uint32 readSector;     // sector being sent
 uint32 readOffset;     // bytes of it already sent
 uint8 sector[RAW_SECTOR_SIZE];
-uint64 readStart;      // host time (usec) at which reading started
-uint64 readDue;        // packets due by the last host time check
+uint64 readStart;      // PE time at which reading started
+uint64 readDue;        // packets due by the last PE time update
 uint64 readSent;       // packets sent since reading started
 
 void StopReading()
@@ -140,7 +184,7 @@ void StartReading(const uint32 lba)
   bReading = (disc != nullptr);
   readSector = lba;
   readOffset = 0;
-  readStart = useconds_since_start();
+  readStart = PETime();
   readDue = 0;
   readSent = 0;
 }
@@ -164,7 +208,7 @@ bool ReadSector()
 void PumpDisc(const bool bRefresh)
 {
   if(bRefresh)
-    readDue = ((useconds_since_start() - readStart) * DRIVE_BYTES_PER_SECOND) / (1000000 * 16) * RAW_SECTOR_SIZE / SECTOR_SIZE;
+    readDue = ((PETime() - readStart) * DRIVE_BYTES_PER_SECOND) / (1000000 * 16) * RAW_SECTOR_SIZE / SECTOR_SIZE;
   if(readSent >= readDue)
     return;
 
@@ -248,7 +292,7 @@ void SetAudioDMA(const uint32 ctrl)
   nuonEnv.RestartAudio();
   nuonEnv.MuteAudio(false);
 
-  audioStart = useconds_since_start();
+  audioStart = PETime();
   audioDue = 0;
   audioRaised = 0;
   bAudio = true;
@@ -257,12 +301,12 @@ void SetAudioDMA(const uint32 ctrl)
 void PumpAudio(const bool bRefresh)
 {
   if(bRefresh)
-    audioDue = ((useconds_since_start() - audioStart) * AUDIO_RATE) / ((uint64)audioHalfFrames * 1000000);
+    audioDue = ((PETime() - audioStart) * AUDIO_RATE) / ((uint64)audioHalfFrames * 1000000);
 
   if(audioRaised >= audioDue)
     return;
 
-  //more than a second behind (host stalled): drop the backlog
+  //more than a second behind: drop the backlog
   if((audioDue - audioRaised) * audioHalfFrames > AUDIO_RATE)
     audioRaised = audioDue - 1;
 
@@ -294,7 +338,7 @@ void SetVideoInterruptLine(const uint32 line)
   bVidVintNew = true;
   if(!nuonEnv.bPEVideoInterrupt)
   {
-    videoStart = useconds_since_start();
+    videoStart = PETime();
     videoLine = 0;
     videoLastLine = 0;
     nuonEnv.bPEVideoInterrupt = true;
@@ -304,17 +348,17 @@ void SetVideoInterruptLine(const uint32 line)
 void PumpVideo(const bool bRefresh)
 {
   if(bRefresh)
-    videoLine = ((useconds_since_start() - videoStart) * VIDEO_LINES_PER_SECOND_X1000) / 1000000000ull;
+    videoLine = ((PETime() - videoStart) * VIDEO_LINES_PER_SECOND_X1000) / 1000000000ull;
 
   if(videoLine <= videoLastLine)
     return;
 
-  //more than a second behind (host stalled): drop the backlog
+  //more than a second behind: drop the backlog
   if(videoLine - videoLastLine > VIDEO_LINES * 60)
     videoLastLine = videoLine - 1;
 
   //first line after the last one checked whose counter (line % 525 + 1) is vidVint. The
-  //handler programs the next line while the counter runs on from host time; a line it
+  //handler programs the next line while the counter runs on from PE time; a line it
   //programs late (already passed by up to VIDEO_LATE_LINES) is taken as reached now
   //rather than in the next frame, as the emulated MPE cannot always answer within a line.
   const uint64 first = videoLastLine + 1;
@@ -339,26 +383,52 @@ void PumpVideo(const bool bRefresh)
 
 void SetTimer(const uint32 which, const uint32 count)
 {
-  const uint64 clocks = (uint64)(timerPre + 1) * (uint64)((count & 0xFFFFFU) + 1);
+  SystemTimer& t = timer[which];
+  if(count & 0xFFFFFU)
+  {
+    t.clocks = (uint64)(timerPre + 1) * (uint64)((count & 0xFFFFFU) + 1);
+    t.start = PETime();
+    t.due = 0;
+    t.raised = 0;
+    t.bRunning = true;
+  }
+  else
+    t.bRunning = false;
+  //the main loop's host time timer is off while the PE runs it
+  nuonEnv.timer_rate[which] = 0;
+}
+
+void PumpTimer(const uint32 which, const bool bRefresh)
+{
+  SystemTimer& t = timer[which];
+  if(bRefresh)
+    t.due = ((PETime() - t.start) * SYSTEM_CLOCKS_PER_USEC) / t.clocks;
+
+  if(t.raised >= t.due)
+    return;
+
+  //more than a second behind: drop the backlog
+  if((t.due - t.raised) * t.clocks > SYSTEM_CLOCKS_PER_USEC * 1000000)
+    t.raised = t.due - 1;
+
+  //the previous interrupt has not been taken yet (timer 0: by MPE3, which runs the PE's
+  //clock; timer 1: by an MPE that enables it)
+  const uint32 bit = timerInterrupt[which];
   if(which == 0)
   {
-    if(count & 0xFFFFFU)
-    {
-      timer0Clocks = clocks;
-      timer0Start = useconds_since_start();
-      timer0Due = 0;
-      timer0Raised = 0;
-      nuonEnv.timer_rate[0] = 0;
-      bTimer0 = true;
-    }
-    else
-      bTimer0 = false;
+    if(nuonEnv.mpe[3].intsrc & bit)
+      return;
   }
-  else if(which == 1)
+  else
   {
-    //timer 1 runs from the main loop, in whole microseconds
-    nuonEnv.timer_rate[1] = (count & 0xFFFFFU) ? (int32)((clocks + SYSTEM_CLOCKS_PER_USEC - 1) / SYSTEM_CLOCKS_PER_USEC) : 0;
+    for(uint32 i = 0; i < 4; i++)
+      if(nuonEnv.mpe[i].intsrc & nuonEnv.mpe[i].inten1 & bit)
+        return;
   }
+
+  t.raised++;
+  for(uint32 i = 0; i < 4; i++)
+    nuonEnv.mpe[i].TriggerInterrupt(bit);
 }
 
 void InvalidateCode()
@@ -408,6 +478,9 @@ void PE_Load(MPE &mpe)
   savedTimerRate[0] = nuonEnv.timer_rate[0];
   savedTimerRate[1] = nuonEnv.timer_rate[1];
   timerPre = 0;
+  timer[0].bRunning = false;
+  timer[1].bRunning = false;
+  ResetPETime();
   halTable = 0;
   audioDMABase = 0;
   audioDMACtrl = 0;
@@ -461,7 +534,8 @@ void PE_Unload()
   mpe3.inten2sel = savedMPE3.inten2sel;
   mpe3.sp = savedMPE3.sp;
 
-  bTimer0 = false;
+  timer[0].bRunning = false;
+  timer[1].bRunning = false;
   nuonEnv.bPEPump = false;
   StopReading();
   if(disc)
@@ -501,8 +575,10 @@ void PE_SetDiscFile(const std::string& file)
 
 void PE_Pump()
 {
-  //refresh the due counts from host time every 64 calls
-  const bool bRefresh = ((++pumpCalls & 63U) == 0);
+  //advance PE time and refresh the due counts every PE_TIME_STEP_CALLS calls
+  const bool bRefresh = ((++pumpCalls % PE_TIME_STEP_CALLS) == 0);
+  if(bRefresh)
+    AdvancePETime();
 
   if(bReading)
     PumpDisc(bRefresh);
@@ -513,25 +589,9 @@ void PE_Pump()
   if(nuonEnv.bPEVideoInterrupt)
     PumpVideo(bRefresh);
 
-  if(!bTimer0)
-    return;
-
-  if(bRefresh)
-    timer0Due = ((useconds_since_start() - timer0Start) * SYSTEM_CLOCKS_PER_USEC) / timer0Clocks;
-
-  if(timer0Raised < timer0Due)
-  {
-    //more than a second behind (host stalled): drop the backlog
-    if((timer0Due - timer0Raised) * timer0Clocks > SYSTEM_CLOCKS_PER_USEC * 1000000)
-      timer0Raised = timer0Due - 1;
-
-    if(!(nuonEnv.mpe[3].intsrc & INT_SYSTIMER0))
-    {
-      timer0Raised++;
-      for(uint32 i = 0; i < 4; i++)
-        nuonEnv.mpe[i].TriggerInterrupt(INT_SYSTIMER0);
-    }
-  }
+  for(uint32 i = 0; i < 2; i++)
+    if(timer[i].bRunning)
+      PumpTimer(i, bRefresh);
 }
 
 void PE_CallHal(MPE &mpe, const uint32 address)
