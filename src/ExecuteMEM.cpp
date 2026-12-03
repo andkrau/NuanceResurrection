@@ -1232,6 +1232,9 @@ void Execute_StoreScalarLinear(MPE &mpe, const uint32 pRegs[48], const Nuance &n
   {
     if((address & 0xFFFF0000) == MPE_ITAGS_BASE)
     {
+      //the tag RAM also holds the data written to it, which code may use as data memory
+      uint32* const destPtr = (uint32 *)(nuonEnv.GetPointerToMemory(mpe.mpeIndex,address));
+      *destPtr = SwapBytes(pRegs[nuance.fields[FIELD_MEM_FROM]]);
       mpe.bInvalidateInstructionCaches = true;
     }
     else
@@ -1585,6 +1588,13 @@ void Execute_StoreVectorLinear(MPE &mpe, const uint32 pRegs[48], const Nuance &n
   {
     if((address & 0xFFFF0000) == MPE_ITAGS_BASE)
     {
+      //the tag RAM also holds the data written to it, which code may use as data memory
+      uint32 * const destPtr = (uint32 *)(nuonEnv.GetPointerToMemory(mpe.mpeIndex,address));
+      destPtr[0] = srcPtr[0];
+      destPtr[1] = srcPtr[1];
+      destPtr[2] = srcPtr[2];
+      destPtr[3] = srcPtr[3];
+      SwapVectorBytes(destPtr);
       mpe.bInvalidateInstructionCaches = true;
     }
     else
