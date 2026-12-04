@@ -107,6 +107,9 @@ public:
 
   void WriteFile(MPE &mpe, uint32 fd, uint32 buf, uint32 len);
   void *GetPointerToMemory(const uint32 mpe_idx, const uint32 address, const bool bCheckAddress = true);
+#ifdef USE_A64_JIT
+  void *GetPointerToMemoryUntraced(const uint32 mpe_idx, const uint32 address, const bool bCheckAddress);
+#endif
   void *GetPointerToSystemMemory(const uint32 address, const bool bCheckAddress = true);
   void InitBios();
   void InitAudio();
@@ -252,6 +255,7 @@ public:
   uint32 GetBufferSize(uint32 channelMode);
   CompilerOptions compilerOptions;
 
+  uint32 maxGameFps = 0; // [MaxFrameRate]: the most frames a second a game may draw, 0 = no limit (see VidSync)
   uint32 MPE3wait_fieldCounter; // tells how many vsyncs the MPE3 emulation is stalled due to a VidSync call
   int32 timer_rate[3]; // sysTimer0, sysTimer1 and vidTimer
 

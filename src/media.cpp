@@ -1,3 +1,4 @@
+#include <chrono>
 #include "basetypes.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -13,6 +14,17 @@
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
 #include "iso9660.h"
+
+// The NUANCE_PERF reports below go to the frontend's log in the libretro core, and to stderr elsewhere
+static void PerfLog(const char* text)
+{
+#ifdef LIBRETRO
+  extern void libretro_log_info(const char* text);
+  libretro_log_info(text);
+#else
+  fprintf(stderr, "%s\n", text);
+#endif
+}
 
 // MEDIA_ASYNC_CALLBACKS makes MediaRead/MediaWrite defer the callback dispatch
 // roughly the way the vmlabs_bios2.dis would - read the disc into an emulator-side
@@ -474,8 +486,99 @@ void MediaGetInfo(MPE &mpe)
   mpe.regs[0] = result;
 }
 
+// The host-side read behind MediaRead: from the file itself where there is
+// one, otherwise from inside the disc image (isoImage, with the game's files
+// under isoPrefix). Returns the blocks read. The read-ahead runs this on
+// another thread, so it takes the image by value rather than reading
+// g_ISOPath, which loading the next game changes.
+static uint32 ReadDiscBlocks(const std::string &fileName, const std::string &isoImage, const std::string &isoPrefix, const uint32 startblock, const uint32 blockcount, uint8_t * const dst, bool &ioAttempted)
+{
+  uint32 readCount = 0;
+  ioAttempted = false;
+
+  FILE* inFile = nullptr;
+  if(fopen_s(&inFile, fileName.c_str(), "rb") != 0)
+    inFile = nullptr;
+
+  if(inFile)
+  {
+    fseek(inFile, startblock * BLOCK_SIZE_DVD, SEEK_SET);
+    readCount = (uint32)fread(dst, BLOCK_SIZE_DVD, blockcount, inFile);
+    fclose(inFile);
+    ioAttempted = true;
+  }
+  else
+  {
+    // Fall back to reading directly from the ISO image
+    if(!isoImage.empty())
+    {
+      std::string fname = fileName;
+      const size_t lastSlash = fname.find_last_of("/\\");
+      if(lastSlash != std::string::npos) fname = fname.substr(lastSlash + 1);
+
+      ISO9660Reader isoReader;
+      if(isoReader.open(isoImage.c_str()))
+      {
+        const std::string isoPath = isoPrefix + '/' + fname;
+        uint32_t lba, fsize;
+        if(isoReader.findFile(isoPath.c_str(), lba, fsize))
+        {
+          FILE* isoFp = ISO_FOPEN(isoImage.c_str(), "rb");
+          if(isoFp)
+          {
+            // int64_t rather than off64_t: the latter is a glibc type that
+            // macOS does not have (its off_t is already 64-bit), and ISO_FSEEK
+            // casts to whatever the platform's seek function takes anyway.
+            const int64_t byteOffset = (int64_t)lba * 2048 + (int64_t)startblock * BLOCK_SIZE_DVD;
+            ISO_FSEEK(isoFp, byteOffset, SEEK_SET);
+            readCount = (uint32)fread(dst, BLOCK_SIZE_DVD, blockcount, isoFp);
+            fclose(isoFp);
+            ioAttempted = true;
+          }
+        }
+        isoReader.close();
+      }
+    }
+  }
+
+  return readCount;
+}
+
+// Read-ahead. A game streaming music asks for the next stretch of the same
+// file every few seconds, and the read used to happen on the emulation thread
+// at that moment: tens of milliseconds from a local disk, up to half a second
+// from a network share, during which the game stood still. After each read the
+// stretch that follows is fetched on another thread, and the next MediaRead
+// takes it from there if that is what it asks for.
+#include <future>
+namespace {
+struct ReadAhead
+{
+  std::string fileName, isoImage, isoPrefix;
+  uint32 start = 0, count = 0, readCount = 0;
+  bool ioAttempted = false;
+  std::vector<uint8_t> data;
+  std::future<void> task;
+} g_readAhead;
+}
+
 void MediaRead(MPE &mpe)
 {
+  {
+    // NUANCE_PERF_EVENTS: one line per disc read, with the time and how many
+    // frames the game has drawn - landmarks for telling whether a game paces
+    // itself by frames or by the clock.
+    extern unsigned perfVidSyncTotal;
+    static const bool bEvents = getenv("NUANCE_PERF_EVENTS") != nullptr;
+    if(bEvents)
+    {
+      static const auto start = std::chrono::steady_clock::now();
+      char line[160];
+      snprintf(line, sizeof(line), "event: MediaRead block %u count %u at %.2f s, frame %u",
+        (unsigned)mpe.regs[2], (unsigned)mpe.regs[3], std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), perfVidSyncTotal);
+      PerfLog(line);
+    }
+  }
   const int32 handle = mpe.regs[0];
   const uint32 mode = mpe.regs[1];
   const uint32 startblock = mpe.regs[2];
@@ -529,55 +632,57 @@ void MediaRead(MPE &mpe)
   //   callback is fired immediately via the tail-call shim
   // A too-short / failed read is reported via the callback as MCB_ERROR, the way the real driver ISR would with the actual BIOS
 
+  // NUANCE_PERF: say how long the host took over this read. The emulation
+  // stands still meanwhile.
+  struct ReadTimer
+  {
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    uint32 block, count;
+    ~ReadTimer()
+    {
+      static const bool bReport = getenv("NUANCE_PERF") != nullptr;
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+      if(bReport && ms > 5.0)
+      {
+        char line[128];
+        snprintf(line, sizeof(line), "perf: disc read of %u blocks at %u took %.0f ms", count, block, ms);
+        PerfLog(line);
+      }
+    }
+  } readTimer;
+  readTimer.block = startblock;
+  readTimer.count = blockcount;
+
   std::vector<uint8_t> intermediate;
   intermediate.resize((size_t)blockcount * BLOCK_SIZE_DVD);
   uint32 readCount = 0;
   bool   ioAttempted = false;
 
-  FILE* inFile = nullptr;
-  if(fopen_s(&inFile, fileNameArray[handle].c_str(), "rb") != 0)
-    inFile = nullptr;
-
-  if(inFile)
   {
-    fseek(inFile, startblock * BLOCK_SIZE_DVD, SEEK_SET);
-    readCount = (uint32)fread(intermediate.data(), BLOCK_SIZE_DVD, blockcount, inFile);
-    fclose(inFile);
-    ioAttempted = true;
-  }
-  else
-  {
-    // Fall back to reading directly from the ISO image
+    ReadAhead &ra = g_readAhead;
+    if(ra.task.valid())
+      ra.task.wait(); // normally long finished
     extern std::string g_ISOPath;
     extern std::string g_ISOPrefix;
-    if(!g_ISOPath.empty())
+    if(ra.task.valid() && ra.fileName == fileNameArray[handle] && ra.isoImage == g_ISOPath && startblock >= ra.start && (startblock + blockcount) <= (ra.start + ra.count)
+      && ra.ioAttempted && ra.readCount == ra.count)
     {
-      std::string fname = fileNameArray[handle];
-      const size_t lastSlash = fname.find_last_of("/\\");
-      if(lastSlash != std::string::npos) fname = fname.substr(lastSlash + 1);
+      memcpy(intermediate.data(), ra.data.data() + (size_t)(startblock - ra.start) * BLOCK_SIZE_DVD, (size_t)blockcount * BLOCK_SIZE_DVD);
+      readCount = blockcount;
+      ioAttempted = true;
+    }
+    else
+      readCount = ReadDiscBlocks(fileNameArray[handle], g_ISOPath, g_ISOPrefix, startblock, blockcount, intermediate.data(), ioAttempted);
 
-      ISO9660Reader isoReader;
-      if(isoReader.open(g_ISOPath.c_str()))
-      {
-        const std::string isoPath = g_ISOPrefix + '/' + fname;
-        uint32_t lba, fsize;
-        if(isoReader.findFile(isoPath.c_str(), lba, fsize))
-        {
-          FILE* isoFp = ISO_FOPEN(g_ISOPath.c_str(), "rb");
-          if(isoFp)
-          {
-            // int64_t rather than off64_t: the latter is a glibc type that
-            // macOS does not have (its off_t is already 64-bit), and ISO_FSEEK
-            // casts to whatever the platform's seek function takes anyway.
-            const int64_t byteOffset = (int64_t)lba * 2048 + (int64_t)startblock * BLOCK_SIZE_DVD;
-            ISO_FSEEK(isoFp, byteOffset, SEEK_SET);
-            readCount = (uint32)fread(intermediate.data(), BLOCK_SIZE_DVD, blockcount, isoFp);
-            fclose(isoFp);
-            ioAttempted = true;
-          }
-        }
-        isoReader.close();
-      }
+    if(ioAttempted && readCount == blockcount)
+    {
+      ra.fileName = fileNameArray[handle];
+      ra.isoImage = g_ISOPath;
+      ra.isoPrefix = g_ISOPrefix;
+      ra.start = startblock + blockcount;
+      ra.count = blockcount;
+      ra.data.resize((size_t)ra.count * BLOCK_SIZE_DVD);
+      ra.task = std::async(std::launch::async, [&ra]() { ra.readCount = ReadDiscBlocks(ra.fileName, ra.isoImage, ra.isoPrefix, ra.start, ra.count, ra.data.data(), ra.ioAttempted); });
     }
   }
 

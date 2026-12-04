@@ -1,6 +1,6 @@
 # Nuance 0.6.8
 
-A NUON (VM Labs) emulator for Windows and Linux.
+A NUON (VM Labs) emulator for Windows and Linux, and for macOS as a libretro core.
 
 Copyright 2002 - 2007 Mike Perry and 2020 - 2026 all the open source contributors (see separate license.txt)
 
@@ -63,6 +63,55 @@ make -j$(nproc)
 
 The bios.cof, minibios.cof, minibiosX.cof, nuance.cfg and GLSL shader files are
 automatically copied to the build directory by CMake.
+
+## Installation (macOS)
+
+There is no standalone macOS app: the non-Windows standalone build needs X11/GLX.
+On macOS, Nuance runs as a libretro core inside RetroArch. Tested on Apple Silicon
+(macOS 27, RetroArch 1.22.2).
+
+```bash
+git submodule update --init --recursive
+cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_LIBRETRO=ON -B build-libretro
+cmake --build build-libretro --parallel
+
+RA=~/Library/Application\ Support/RetroArch
+cp build-libretro/nuance_libretro.dylib "$RA/cores/"
+cp dist/nuance_libretro.info "$RA/info/"
+mkdir -p ~/Documents/RetroArch/system/nuance
+cp bios.cof minibios.cof minibiosX.cof nuance.cfg ~/Documents/RetroArch/system/nuance/
+
+# The core needs RetroArch's compatibility-profile "gl" driver. With the default
+# driver RetroArch picks a core-profile context and the core fails to start.
+mkdir -p "$RA/config/Nuance"
+echo 'video_driver = "gl"' > "$RA/config/Nuance/Nuance.cfg"
+```
+
+Use a universal RetroArch build (Homebrew: `brew install --cask retroarch-metal`);
+the plain `retroarch` cask is Intel-only. Then Load Core -> "VM Labs - NUON (Nuance)"
+and Load Content.
+
+On Apple silicon the core has its own Arm64 dynamic compiler (see
+[docs/arm64-jit-plan.md](docs/arm64-jit-plan.md)), and it is on by default:
+`[Arm64NativeCode]` in `nuance.cfg` is `Auto`. With it Tempest 3000 runs at the
+speed of the original hardware on an M4 Pro; interpreted, it manages about
+5 fps. The core checks at start-up that it is allowed to run generated code
+(RetroArch is) and falls back to the interpreter if not. With the compiler on,
+the emulation runs on its own thread, and each processor is held to the speed
+of the real one.
+
+Options that matter here:
+
+- `[Arm64NativeCode]`: `Enabled`, `Disabled` or `Auto`. `NUANCE_ARM64_JIT=0`
+  in the environment switches the compiler off for one run.
+- `[MaxFrameRate]`: a cap on how fast a game draws, for example `30`. Tempest
+  3000 does not wait for the display and plays faster when it draws faster,
+  so 30 is the setting to use for it. `Disabled` by default.
+- `NUANCE_PERF=1` logs emulation speed, stalls and what the compiler could
+  not compile; `NUANCE_LOG_FILE=<path>` writes the core's log to a file.
+
+On other Arm64 hosts the compiler is built in but untested and off unless
+asked for.
 
 ## Project structure
 

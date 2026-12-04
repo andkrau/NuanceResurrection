@@ -344,7 +344,23 @@ uint32 NuonEnvironment::DrainAudioRing(int16_t* dst, uint32 maxFrames)
   return toCopy / 4;
 }
 
+#ifdef USE_A64_JIT
+// The Arm64 JIT's differential test watches which guest addresses the
+// interpreter touches (a64_difftest.cpp). Null outside that test.
+void (*a64MemoryTraceHook)(uint32 address, void *pointer) = nullptr;
+
 void *NuonEnvironment::GetPointerToMemory(const uint32 mpe_idx, const uint32 address, const bool bCheckAddress)
+{
+  void * const pointer = GetPointerToMemoryUntraced(mpe_idx, address, bCheckAddress);
+  if(a64MemoryTraceHook)
+    a64MemoryTraceHook(address, pointer);
+  return pointer;
+}
+
+void *NuonEnvironment::GetPointerToMemoryUntraced(const uint32 mpe_idx, const uint32 address, const bool bCheckAddress)
+#else
+void *NuonEnvironment::GetPointerToMemory(const uint32 mpe_idx, const uint32 address, const bool bCheckAddress)
+#endif
 {
   if(address < MPE_ADDR_SPACE_BASE)
   {
@@ -479,6 +495,16 @@ void NuonEnvironment::WriteFile(MPE &MPE, uint32 fd, uint32 buf, uint32 len)
 void NuonEnvironment::Init()
 {
   init_nuon_mem(mainBusDRAM, MAIN_BUS_SIZE);
+  // Main-bus RAM is where games put their frame buffers, and a game may show
+  // one, or build on one, before it has written to it: Tempest 3000 starts
+  // every game by fading down whatever was there. The 0xCD filler is bright
+  // magenta as a YCrCb pixel, so that is what the game opened with. Black
+  // (Y 16, Cr 128, Cb 128, alpha 0) is what it gets instead. Like 0xCD, it is
+  // a value no game can be relying on.
+  for(uint32 i = 0; i + 3 < MAIN_BUS_SIZE; i += 4)
+  {
+    mainBusDRAM[i] = 0x10; mainBusDRAM[i + 1] = 0x80; mainBusDRAM[i + 2] = 0x80; mainBusDRAM[i + 3] = 0x00;
+  }
   init_nuon_mem(systemBusDRAM, SYSTEM_BUS_SIZE);
 
   dvdBase = new char[1];
@@ -575,6 +601,23 @@ void NuonEnvironment::Init()
     fclose(configFile);
 
   LoadConfigFile(cfgFileName);
+
+#ifdef USE_A64_JIT
+  // The environment wins over nuance.cfg, so the emitter can be tried without
+  // editing the file: NUANCE_ARM64_JIT=1 switches it on, =0 off.
+  if(const char * const a64Jit = getenv("NUANCE_ARM64_JIT"))
+    compilerOptions.bArm64NativeCode = (atoi(a64Jit) != 0);
+#endif
+  // NUANCE_MPE3_HACK=0, 1 or 2 overrides [MPE3PacketHack]: off, on, or on only
+  // for the range Tempest 3000's level select needs.
+  if(const char * const hack = getenv("NUANCE_MPE3_HACK"))
+    compilerOptions.bMPE3PacketHack = (char)atoi(hack);
+  // NUANCE_MAX_FPS=<frames per second> overrides [MaxFrameRate]; 0 removes the limit.
+  if(const char * const maxFps = getenv("NUANCE_MAX_FPS"))
+  {
+    const int fps = atoi(maxFps);
+    maxGameFps = (fps > 0 && fps < 60) ? (uint32)fps : 0;
+  }
 
   if (debugLogFile)
   {
@@ -941,6 +984,11 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
   fprintf_s(configFile, "[DynamicCompiler]\n");
   fprintf_s(configFile, "%s\n\n", compilerOptions.bAllowCompile ? "Enabled" : "Disabled");
 
+#ifdef USE_A64_JIT
+  fprintf_s(configFile, "[Arm64NativeCode]\n");
+  fprintf_s(configFile, "%s\n\n", compilerOptions.bArm64NativeCode ? "Enabled" : "Disabled");
+#endif
+
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
   fprintf_s(configFile, "[DumpCompiledBlocks]\n");
   fprintf_s(configFile, "%s\n\n", compilerOptions.bDumpBlocks ? "Enabled" : "Disabled");
@@ -951,6 +999,12 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
 
   fprintf_s(configFile, "[CompilerConstantPropagation]\n");
   fprintf_s(configFile, "%s\n\n", compilerOptions.bConstantPropagation ? "Enabled" : "Disabled");
+
+  fprintf_s(configFile, "[MaxFrameRate]\n");
+  if(maxGameFps)
+    fprintf_s(configFile, "%u\n\n", maxGameFps);
+  else
+    fprintf_s(configFile, "Disabled\n\n");
 
   fprintf_s(configFile, "[MPE3PacketHack]\n");
   fprintf_s(configFile, "%s\n\n", compilerOptions.bMPE3PacketHack ? (compilerOptions.bMPE3PacketHack == 2 ? "T3K" : "Enabled") : "Disabled");
@@ -1127,6 +1181,15 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           tokenType = ReadConfigLine(configFile,line);
           compilerOptions.bAllowCompile = !_stricmp(line,"Enabled");
         }
+        else if(_strnicmp(&line[1],"Arm64NativeCode]",sizeof("Arm64NativeCode]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          // "Auto", or anything else, leaves the platform's default in place
+          if(!_stricmp(line,"Enabled"))
+            compilerOptions.bArm64NativeCode = true;
+          else if(!_stricmp(line,"Disabled"))
+            compilerOptions.bArm64NativeCode = false;
+        }
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
         else if(_strnicmp(&line[1],"DumpCompiledBlocks]",sizeof("DumpCompiledBlocks]")) == 0)
         {
@@ -1143,6 +1206,12 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
         {
           tokenType = ReadConfigLine(configFile,line);
           compilerOptions.bConstantPropagation = !_stricmp(line,"Enabled");
+        }
+        else if(_strnicmp(&line[1],"MaxFrameRate]",sizeof("MaxFrameRate]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          const int fps = atoi(line); // "Disabled" reads as 0
+          maxGameFps = (fps > 0 && fps < 60) ? (uint32)fps : 0;
         }
         else if(_strnicmp(&line[1],"MPE3PacketHack]",sizeof("MPE3PacketHack]")) == 0)
         {
