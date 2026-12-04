@@ -46,6 +46,10 @@ struct EmitterVariables;
 // before any MPE has run)
 extern int mpeRunningHere;
 
+// postedWork bits
+#define POSTED_INVALIDATE_REGION (1L << 0)
+#define POSTED_INVALIDATE_CACHES (1L << 1)
+
 #define INDEX_REG 35
 
 #define REG_X (0)
@@ -328,6 +332,12 @@ public:
   // (a plain word with interlocked updates, kept next to mpectl, which is read at the same point)
   // (not declared volatile: that would make MSVC copy the whole MPE for a discarded `(void)mpe`)
   long postedIntsrc;
+  // Other work posted from outside this MPE, done at the same point: POSTED_* bits, the code
+  // region to invalidate (guarded by postedLock)
+  long postedWork;
+  long postedLock;
+  uint32 postedInvalidateStart;
+  uint32 postedInvalidateEnd;
 
   uint32 mpectl;
   uint32 excepsrc;
@@ -583,12 +593,22 @@ public:
   }
 
   // the check is inline, the fold itself (rare) is not
-  __forceinline void FoldPostedInterrupts()
+  __forceinline void FoldPosted()
   {
-    if(*(volatile long*)&postedIntsrc)
-      FoldPostedInterruptsSlow();
+    if(*(volatile long*)&postedIntsrc | *(volatile long*)&postedWork)
+      FoldPostedSlow();
   }
-  void FoldPostedInterruptsSlow();
+  void FoldPostedSlow();
+
+  // Drops every cached instruction of this MPE (code in main/system RAM may have changed): at
+  // once from this MPE's own code, otherwise at the start of its next block
+  inline void RequestInvalidateCaches()
+  {
+    if(mpeRunningHere == (int)mpeIndex)
+      bInvalidateInstructionCaches = true;
+    else
+      _InterlockedOr(&postedWork, POSTED_INVALIDATE_CACHES);
+  }
 
   // intsrc as it will be once posted interrupts are folded in, for code outside this MPE
   inline uint32 PendingIntsrc() const
@@ -624,6 +644,7 @@ public:
   }
 
   void UpdateInvalidateRegion(const uint32 start, const uint32 length);
+  void MergeInvalidateRegion(const uint32 start, const uint32 end);
 
   void PrintInstructionCachePacket(char *buffer, size_t bufSize, const uint32 address);
   void PrintInstructionCachePacket(char *buffer, size_t bufSize, const InstructionCacheEntry &entry);

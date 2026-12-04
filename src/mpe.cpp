@@ -770,8 +770,36 @@ static FILE *logfile = NULL;
 
 int mpeRunningHere = -1;
 
-void MPE::FoldPostedInterruptsSlow()
+static inline void PostedLock(long* const lock)
 {
+  while(_InterlockedCompareExchange(lock, 1, 0) != 0)
+    while(*(volatile long*)lock)
+      ;
+}
+
+static inline void PostedUnlock(long* const lock)
+{
+  _InterlockedExchange(lock, 0);
+}
+
+void MPE::FoldPostedSlow()
+{
+  if(*(volatile long*)&postedWork)
+  {
+    const long work = _InterlockedExchange(&postedWork, 0);
+    if(work & POSTED_INVALIDATE_REGION)
+    {
+      PostedLock(&postedLock);
+      const uint32 start = postedInvalidateStart;
+      const uint32 end = postedInvalidateEnd;
+      postedInvalidateStart = 0xFFFFFFFFU;
+      postedInvalidateEnd = 0;
+      PostedUnlock(&postedLock);
+      MergeInvalidateRegion(start, end);
+    }
+    if(work & POSTED_INVALIDATE_CACHES)
+      bInvalidateInstructionCaches = true;
+  }
   const uint32 which = (uint32)_InterlockedExchange(&postedIntsrc, 0);
   if(which)
     RaiseInterrupt(which);
@@ -897,6 +925,10 @@ void MPE::Reset()
   //reset all interrupt sources
   intsrc = 0;
   postedIntsrc = 0;
+  postedWork = 0;
+  postedLock = 0;
+  postedInvalidateStart = 0xFFFFFFFFU;
+  postedInvalidateEnd = 0;
   //reset interrupt enable registers
   inten1 = 0;
   //set level 2 selector to software
@@ -1854,10 +1886,27 @@ void LogMemoryLocation(FILE *outFile, const char * const varname, const uint32 a
   fprintf(outFile,"%s = $%8.8lx\n",varname,value);
 }
 
+// Marks local memory as rewritten, so code cached from it is dropped before it runs again: at
+// once from this MPE's own code, otherwise posted for the start of its next block
 void MPE::UpdateInvalidateRegion(const uint32 start, const uint32 length)
 {
   const uint32 end = (start + length - 1);
 
+  if(mpeRunningHere == (int)mpeIndex)
+  {
+    MergeInvalidateRegion(start, end);
+    return;
+  }
+
+  PostedLock(&postedLock);
+  if(start < postedInvalidateStart) postedInvalidateStart = start;
+  if(end > postedInvalidateEnd) postedInvalidateEnd = end;
+  PostedUnlock(&postedLock);
+  _InterlockedOr(&postedWork, POSTED_INVALIDATE_REGION);
+}
+
+void MPE::MergeInvalidateRegion(const uint32 start, const uint32 end)
+{
   if(start < invalidateRegionStart) invalidateRegionStart = start;
   if(end > invalidateRegionEnd) invalidateRegionEnd = end;
 
@@ -1873,8 +1922,8 @@ __forceinline bool MPE::FetchDecodeExecuteBody(const int copy)
   cycleCounter = 0;
   if(mpectl & MPECTRL_MPEGO)
   {
-    // interrupts raised from outside since the last block
-    FoldPostedInterrupts();
+    // interrupts and code invalidations posted from outside since the last block
+    FoldPosted();
 
     //StartPerformanceTimer();
 
@@ -2283,7 +2332,7 @@ __forceinline bool MPE::FetchDecodeExecuteBody(const int copy)
   }
 
   // halted: interrupts raised from outside may wake an MPE that waits for one (it runs from the next call)
-  FoldPostedInterrupts();
+  FoldPosted();
 
   //StopPerformanceTimer();
   //timeDelta = GetTimeDeltaMs();

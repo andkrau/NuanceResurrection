@@ -513,7 +513,7 @@ void PumpTimer(const uint32 which, const bool bRefresh)
 void InvalidateCode()
 {
   for(uint32 i = 0; i < 4; i++)
-    nuonEnv.mpe[i].bInvalidateInstructionCaches = true;
+    nuonEnv.mpe[i].RequestInvalidateCaches();
 }
 
 void Reply(const uint32 target, const uint32 source, const uint32 w0, const uint32 w1, const uint32 info = 0)

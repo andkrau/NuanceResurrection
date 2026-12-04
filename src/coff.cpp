@@ -261,7 +261,7 @@ uint32 MPE::LoadCoffImage(const uint32 coffbase)
 
   //code in DRAM may have been replaced: make every MPE drop its cached instructions
   for(uint32 i = 0; i < 4; i++)
-    nuonEnv.mpe[i].bInvalidateInstructionCaches = true;
+    nuonEnv.mpe[i].RequestInvalidateCaches();
 
   return entryPoint;
 }
