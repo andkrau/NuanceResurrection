@@ -487,8 +487,11 @@ void MediaGetInfo(MPE &mpe)
 }
 
 // The host-side read behind MediaRead: from the file itself where there is
-// one, otherwise from inside the disc image. Returns the blocks read.
-static uint32 ReadDiscBlocks(const std::string &fileName, const uint32 startblock, const uint32 blockcount, uint8_t * const dst, bool &ioAttempted)
+// one, otherwise from inside the disc image (isoImage, with the game's files
+// under isoPrefix). Returns the blocks read. The read-ahead runs this on
+// another thread, so it takes the image by value rather than reading
+// g_ISOPath, which loading the next game changes.
+static uint32 ReadDiscBlocks(const std::string &fileName, const std::string &isoImage, const std::string &isoPrefix, const uint32 startblock, const uint32 blockcount, uint8_t * const dst, bool &ioAttempted)
 {
   uint32 readCount = 0;
   ioAttempted = false;
@@ -507,22 +510,20 @@ static uint32 ReadDiscBlocks(const std::string &fileName, const uint32 startbloc
   else
   {
     // Fall back to reading directly from the ISO image
-    extern std::string g_ISOPath;
-    extern std::string g_ISOPrefix;
-    if(!g_ISOPath.empty())
+    if(!isoImage.empty())
     {
       std::string fname = fileName;
       const size_t lastSlash = fname.find_last_of("/\\");
       if(lastSlash != std::string::npos) fname = fname.substr(lastSlash + 1);
 
       ISO9660Reader isoReader;
-      if(isoReader.open(g_ISOPath.c_str()))
+      if(isoReader.open(isoImage.c_str()))
       {
-        const std::string isoPath = g_ISOPrefix + '/' + fname;
+        const std::string isoPath = isoPrefix + '/' + fname;
         uint32_t lba, fsize;
         if(isoReader.findFile(isoPath.c_str(), lba, fsize))
         {
-          FILE* isoFp = ISO_FOPEN(g_ISOPath.c_str(), "rb");
+          FILE* isoFp = ISO_FOPEN(isoImage.c_str(), "rb");
           if(isoFp)
           {
             // int64_t rather than off64_t: the latter is a glibc type that
@@ -553,7 +554,7 @@ static uint32 ReadDiscBlocks(const std::string &fileName, const uint32 startbloc
 namespace {
 struct ReadAhead
 {
-  std::string fileName;
+  std::string fileName, isoImage, isoPrefix;
   uint32 start = 0, count = 0, readCount = 0;
   bool ioAttempted = false;
   std::vector<uint8_t> data;
@@ -661,7 +662,9 @@ void MediaRead(MPE &mpe)
     ReadAhead &ra = g_readAhead;
     if(ra.task.valid())
       ra.task.wait(); // normally long finished
-    if(ra.task.valid() && ra.fileName == fileNameArray[handle] && startblock >= ra.start && (startblock + blockcount) <= (ra.start + ra.count)
+    extern std::string g_ISOPath;
+    extern std::string g_ISOPrefix;
+    if(ra.task.valid() && ra.fileName == fileNameArray[handle] && ra.isoImage == g_ISOPath && startblock >= ra.start && (startblock + blockcount) <= (ra.start + ra.count)
       && ra.ioAttempted && ra.readCount == ra.count)
     {
       memcpy(intermediate.data(), ra.data.data() + (size_t)(startblock - ra.start) * BLOCK_SIZE_DVD, (size_t)blockcount * BLOCK_SIZE_DVD);
@@ -669,15 +672,17 @@ void MediaRead(MPE &mpe)
       ioAttempted = true;
     }
     else
-      readCount = ReadDiscBlocks(fileNameArray[handle], startblock, blockcount, intermediate.data(), ioAttempted);
+      readCount = ReadDiscBlocks(fileNameArray[handle], g_ISOPath, g_ISOPrefix, startblock, blockcount, intermediate.data(), ioAttempted);
 
     if(ioAttempted && readCount == blockcount)
     {
       ra.fileName = fileNameArray[handle];
+      ra.isoImage = g_ISOPath;
+      ra.isoPrefix = g_ISOPrefix;
       ra.start = startblock + blockcount;
       ra.count = blockcount;
       ra.data.resize((size_t)ra.count * BLOCK_SIZE_DVD);
-      ra.task = std::async(std::launch::async, [&ra]() { ra.readCount = ReadDiscBlocks(ra.fileName, ra.start, ra.count, ra.data.data(), ra.ioAttempted); });
+      ra.task = std::async(std::launch::async, [&ra]() { ra.readCount = ReadDiscBlocks(ra.fileName, ra.isoImage, ra.isoPrefix, ra.start, ra.count, ra.data.data(), ra.ioAttempted); });
     }
   }
 
