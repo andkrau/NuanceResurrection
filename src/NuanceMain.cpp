@@ -1264,22 +1264,36 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
       if(mpeQuantum > 1)
       {
-        // each MPE runs mpeQuantum packets in a row (as threads that run apart would), with comm
-        // requests and scheduled interrupts served after every block. Halted MPEs keep up with
-        // the running ones
+        // each MPE runs in a row until its packet clock is mpeQuantum packets past the slowest
+        // running MPE's (as threads that run apart would, with the skew bounded), with comm requests
+        // and scheduled interrupts served after every block. An MPE that is already that far ahead
+        // (it ran on before a DMA wrote into it, see SyncBeforeRemoteWrite) waits: otherwise its
+        // lead grows without bound and its comm packets are held ever longer. Halted MPEs (and MPE3
+        // waiting in VidSync) keep up with the slowest running one
+        uint64 minClock = ~0ULL;
         uint64 maxClock = 0;
+        bool bWaiting[4];
         for(int i = 0; i < 4; i++)
-          if(nuonEnv.mpe[i].packetClock > maxClock)
-            maxClock = nuonEnv.mpe[i].packetClock;
+        {
+          const MPE& m = nuonEnv.mpe[i];
+          bWaiting[i] = !(m.mpectl & MPECTRL_MPEGO) || (i == 3 && nuonEnv.MPE3wait_fieldCounter != 0);
+          if(!bWaiting[i] && (m.packetClock < minClock))
+            minClock = m.packetClock;
+          if(m.packetClock > maxClock)
+            maxClock = m.packetClock;
+        }
+        if(minClock == ~0ULL)
+          minClock = maxClock;
         for(int i = 0; i < 4; i++)
-          if(!(nuonEnv.mpe[i].mpectl & MPECTRL_MPEGO) || (i == 3 && nuonEnv.MPE3wait_fieldCounter != 0))
-            nuonEnv.mpe[i].packetClock = maxClock;
+          if(bWaiting[i])
+            nuonEnv.mpe[i].packetClock = minClock;
+        const uint64 target = minClock + mpeQuantum;
 
         for(int i = 3; i >= 0; --i)
         {
           MPE& m = nuonEnv.mpe[i];
-          uint64 n = 0;
-          while(n < mpeQuantum && !(i == 3 && nuonEnv.MPE3wait_fieldCounter != 0))
+          uint64 n = 0; // (also bounds a run of blocks that do not advance the clock)
+          while((m.packetClock < target) && (n < 2 * (uint64)mpeQuantum) && !(i == 3 && nuonEnv.MPE3wait_fieldCounter != 0))
           {
             if(!m.FetchDecodeExecute())
               break;

@@ -48,12 +48,34 @@ struct SavedMPE3
 // hardware, the presentation plays slower, in step with its decoding.
 // The emulated decoders need more packets per second of video than the 54 MHz hardware has
 // cycles: a DVD clip deadlocks at 12 million packets per PE second and plays at 18 million.
+// When the MPEs run apart (mpeQuantum > 1), PE_Pump runs after every block of any MPE, so PE
+// time follows the packet clock of the slowest running MPE instead, at
+// MPE_CLOCK_PACKETS_PER_SECOND (a DVD clip then decodes as many pictures per PE second as it
+// does in lockstep).
 constexpr uint64 MPE_PACKETS_PER_SECOND = 20000000;
+constexpr uint64 MPE_CLOCK_PACKETS_PER_SECOND = 30000000;
 constexpr uint32 PE_TIME_STEP_CALLS = 64; // PE_Pump calls per PE time update
 uint64 peTime;
 uint64 peHostTime;     // host time (usec) of the last PE time update
 uint64 pePacketUnits;  // packets * 1000000 not yet counted in peTime
+uint64 pePacketClock;  // packet clock counted in peTime so far (mpeQuantum > 1)
 uint32 pumpCalls;
+
+// the time all running MPEs have reached, in packets (if none runs: the latest clock)
+uint64 MinRunningPacketClock()
+{
+  uint64 minClock = ~0ULL;
+  uint64 maxClock = 0;
+  for(uint32 i = 0; i < 4; i++)
+  {
+    const uint64 clock = nuonEnv.mpe[i].packetClock;
+    if((nuonEnv.mpe[i].mpectl & MPECTRL_MPEGO) && (clock < minClock))
+      minClock = clock;
+    if(clock > maxClock)
+      maxClock = clock;
+  }
+  return (minClock != ~0ULL) ? minClock : maxClock;
+}
 
 uint64 PETime()
 {
@@ -65,6 +87,7 @@ void ResetPETime()
   peTime = 0;
   peHostTime = useconds_since_start();
   pePacketUnits = 0;
+  pePacketClock = MinRunningPacketClock();
   pumpCalls = 0;
 }
 
@@ -73,9 +96,21 @@ void AdvancePETime()
   const uint64 host = useconds_since_start();
   const uint64 hostElapsed = host - peHostTime;
   peHostTime = host;
-  pePacketUnits += (uint64)PE_TIME_STEP_CALLS * 1000000;
-  uint64 emulated = pePacketUnits / MPE_PACKETS_PER_SECOND;
-  pePacketUnits %= MPE_PACKETS_PER_SECOND;
+  uint64 rate = MPE_PACKETS_PER_SECOND;
+  if(mpeQuantum > 1)
+  {
+    const uint64 clock = MinRunningPacketClock();
+    if(clock > pePacketClock)
+    {
+      pePacketUnits += (clock - pePacketClock) * 1000000;
+      pePacketClock = clock;
+    }
+    rate = MPE_CLOCK_PACKETS_PER_SECOND;
+  }
+  else
+    pePacketUnits += (uint64)PE_TIME_STEP_CALLS * 1000000;
+  uint64 emulated = pePacketUnits / rate;
+  pePacketUnits %= rate;
   if(emulated > hostElapsed)
   {
     emulated = hostElapsed;
