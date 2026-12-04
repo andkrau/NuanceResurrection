@@ -47,8 +47,6 @@ extern NuonEnvironment nuonEnv;
 extern uint32 mpeFlags[];
 extern NuonBiosHandler BiosJumpTable[];
 
-bool bCallingMediaCallback = false; // globally used
-
 uint64 mediaTickCounter[4] = {0, 0, 0, 0};
 bool mediaCallbacksQueued[4] = {false, false, false, false}; // = !s_cbFifo[mpe].empty()
 
@@ -71,11 +69,23 @@ uint32 media_mpe = 0;
 #define MEDIA_CB_ISTACK_LOW  (0x807FBC80U)
 #define MEDIA_CB_ISTACK_HIGH (0x807FDC80U)
 
-// Synchronous (legacy) shim state
-static uint32 s_cbSavedRz = 0;
-static uint32 s_cbReturnR0 = 0;
-static uint32 s_cbReturnR1 = 0;
-static bool   s_cbReturnPending = false;
+// Callback state, one per MPE (a callback runs on the MPE that made the request)
+struct MediaCallbackState
+{
+  // Synchronous (legacy) shim state
+  uint32 savedRz;
+  uint32 returnR0;
+  uint32 returnR1;
+  bool   returnPending;
+#ifdef MEDIA_ASYNC_CALLBACKS
+  // User context saved while an async-fired callback is in flight (see below)
+  uint32 asyncSavedRegUnion[32 + 3 + 13];
+  uint32 asyncSavedPc;
+  uint32 asyncSavedSp;
+  bool   asyncCbActive;
+#endif
+};
+static MediaCallbackState s_cb[4];
 
 #ifdef MEDIA_ASYNC_CALLBACKS
 // Asynchronous (delayed-FIFO) state
@@ -102,54 +112,53 @@ static std::deque<PendingMediaCB> s_cbFifo[4]; // queue per MPE
 // no ISR mechanism - so snapshot the whole reg_union (r0..r31, cc,
 // rc0/1, rx/ry/ru/rv, rz, rzi1/2, xyctl/uvctl, xyrange/uvrange, acshift/
 // svshift) plus pcexec and sp on entry, and restore it in the shim
-static uint32 s_asyncSavedRegUnion[32 + 3 + 13];
-static_assert(sizeof(s_asyncSavedRegUnion) == sizeof(MPE::reg_union), "s_asyncSavedRegUnion size mismatch");
-static uint32 s_asyncSavedPc = 0;
-static uint32 s_asyncSavedSp = 0;
-static bool   s_asyncCbActive = false;
+// (MediaCallbackState::asyncSavedRegUnion, asyncSavedPc, asyncSavedSp, asyncCbActive)
+static_assert(sizeof(MediaCallbackState::asyncSavedRegUnion) == sizeof(MPE::reg_union), "asyncSavedRegUnion size mismatch");
 #endif // MEDIA_ASYNC_CALLBACKS
 
 static void MediaCallbackReturnShim(MPE &mpe)
 {
+  MediaCallbackState& cb = s_cb[mpe.mpeIndex];
 #ifdef MEDIA_ASYNC_CALLBACKS
   // Async path: the saved context includes pcexec and must
   // be restored before the dispatcher's implicit pcexec=rz would clobber it.
   // Restore the full scalar register file so the interrupted user code sees
   // exactly what it had before we yanked it for the callback
-  if(s_asyncCbActive)
+  if(cb.asyncCbActive)
   {
-    memcpy(mpe.reg_union, s_asyncSavedRegUnion, sizeof(s_asyncSavedRegUnion));
-    mpe.pcexec = s_asyncSavedPc;
-    mpe.sp     = s_asyncSavedSp;
-    bCallingMediaCallback = true; // prevent dispatcher's pcexec=rz
-    s_asyncCbActive = false;
+    memcpy(mpe.reg_union, cb.asyncSavedRegUnion, sizeof(cb.asyncSavedRegUnion));
+    mpe.pcexec = cb.asyncSavedPc;
+    mpe.sp     = cb.asyncSavedSp;
+    mpe.bCallingMediaCallback = true; // prevent dispatcher's pcexec=rz
+    cb.asyncCbActive = false;
     return;
   }
 #endif
 
-  if(s_cbReturnPending)
+  if(cb.returnPending)
   {
     // Legacy sync path: BIOS-call return values need to be restored;
     // Let the dispatcher jump to rz to resume the caller of MediaRead/MediaWrite
-    mpe.regs[0] = s_cbReturnR0;
-    mpe.regs[1] = s_cbReturnR1;
-    mpe.rz      = s_cbSavedRz;
-    s_cbReturnPending = false;
+    mpe.regs[0] = cb.returnR0;
+    mpe.regs[1] = cb.returnR1;
+    mpe.rz      = cb.savedRz;
+    cb.returnPending = false;
   }
 }
 
 static void InvokeMediaCallback(MPE &mpe, const uint32 callback, const uint32 cbR0, const uint32 cbR1, const uint32 retR0, const uint32 retR1)
 {
-  s_cbSavedRz = mpe.rz;
-  s_cbReturnR0 = retR0;
-  s_cbReturnR1 = retR1;
-  s_cbReturnPending = true;
+  MediaCallbackState& cb = s_cb[mpe.mpeIndex];
+  cb.savedRz = mpe.rz;
+  cb.returnR0 = retR0;
+  cb.returnR1 = retR1;
+  cb.returnPending = true;
 
   mpe.rz = MEDIA_CB_SHIM_ADDRESS;
   mpe.regs[0] = cbR0;
   mpe.regs[1] = cbR1;
   mpe.pcexec = callback;
-  bCallingMediaCallback = true;
+  mpe.bCallingMediaCallback = true;
 }
 
 #ifdef MEDIA_ASYNC_CALLBACKS
@@ -161,9 +170,10 @@ static void InvokeMediaCallback(MPE &mpe, const uint32 callback, const uint32 cb
 // fires per tick (the rest stays queued until that callback's shim returns)
 static void TickMediaCallbackQueue(MPE &mpe)
 {
+  MediaCallbackState& cb = s_cb[mpe.mpeIndex];
   const uint64 nowTick = mediaTickCounter[mpe.mpeIndex];
 
-  if(s_asyncCbActive || s_cbReturnPending) return; // Re-entry guard: if either kind of callback is mid-flight we mustn't destroy the saved context.
+  if(cb.asyncCbActive || cb.returnPending) return; // Re-entry guard: if either kind of callback is mid-flight we mustn't destroy the saved context.
 
   // Don't interrupt mid-delay-slot. ecuSkipCounter > 0 equals a previously-taken branch
   // that hasn't finished yet; redirecting pcexec now would either be undone by the
@@ -191,10 +201,10 @@ static void TickMediaCallbackQueue(MPE &mpe)
     {
       // Interrupt user code for the callback. Snapshot the entire register file (incl. rz) plus pcexec and sp
       // so the shim can restore the user state untouched after the callback rts's
-      memcpy(s_asyncSavedRegUnion, mpe.reg_union, sizeof(s_asyncSavedRegUnion));
-      s_asyncSavedPc = mpe.pcexec;
-      s_asyncSavedSp = mpe.sp;
-      s_asyncCbActive = true;
+      memcpy(cb.asyncSavedRegUnion, mpe.reg_union, sizeof(cb.asyncSavedRegUnion));
+      cb.asyncSavedPc = mpe.pcexec;
+      cb.asyncSavedSp = mpe.sp;
+      cb.asyncCbActive = true;
 
       mpe.regs[0] = top.cbR0;
       mpe.regs[1] = top.cbR1;
@@ -264,8 +274,11 @@ void MediaShutdownMPE(MPE &mpe)
   // Discard any pending block deliveries / callbacks targeted for the now-shut-down media MPE - they would dispatch into a halted processor otherwise
   s_cbFifo[media_mpe].clear();
   mediaCallbacksQueued[media_mpe] = false;
-  s_asyncCbActive = false;
-  s_cbReturnPending = false;
+  for(const uint32 i : {media_mpe, mpe.mpeIndex})
+  {
+    s_cb[i].asyncCbActive = false;
+    s_cb[i].returnPending = false;
+  }
   mediaTickCounter[media_mpe] = 0; // Reset monotonic clock so fresh MediaInitMPE starts from 0
 #endif
 

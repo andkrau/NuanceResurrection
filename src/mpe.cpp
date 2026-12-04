@@ -55,7 +55,6 @@ extern uint64 mediaTickCounter[4];        // media.cpp: per-MPE step clock for t
 extern bool mediaCallbacksQueued[4];      // media.cpp: the FIFO of that MPE has entries
 extern void UnimplementedCacheHandler(MPE& mpe);
 extern void UnimplementedMediaHandler(MPE& mpe);
-extern bool bCallingMediaCallback;
 #ifdef LOG_COMM
 extern FILE *commLogFile;
 #endif
@@ -925,6 +924,7 @@ void MPE::Reset()
   //reset all interrupt sources
   intsrc = 0;
   postedIntsrc = 0;
+  bCallingMediaCallback = false;
   postedWork = 0;
   postedLock = 0;
   postedInvalidateStart = 0xFFFFFFFFU;

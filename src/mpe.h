@@ -398,6 +398,7 @@ public:
   bool bInvalidateInterpreterCache;
   bool bInvalidateInstructionCaches;
   bool bInterpretedBranchTaken;
+  bool bCallingMediaCallback; // a BIOS handler redirected pcexec to a media callback: no implicit rts
   bool nuances_use_tempreg_union; // steers which pointer to 48 MPE Regs is used, either reg_union or tempreg_union, which is then passed to the Nuances
 
   uint32 numInterpreterCacheFlushes;
