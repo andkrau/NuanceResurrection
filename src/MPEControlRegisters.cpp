@@ -773,23 +773,19 @@ do_mdmacmd: // for batch commands
     break;
     case 0x110:
       //vdmactla (MPE1 only): bit 24 a_active + bits 19-0 a_count (must be even)
-      vdmactla = data & ((1U << 24) | 0xFFFFEU);
-      if(mpeIndex == 1) MpegHW_VldDmaWritten(address);
+      MpegHW_WriteVdmaRegister(*this, vdmactla, data & ((1U << 24) | 0xFFFFEU), address);
       return;
     case 0x111:
       //vdmactlb (MPE1 only): bit 24 b_active + bits 19-0 b_count (must be even)
-      vdmactlb = data & ((1U << 24) | 0xFFFFEU);
-      if(mpeIndex == 1) MpegHW_VldDmaWritten(address);
+      MpegHW_WriteVdmaRegister(*this, vdmactlb, data & ((1U << 24) | 0xFFFFEU), address);
       return;
     case 0x112:
       //vdmaptra (MPE1 only): bits 22-4 vector address in MPE memory
-      vdmaptra = data & 0x007FFFF0U;
-      if(mpeIndex == 1) MpegHW_VldDmaWritten(address);
+      MpegHW_WriteVdmaRegister(*this, vdmaptra, data & 0x007FFFF0U, address);
       return;
     case 0x113:
       //vdmaptrb (MPE1 only): bits 22-4 vector address in MPE memory
-      vdmaptrb = data & 0x007FFFF0U;
-      if(mpeIndex == 1) MpegHW_VldDmaWritten(address);
+      MpegHW_WriteVdmaRegister(*this, vdmaptrb, data & 0x007FFFF0U, address);
       return;
     default:
       if((address >= 0x1200) && (address < 0x1400))

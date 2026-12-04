@@ -658,15 +658,20 @@ void Resume()
 // coprCC[0]: vlddata holds 28 valid bits; coprCC[1]: start code found
 void UpdateFlags()
 {
-  MPE& mpe2 = nuonEnv.mpe[2];
-  uint32 cc = mpe2.cc & ~(CC_COPROCESSOR0 | CC_COPROCESSOR1);
+  uint32 flags = 0;
   if(!bdu.searching && !bdu.pendingShift && !bdu.pendingDecode && !bdu.bduBusy && Need(28))
-    cc |= CC_COPROCESSOR0;
+    flags |= CC_COPROCESSOR0;
   if(bdu.startFound)
-    cc |= CC_COPROCESSOR1;
-  mpe2.cc = cc;
-  mpegCoprFlags = cc & (CC_COPROCESSOR0 | CC_COPROCESSOR1);
+    flags |= CC_COPROCESSOR1;
+  mpegCoprFlags = flags;
   mpegBduInUse = true;
+  // only MPE2's own thread writes its cc: from another thread (MPE1 restarting the VLD DMA)
+  // the write could undo flags MPE2 has just set. MPE2 applies mpegCoprFlags after each block.
+  if(!mpeThreaded || (mpeRunningHere == 2))
+  {
+    MPE& mpe2 = nuonEnv.mpe[2];
+    mpe2.cc = (mpe2.cc & ~(CC_COPROCESSOR0 | CC_COPROCESSOR1)) | flags;
+  }
 }
 
 uint32 VldData()
@@ -688,6 +693,26 @@ void ReplyPacket(const uint32 target, const uint32 packet[4])
 } // namespace
 
 // ------------------------------------------------------------------------------------------
+
+// With threads, MPE1, MPE2 and the comm bus (main thread) reach the decoder hardware: one lock,
+// nested calls on the same thread pass
+static volatile long mpegLock = 0;
+static thread_local int mpegLockDepth = 0;
+struct MpegLockScope
+{
+  const bool bOn;
+  MpegLockScope() : bOn(mpeThreaded != 0)
+  {
+    if(bOn && (mpegLockDepth++ == 0))
+      while(_InterlockedCompareExchange(&mpegLock, 1, 0) != 0)
+        CpuRelax();
+  }
+  ~MpegLockScope()
+  {
+    if(bOn && (--mpegLockDepth == 0))
+      _InterlockedExchange(&mpegLock, 0);
+  }
+};
 
 void MpegHW_Reset()
 {
@@ -722,6 +747,7 @@ void MpegHW_Reset()
 
 void MpegHW_Tick(const uint32 cycles)
 {
+  const MpegLockScope lock;
   MPE& mpe2 = nuonEnv.mpe[2];
   if(bdu.bduBusy)
   {
@@ -749,6 +775,7 @@ void MpegHW_Tick(const uint32 cycles)
 
 uint32 MpegHW_ReadBDU(const uint32 address)
 {
+  const MpegLockScope lock;
   switch((address >> 4) & 0x3F)
   {
     case 0x30: //vldstatus
@@ -780,6 +807,7 @@ uint32 MpegHW_ReadBDU(const uint32 address)
 
 void MpegHW_WriteBDU(const uint32 address, const uint32 data)
 {
+  const MpegLockScope lock;
   switch((address >> 4) & 0x3F)
   {
     case 0x20: //vldcmd
@@ -839,8 +867,17 @@ void MpegHW_WriteBDU(const uint32 address, const uint32 data)
   }
 }
 
+void MpegHW_WriteVdmaRegister(MPE& mpe, uint32& reg, const uint32 value, const uint32 address)
+{
+  const MpegLockScope lock;
+  reg = value;
+  if(mpe.mpeIndex == 1)
+    MpegHW_VldDmaWritten(address);
+}
+
 void MpegHW_AssertVdmaReady()
 {
+  const MpegLockScope lock;
   // vdmaready is a level: it stays asserted while a VLD DMA channel is idle, so a driver
   // that disables it until it has more data gets the interrupt again when it re-enables it
   MPE& mpe1 = nuonEnv.mpe[1];
@@ -851,6 +888,7 @@ void MpegHW_AssertVdmaReady()
 
 void MpegHW_VldDmaWritten(const uint32 address)
 {
+  const MpegLockScope lock;
   // a new pointer restarts the channel at the first byte of its vector
   if(address == 0x1120)
     bdu.vdmaOffset[0] = 0;
@@ -874,6 +912,7 @@ void MpegHW_VldDmaWritten(const uint32 address)
 
 void MpegHW_CommBDU(const uint32 source, const uint32 packet[4])
 {
+  const MpegLockScope lock;
   if(bdu.commPackets)
   {
     // data packet of a fill command
@@ -1111,6 +1150,7 @@ void EndMacroblock()
 
 uint32 MpegHW_MotionCommand(const uint32 flags, const uint32 base, const uint32 x, const uint32 y)
 {
+  const MpegLockScope lock;
   const bool bRead = (flags & (1U << 13)) != 0;
   if(!(flags & (1U << 11))) // pixel mode transfers are not used by known drivers
   {

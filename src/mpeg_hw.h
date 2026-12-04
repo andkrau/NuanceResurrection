@@ -21,6 +21,9 @@ void MpegHW_WriteBDU(const uint32 address, const uint32 data);
 
 // MPE1 wrote one of its VLD DMA registers (vdmactla/b, vdmaptra/b)
 void MpegHW_VldDmaWritten(const uint32 address);
+// Stores a VLD DMA register of mpe and, on MPE1, tells the BDU (which updates these registers as it
+// pulls data: with threads, both under the decoder lock)
+void MpegHW_WriteVdmaRegister(MPE& mpe, uint32& reg, const uint32 value, const uint32 address);
 
 // MPE1 changed its interrupt enables or cleared interrupts: re-assert vdmaready if a channel is idle
 void MpegHW_AssertVdmaReady();
