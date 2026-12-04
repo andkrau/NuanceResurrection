@@ -219,6 +219,18 @@ void AssemblyBiosHandler(MPE &mpe)
 {
 }
 
+extern NuonBiosHandler BiosJumpTable[256];
+
+uint32 BiosNopCycles(const uint32 entry)
+{
+  const NuonBiosHandler h = BiosJumpTable[entry & 0xFFU];
+  if(h == UnimplementedCacheHandler)
+    return 200;
+  if((h == NullBiosHandler) || (h == AssemblyBiosHandler))
+    return 16;
+  return 0;
+}
+
 //Return from the presentation engine (LoadPE/SecureForPE). The presentation engine uses every
 //MPE and replaces the BIOS state, so on return none of the MPEs is still allocated to the
 //application and no comm receive handler is installed: restore the state the BIOS starts with.

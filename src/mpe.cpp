@@ -52,6 +52,7 @@
 
 extern NuonEnvironment nuonEnv;
 extern NuonBiosHandler BiosJumpTable[];
+uint32 BiosNopCycles(const uint32 entry);
 extern const char *BiosRoutineNames[];
 extern void NullBiosHandler(MPE& mpe);
 extern void WillNotImplement(MPE& mpe);
@@ -2400,18 +2401,28 @@ __forceinline bool MPE::FetchDecodeExecuteBody(const int copy)
         //Execute BIOS function: force to one of 256 entries (with threads, alone; skipped if this
         //MPE was halted or sent elsewhere while it waited for the others to stop)
         const uint32 biosPc = pcexec;
-        WorldStop();
-        if((pcexec == biosPc) && (mpectl & MPECTRL_MPEGO))
+        if(const uint32 nopCycles = BiosNopCycles((pcexec >> 1) & 0xFF))
         {
-          BiosJumpTable[(pcexec >> 1) & 0xFF](*this);
-
-          if(!bCallingMediaCallback)
-          {
-            //Perform an implicit RTS, nop
-            pcexec = rz;
-          }
+          //nothing to do (games call these in their main loops): no need to stop the others, but
+          //the call takes time on hardware
+          cycleCounter += nopCycles - 1;
+          pcexec = rz;
         }
-        WorldResume();
+        else
+        {
+          WorldStop();
+          if((pcexec == biosPc) && (mpectl & MPECTRL_MPEGO))
+          {
+            BiosJumpTable[(pcexec >> 1) & 0xFF](*this);
+
+            if(!bCallingMediaCallback)
+            {
+              //Perform an implicit RTS, nop
+              pcexec = rz;
+            }
+          }
+          WorldResume();
+        }
       }
       else
       {
