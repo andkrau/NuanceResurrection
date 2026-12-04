@@ -294,7 +294,11 @@ void MemLoadCoff(MPE &mpe)
 
   uint32 entryPoint = 0;
   if(which < 4)
+  {
+    //code written into another MPE: a running target first runs on until it halts
+    SyncBeforeRemoteWrite(which);
     entryPoint = nuonEnv.mpe[which].LoadCoffImage(coffbase);
+  }
 
   if(entryPoint && (flags & LOADFLAGS_RUN))
   {
@@ -307,6 +311,8 @@ void MemLoadCoff(MPE &mpe)
     else
     {
       MPE &target = nuonEnv.mpe[which];
+      //halted while its registers change, go set last
+      target.Halt();
       target.ecuSkipCounter = 0;
       target.pcexec = entryPoint;
       target.Go();
@@ -339,6 +345,8 @@ void MPELoad(MPE &mpe)
         systemMemPtr = nuonEnv.systemBusDRAM + (linkaddr & SYSTEM_BUS_VALID_MEMORY_MASK);
       }
 
+      //code written into another MPE: a running target first runs on until it halts
+      SyncBeforeRemoteWrite(which);
       uint8 *mpeMemPtr = (uint8 *)nuonEnv.mpe[which].GetPointerToMemory() + (mpeaddr & MPE_VALID_MEMORY_MASK);
       memcpy(mpeMemPtr, systemMemPtr, size);
 
