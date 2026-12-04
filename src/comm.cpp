@@ -105,7 +105,7 @@ void DoCommBusController(void)
   if(target < 4) // target is a MPE?
   {
     MPE& dst = nuonEnv.mpe[target];
-    if(nuonEnv.commTimeOrder && (dst.mpectl & MPECTRL_MPEGO) && (dst.packetClock < src.commxmitClock))
+    if((mpeQuantum > 1) && (dst.mpectl & MPECTRL_MPEGO) && (dst.packetClock < src.commxmitClock))
     {
       //the receiver has not yet reached the time the packet was sent: try again later
     }

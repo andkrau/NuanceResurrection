@@ -1232,6 +1232,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
   nuonEnv.videoDisplayCycleCount = 0;
   nuonEnv.MPE3wait_fieldCounter = 0;
 
+  // test option NUANCE_QUANTUM=<packets>: the MPEs run that far apart (see mpeQuantum)
+  if(const char* const q = getenv("NUANCE_QUANTUM"))
+    mpeQuantum = (atoi(q) > 1) ? (uint32)atoi(q) : 1;
   while(!bQuit)
   {
     display.MessagePump();
@@ -1253,16 +1256,51 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     uint64 cycles = 0;
     uint32 timerCountdown = 500;
+    // the host timers are read about every 500 blocks per MPE
+    const uint32 timerPasses = (mpeQuantum >= 500) ? 1 : 500 / mpeQuantum;
     while(bRun && !nuonEnv.trigger_render_video && !nuonEnv.bEmulationErrorStop)
     {
       cycles++;
 
+      if(mpeQuantum > 1)
+      {
+        // each MPE runs mpeQuantum packets in a row (as threads that run apart would), with comm
+        // requests and scheduled interrupts served after every block. Halted MPEs keep up with
+        // the running ones
+        uint64 maxClock = 0;
+        for(int i = 0; i < 4; i++)
+          if(nuonEnv.mpe[i].packetClock > maxClock)
+            maxClock = nuonEnv.mpe[i].packetClock;
+        for(int i = 0; i < 4; i++)
+          if(!(nuonEnv.mpe[i].mpectl & MPECTRL_MPEGO) || (i == 3 && nuonEnv.MPE3wait_fieldCounter != 0))
+            nuonEnv.mpe[i].packetClock = maxClock;
+
+        for(int i = 3; i >= 0; --i)
+        {
+          MPE& m = nuonEnv.mpe[i];
+          uint64 n = 0;
+          while(n < mpeQuantum && !(i == 3 && nuonEnv.MPE3wait_fieldCounter != 0))
+          {
+            if(!m.FetchDecodeExecute())
+              break;
+            n += m.cycleCounter ? m.cycleCounter : 1;
+            if(nuonEnv.pendingCommRequests)
+              DoCommBusController();
+            nuonEnv.TriggerScheduledInterrupts();
+            if(!bRun || nuonEnv.bEmulationErrorStop)
+              break;
+          }
+        }
+      }
+      else
+      {
       // execute a single cycle on each MPE, unless MPE3 is 'stuck' in the VidSync call
       if(nuonEnv.MPE3wait_fieldCounter == 0)
         nuonEnv.mpe[3].FetchDecodeExecuteCopy<3>();
       nuonEnv.mpe[2].FetchDecodeExecuteCopy<2>();
       nuonEnv.mpe[1].FetchDecodeExecuteCopy<1>();
       nuonEnv.mpe[0].FetchDecodeExecuteCopy<0>();
+      }
 
       if(nuonEnv.pendingCommRequests)
         DoCommBusController();
@@ -1271,7 +1309,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
       // note that these all run at the real hostCPU time rate, NOT the actual emulated time/cycles!
       if (--timerCountdown == 0) // only pull hostCPU timer every 500 passes, otherwise too costly
       {
-        timerCountdown = 500;
+        timerCountdown = timerPasses;
         static uint64 last_time0 = useconds_since_start();
         static uint64 last_time1 = useconds_since_start();
         static uint64 last_time2 = useconds_since_start();

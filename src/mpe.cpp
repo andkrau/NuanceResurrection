@@ -768,6 +768,30 @@ static FILE *logfile = NULL;
 #endif
 
 int mpeRunningHere = -1;
+uint32 mpeQuantum = 1;
+
+void MPE::StartedFromOutside()
+{
+  if(mpeQuantum > 1 && mpeRunningHere >= 0)
+    packetClock = nuonEnv.mpe[mpeRunningHere].packetClock;
+}
+
+// (single host thread: the target runs here, then the writer continues)
+void SyncBeforeRemoteWrite(const uint32 target)
+{
+  const int writer = mpeRunningHere;
+  if(mpeQuantum <= 1 || writer < 0 || (uint32)writer == target || target > 3)
+    return;
+  MPE& t = nuonEnv.mpe[target];
+  uint64 ran = 0;
+  while(ran < mpeQuantum && (t.mpectl & MPECTRL_MPEGO) && !nuonEnv.bEmulationErrorStop)
+  {
+    if(!t.FetchDecodeExecute())
+      break;
+    ran += t.cycleCounter ? t.cycleCounter : 1;
+  }
+  mpeRunningHere = writer;
+}
 
 static inline void PostedLock(long* const lock)
 {

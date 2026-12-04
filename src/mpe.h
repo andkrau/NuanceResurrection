@@ -46,6 +46,16 @@ struct EmitterVariables;
 // before any MPE has run)
 extern int mpeRunningHere;
 
+// Packets each MPE may run ahead of the others (1: all MPEs run one block in turn). Above 1, the
+// rules that keep MPEs which run apart in step apply: see StartedFromOutside, SyncBeforeRemoteWrite
+// and the comm bus (a packet reaches a running MPE only once its packetClock has reached the
+// sender's at the time of sending)
+extern uint32 mpeQuantum;
+
+// Before code outside MPE target writes into its local memory: a running target first runs on until
+// it halts (at most mpeQuantum packets), as it would have on hardware before the writer got there
+void SyncBeforeRemoteWrite(const uint32 target);
+
 // postedWork bits
 #define POSTED_INVALIDATE_REGION (1L << 0)
 #define POSTED_INVALIDATE_CACHES (1L << 1)
@@ -576,8 +586,13 @@ public:
 
   inline void Go()
   {
+    if(!(mpectl & MPECTRL_MPEGO) && (mpeRunningHere != (int)mpeIndex))
+      StartedFromOutside();
     mpectl |= MPECTRL_MPEGO;
   }
+
+  // started by another MPE: it starts at the starter's time
+  void StartedFromOutside();
 
   // Raises interrupt bits on this MPE: at once if the caller is this MPE's own code, otherwise
   // posted (see postedIntsrc)

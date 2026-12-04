@@ -804,6 +804,7 @@ void DMALinear(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32
 
     if(bRemote)
     {
+      SyncBeforeRemoteWrite((intaddr >> 23) & 0x1Fu);
       //internal address is system address (but still in MPE memory)
       pDest = nuonEnv.GetPointerToMemory((intaddr >> 23) & 0x1Fu, (intaddr & 0x207FFFFC));
       if(bFlushCache)
