@@ -18,7 +18,6 @@
 #include <mutex>
 #include <thread>
 #include <atomic>
-#include <sched.h>
 #if defined(__APPLE__)
 #include <pthread/qos.h>
 #endif
@@ -1350,7 +1349,7 @@ static bool HoldEmuThread()
         return false;
     emuMainWants.store(true);
     while (!emuParked.load())
-        sched_yield();
+        std::this_thread::yield();
     return true;
 }
 
