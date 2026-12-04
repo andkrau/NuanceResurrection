@@ -69,7 +69,7 @@ void WorldInitThreads(const long participants);
 struct alignas(64) PublishedMPEState
 {
   volatile uint64 clock;
-  volatile long bRunning;
+  volatile long bRunning; // 1: its thread runs it, 2: started from outside, its thread not there yet
 };
 extern PublishedMPEState mpePublished[4];
 // packets all running MPEs other than self have reached, as published (~0 if none runs)
@@ -626,13 +626,17 @@ public:
 
   inline void Go()
   {
-    if(!(mpectl & MPECTRL_MPEGO) && (mpeRunningHere != (int)mpeIndex))
+    const bool bFromOutside = !(mpectl & MPECTRL_MPEGO) && (mpeRunningHere != (int)mpeIndex);
+    if(bFromOutside)
       StartedFromOutside();
     mpectl |= MPECTRL_MPEGO;
+    if(bFromOutside)
+      PublishStartedFromOutside();
   }
 
   // started by another MPE: it starts at the starter's time
   void StartedFromOutside();
+  void PublishStartedFromOutside();
 
   // Raises interrupt bits on this MPE: at once if the caller is this MPE's own code, otherwise
   // posted (see postedIntsrc)

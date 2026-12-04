@@ -1126,10 +1126,15 @@ template<int N> static unsigned __stdcall MPEThreadMain(void*)
     if(!(m.mpectl & MPECTRL_MPEGO) || (N == 3 && nuonEnv.MPE3wait_fieldCounter != 0) || nuonEnv.bEmulationErrorStop)
     {
       //waiting: keeps up with the running MPEs. A halted MPE takes interrupts posted to it, which
-      //may wake it (the dispatcher does that while it is halted)
-      pub.bRunning = 0;
-      if(minClock != ~0ULL)
-        m.packetClock = minClock;
+      //may wake it (the dispatcher does that while it is halted). A start from outside published
+      //this MPE as running at the starter's clock (StartedFromOutside): keep that until it runs
+      const long running = pub.bRunning;
+      if((running != 2) || !(m.mpectl & MPECTRL_MPEGO) || (N == 3 && nuonEnv.MPE3wait_fieldCounter != 0) || nuonEnv.bEmulationErrorStop)
+      {
+        _InterlockedCompareExchange(&pub.bRunning, 0, running);
+        if(minClock != ~0ULL)
+          m.packetClock = minClock;
+      }
       if(!(m.mpectl & MPECTRL_MPEGO) && !nuonEnv.bEmulationErrorStop)
         m.FetchDecodeExecuteCopy<N>();
       ThreadBackoff(waits);

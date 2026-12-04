@@ -263,7 +263,10 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
       if(!prevGoState && (mpectl & MPECTRL_MPEGO))
       {
         if(mpeRunningHere != (int)mpeIndex)
+        {
           StartedFromOutside();
+          PublishStartedFromOutside();
+        }
         if(((mpectl & MPECTRL_MPECYCLETYPE) >> 24) == 9)
         {
           pcexec = pcfetch;

@@ -880,7 +880,29 @@ uint64 MinRunningPacketClockExcept(const int self)
 void MPE::StartedFromOutside()
 {
   if(mpeQuantum > 1 && mpeRunningHere >= 0)
+  {
     packetClock = nuonEnv.mpe[mpeRunningHere].packetClock;
+    // Threads: the started MPE also starts 4096 packets (beyond the skew) in the starter's past,
+    // so the starter waits until the job is that far along (on hardware the starter, usually MPE3
+    // running from SDRAM, is the slower one; T3K's level start relies on that)
+    if(mpeThreaded)
+    {
+      const uint64 lead = 4096 + mpeQuantum;
+      packetClock = (packetClock > lead) ? packetClock - lead : 0;
+    }
+  }
+}
+
+// Threads, once mpeGo is set: count this MPE as running from now, at the starter's clock, so the
+// starter can't run on more than mpeQuantum packets before this MPE's thread has picked up the
+// start (T3K starts a render job and soon reads a pointer the job writes back)
+void MPE::PublishStartedFromOutside()
+{
+  if(mpeThreaded && mpeRunningHere >= 0)
+  {
+    mpePublished[mpeIndex].clock = packetClock;
+    _InterlockedExchange(&mpePublished[mpeIndex].bRunning, 2);
+  }
 }
 
 // (single host thread: the target runs here, then the writer continues; threads: the writer
