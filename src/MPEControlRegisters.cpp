@@ -49,7 +49,7 @@ uint32 MPE::ReadControlRegister(const uint32 address, const uint32 entrypRegs[48
     case 0xC:
       return intvec2;
     case 0xD:
-      return intsrc;
+      return PendingIntsrc();
     case 0xE:
       //intclr: always reads as zero
       return 0;
@@ -334,7 +334,7 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
       {
         intsrc &= ~data;
       }*/
-      intsrc &= ~data;
+      ClearInterrupts(data);
       AssertDMAReady();
       if(mpeIndex == 1) MpegHW_AssertVdmaReady();
       return;

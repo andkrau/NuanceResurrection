@@ -352,7 +352,7 @@ void PumpAudio(const bool bRefresh)
 
   //the previous interrupt has not been taken yet by an MPE that enables it
   for(uint32 i = 0; i < 4; i++)
-    if(nuonEnv.mpe[i].intsrc & nuonEnv.mpe[i].inten1 & INT_AUDIO)
+    if(nuonEnv.mpe[i].PendingIntsrc() & nuonEnv.mpe[i].inten1 & INT_AUDIO)
       return;
 
   //the half just played goes to the host
@@ -495,13 +495,13 @@ void PumpTimer(const uint32 which, const bool bRefresh)
   const uint32 bit = timerInterrupt[which];
   if(which == 0)
   {
-    if(nuonEnv.mpe[3].intsrc & bit)
+    if(nuonEnv.mpe[3].PendingIntsrc() & bit)
       return;
   }
   else
   {
     for(uint32 i = 0; i < 4; i++)
-      if(nuonEnv.mpe[i].intsrc & nuonEnv.mpe[i].inten1 & bit)
+      if(nuonEnv.mpe[i].PendingIntsrc() & nuonEnv.mpe[i].inten1 & bit)
         return;
   }
 
@@ -625,7 +625,7 @@ void PE_Unload()
     if((m.commctl & COMM_XMIT_BUFFER_FULL_BIT) && nuonEnv.pendingCommRequests)
       nuonEnv.pendingCommRequests--;
     m.commctl &= ~(COMM_RECV_BUFFER_FULL_BIT | COMM_SOURCE_ID_BITS | COMM_XMIT_BUFFER_FULL_BIT | COMM_XMIT_FAILED_BIT);
-    m.intsrc &= ~(INT_COMMRECV | INT_COMMXMIT);
+    m.ClearInterrupts(INT_COMMRECV | INT_COMMXMIT);
   }
 
   memcpy(SystemRAM(PE_TABLE_START), savedPETable, PE_TABLE_SIZE);

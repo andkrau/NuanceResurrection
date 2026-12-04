@@ -268,7 +268,7 @@ int main(int argc, char* argv[])
           if (nuonEnv.pNuonAudioBuffer &&
               (new_time >= last_time3 + (uint64)nuonEnv.timer_rate[2]) &&
               ((nuonEnv.nuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT)) != (nuonEnv.oldNuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT))) &&
-              ((((nuonEnv.mpe[0].intsrc & nuonEnv.mpe[0].inten1) | (nuonEnv.mpe[1].intsrc & nuonEnv.mpe[1].inten1) | (nuonEnv.mpe[2].intsrc & nuonEnv.mpe[2].inten1) | (nuonEnv.mpe[3].intsrc & nuonEnv.mpe[3].inten1)) & INT_AUDIO) == 0)) {
+              ((((nuonEnv.mpe[0].PendingIntsrc() & nuonEnv.mpe[0].inten1) | (nuonEnv.mpe[1].PendingIntsrc() & nuonEnv.mpe[1].inten1) | (nuonEnv.mpe[2].PendingIntsrc() & nuonEnv.mpe[2].inten1) | (nuonEnv.mpe[3].PendingIntsrc() & nuonEnv.mpe[3].inten1)) & INT_AUDIO) == 0)) {
             if (nuonEnv.TryPushAudioPeriod())
               last_time3 = new_time;
           }

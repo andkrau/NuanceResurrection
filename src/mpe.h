@@ -30,6 +30,9 @@
 //#define LOG_BIOS_CALLS
 
 #include "basetypes.h"
+#ifdef _WIN32
+#include <intrin.h>
+#endif
 #include "InstructionCache.h"
 #include "NativeCodeCache.h"
 #include "NuonMemoryMap.h"
@@ -38,6 +41,10 @@
 #include "SuperBlock.h"
 
 struct EmitterVariables;
+
+// index of the MPE whose code is running on this thread (set at the start of each block, -1
+// before any MPE has run)
+extern int mpeRunningHere;
 
 #define INDEX_REG 35
 
@@ -315,6 +322,13 @@ public:
       };
   };
 
+  // Interrupts raised from outside this MPE (other MPEs, the comm bus, timers, the PE and MPEG
+  // hardware emulation) are posted here and folded into intsrc at the start of this MPE's next
+  // block, so the code that raises them never writes intsrc while the MPE is in the middle of one.
+  // (a plain word with interlocked updates, kept next to mpectl, which is read at the same point)
+  // (not declared volatile: that would make MSVC copy the whole MPE for a discarded `(void)mpe`)
+  long postedIntsrc;
+
   uint32 mpectl;
   uint32 excepsrc;
   uint32 excepclr;
@@ -552,10 +566,42 @@ public:
     mpectl |= MPECTRL_MPEGO;
   }
 
+  // Raises interrupt bits on this MPE: at once if the caller is this MPE's own code, otherwise
+  // posted (see postedIntsrc)
   inline void TriggerInterrupt(const uint32 which)
+  {
+    if(mpeRunningHere == (int)mpeIndex)
+      RaiseInterrupt(which);
+    else
+      _InterlockedOr(&postedIntsrc, (long)which);
+  }
+
+  inline void RaiseInterrupt(const uint32 which)
   {
     intsrc |= which;
     Syscall_InterruptTriggered(*this);
+  }
+
+  // the check is inline, the fold itself (rare) is not
+  __forceinline void FoldPostedInterrupts()
+  {
+    if(*(volatile long*)&postedIntsrc)
+      FoldPostedInterruptsSlow();
+  }
+  void FoldPostedInterruptsSlow();
+
+  // intsrc as it will be once posted interrupts are folded in, for code outside this MPE
+  inline uint32 PendingIntsrc() const
+  {
+    return intsrc | (uint32)*(volatile long*)&postedIntsrc;
+  }
+
+  // clears interrupt bits, posted ones included (for code outside this MPE)
+  inline void ClearInterrupts(const uint32 which)
+  {
+    if((uint32)*(volatile long*)&postedIntsrc & which) // the locked operation only when needed
+      _InterlockedAnd(&postedIntsrc, (long)~which);
+    intsrc &= ~which;
   }
 
   // DMA transfers complete immediately, so the main bus and other bus DMA can always take

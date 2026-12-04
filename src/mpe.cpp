@@ -768,6 +768,15 @@ NativeEmitHandler emitHandlers[] =
 static FILE *logfile = NULL;
 #endif
 
+int mpeRunningHere = -1;
+
+void MPE::FoldPostedInterruptsSlow()
+{
+  const uint32 which = (uint32)_InterlockedExchange(&postedIntsrc, 0);
+  if(which)
+    RaiseInterrupt(which);
+}
+
 void MPE::Init(const uint32 index, uint8* mainBusPtr, uint8* systemBusPtr, uint8* flashEEPROMPtr)
 {
   numInterpreterCacheFlushes = 0;
@@ -887,6 +896,7 @@ void MPE::Reset()
   intctl = 0;
   //reset all interrupt sources
   intsrc = 0;
+  postedIntsrc = 0;
   //reset interrupt enable registers
   inten1 = 0;
   //set level 2 selector to software
@@ -1859,9 +1869,13 @@ void MPE::UpdateInvalidateRegion(const uint32 start, const uint32 length)
 __forceinline bool MPE::FetchDecodeExecuteBody(const int copy)
 {
   const uint32 mpeIdx = (copy >= 0) ? (uint32)copy : mpeIndex; // = mpeIndex
+  mpeRunningHere = (int)mpeIdx;
   cycleCounter = 0;
   if(mpectl & MPECTRL_MPEGO)
   {
+    // interrupts raised from outside since the last block
+    FoldPostedInterrupts();
+
     //StartPerformanceTimer();
 
     //uint32 blockExecuteCount = 100;
@@ -2267,6 +2281,9 @@ __forceinline bool MPE::FetchDecodeExecuteBody(const int copy)
     //timeDelta = GetTimeDeltaMs();
     return true;
   }
+
+  // halted: interrupts raised from outside may wake an MPE that waits for one (it runs from the next call)
+  FoldPostedInterrupts();
 
   //StopPerformanceTimer();
   //timeDelta = GetTimeDeltaMs();

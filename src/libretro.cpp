@@ -535,7 +535,7 @@ void retro_run(void)
                 if (nuonEnv.pNuonAudioBuffer &&
                     (new_time >= last_time3 + audioIntervalUs) &&
                     ((nuonEnv.nuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT)) != (nuonEnv.oldNuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT))) &&
-                    ((((nuonEnv.mpe[0].intsrc & nuonEnv.mpe[0].inten1) | (nuonEnv.mpe[1].intsrc & nuonEnv.mpe[1].inten1) | (nuonEnv.mpe[2].intsrc & nuonEnv.mpe[2].inten1) | (nuonEnv.mpe[3].intsrc & nuonEnv.mpe[3].inten1)) & INT_AUDIO) == 0)) {
+                    ((((nuonEnv.mpe[0].PendingIntsrc() & nuonEnv.mpe[0].inten1) | (nuonEnv.mpe[1].PendingIntsrc() & nuonEnv.mpe[1].inten1) | (nuonEnv.mpe[2].PendingIntsrc() & nuonEnv.mpe[2].inten1) | (nuonEnv.mpe[3].PendingIntsrc() & nuonEnv.mpe[3].inten1)) & INT_AUDIO) == 0)) {
                     if (nuonEnv.TryPushAudioPeriod()) {
                         // Keep to the schedule, not to when this check happened to run:
                         // the check is only made every few thousand emulation steps and

@@ -260,7 +260,7 @@ void MPERunThread(MPE &mpe)
     //Clear inten1 
     nuonEnv.mpe[which].inten1 = 0;
     //Clear interrupts 
-    nuonEnv.mpe[which].intsrc = 0;
+    nuonEnv.mpe[which].ClearInterrupts(0xFFFFFFFFU);
     //Clear dtags
     //Clear itags
     //Clear acshift

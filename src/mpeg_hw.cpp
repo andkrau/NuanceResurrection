@@ -299,7 +299,7 @@ bool PullWord()
   }
 
   // both channels idle: ask MPE1 for more data
-  if(!(mpe1.intsrc & INT_VDMAREADY))
+  if(!(mpe1.PendingIntsrc() & INT_VDMAREADY))
     mpe1.TriggerInterrupt(INT_VDMAREADY);
   return false;
 }
@@ -855,7 +855,7 @@ void MpegHW_AssertVdmaReady()
   // vdmaready is a level: it stays asserted while a VLD DMA channel is idle, so a driver
   // that disables it until it has more data gets the interrupt again when it re-enables it
   MPE& mpe1 = nuonEnv.mpe[1];
-  if((mpe1.inten1 & INT_VDMAREADY) && !(mpe1.intsrc & INT_VDMAREADY) &&
+  if((mpe1.inten1 & INT_VDMAREADY) && !(mpe1.PendingIntsrc() & INT_VDMAREADY) &&
      (!(mpe1.vdmactla & VDMA_ACTIVE) || !(mpe1.vdmactlb & VDMA_ACTIVE)))
     mpe1.TriggerInterrupt(INT_VDMAREADY);
 }

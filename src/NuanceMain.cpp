@@ -1338,7 +1338,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         if (nuonEnv.pNuonAudioBuffer && // was nuon audio setup already?
         (new_time >= last_time3 + nuonEnv.timer_rate[2]) && // did enough time pass for new audio data to be ready?
         ((nuonEnv.nuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT)) != (nuonEnv.oldNuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT))) && // was a new audio interrupt requested?
-        ((((nuonEnv.mpe[0].intsrc & nuonEnv.mpe[0].inten1) | (nuonEnv.mpe[1].intsrc & nuonEnv.mpe[1].inten1) | (nuonEnv.mpe[2].intsrc & nuonEnv.mpe[2].inten1) | (nuonEnv.mpe[3].intsrc & nuonEnv.mpe[3].inten1)) & INT_AUDIO) == 0)) // & (INT_AUDIO | INT_COMMXMIT | INT_VIDTIMER) // are any audio interrupts still pending?
+        ((((nuonEnv.mpe[0].PendingIntsrc() & nuonEnv.mpe[0].inten1) | (nuonEnv.mpe[1].PendingIntsrc() & nuonEnv.mpe[1].inten1) | (nuonEnv.mpe[2].PendingIntsrc() & nuonEnv.mpe[2].inten1) | (nuonEnv.mpe[3].PendingIntsrc() & nuonEnv.mpe[3].inten1)) & INT_AUDIO) == 0)) // & (INT_AUDIO | INT_COMMXMIT | INT_VIDTIMER) // are any audio interrupts still pending?
         {
           if (nuonEnv.TryPushAudioPeriod())
             last_time3 = new_time;
