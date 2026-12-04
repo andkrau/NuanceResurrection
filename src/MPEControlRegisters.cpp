@@ -161,11 +161,13 @@ uint32 MPE::ReadControlRegister(const uint32 address, const uint32 entrypRegs[48
     }
     case 0x81:
     {
-      if((address & 0x0FU)==0x0CU)
-        //commrecv3: reading this register clears recv buffer full bit in commctl
-        commctl &= ~COMM_RECV_BUFFER_FULL_BIT;
       //scalar commrecv register
-      return commrecv[(address & 0x0FU)>>2];
+      const uint32 value = commrecv[(address & 0x0FU)>>2];
+      if((address & 0x0FU)==0x0CU)
+        //commrecv3: reading this register clears recv buffer full bit in commctl (after the read:
+        //the bus may refill the buffer as soon as the bit is clear)
+        CommAtomicUpdate(&commctl, COMM_RECV_BUFFER_FULL_BIT, 0);
+      return value;
     }
     case 0xFF:
     {
@@ -718,25 +720,23 @@ do_mdmacmd: // for batch commands
     }
     case 0x7E:
       //comminfo: only lower 8 bits are writable // matches with doc
-      comminfo &= (~0xFFU);
-      comminfo |= (data & 0xFFU);
+      CommAtomicUpdate(&comminfo, 0xFFU, data & 0xFFU);
       return;
     case 0x7F:
       //commctl:
-      commctl &= ~((1U << 30) | (0x30FFU)); // matches with doc now //!! was 0x3FFFU, though only here!
-      commctl |= (data & ((1U << 30) | 0x30FFU));
+      CommAtomicUpdate(&commctl, (1U << 30) | 0x30FFU, data & ((1U << 30) | 0x30FFU)); // matches with doc now //!! was 0x3FFFU, though only here!
       return;
     case 0x80:
     {
-      if((address & 0x0FU)==0x0CU)
-      {
-        //commxmit3: also triggers comm bus xmit request
-        commctl &= ~(COMM_XMIT_FAILED_BIT);
-        commctl |= COMM_XMIT_BUFFER_FULL_BIT;
-        nuonEnv.pendingCommRequests++;
-      }
       //commxmit: scalar write
       commxmit[(address & 0x0FU)>>2] = data;
+      if((address & 0x0FU)==0x0CU)
+      {
+        //commxmit3: also triggers comm bus xmit request (once the data is in place)
+        commxmitClock = packetClock;
+        CommAtomicUpdate(&commctl, COMM_XMIT_FAILED_BIT, COMM_XMIT_BUFFER_FULL_BIT);
+        CommAtomicAdd(&nuonEnv.pendingCommRequests, 1);
+      }
       return;
     }
     case 0x81:

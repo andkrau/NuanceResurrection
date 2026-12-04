@@ -255,8 +255,7 @@ void PumpDisc(const bool bRefresh)
   const uint32 target = CDIDestination();
   if(target > 3)
     return;
-  MPE& mpe = nuonEnv.mpe[target];
-  if(mpe.commctl & (COMM_DISABLED_BITS | COMM_RECV_BUFFER_FULL_BIT))
+  if(nuonEnv.mpe[target].commctl & (COMM_DISABLED_BITS | COMM_RECV_BUFFER_FULL_BIT))
     return;
 
   if(readOffset == 0 && !ReadSector())
@@ -267,12 +266,11 @@ void PumpDisc(const bool bRefresh)
   }
 
   const uint8* const p = &sector[readOffset];
+  uint32 words[4];
   for(uint32 i = 0; i < 4; i++)
-    mpe.commrecv[i] = ((uint32)p[i * 4] << 24) | ((uint32)p[i * 4 + 1] << 16) | ((uint32)p[i * 4 + 2] << 8) | (uint32)p[i * 4 + 3];
-  mpe.comminfo = (mpe.comminfo & 0xFFU) | ((readOffset == 0 ? CDI_STATUS_TOP_BYTE : 0) << 16);
-  mpe.commctl &= ~(COMM_SOURCE_ID_BITS);
-  mpe.commctl |= (COMM_RECV_BUFFER_FULL_BIT | (COMM_ID_CDI << 16));
-  mpe.TriggerInterrupt(INT_COMMRECV);
+    words[i] = ((uint32)p[i * 4] << 24) | ((uint32)p[i * 4 + 1] << 16) | ((uint32)p[i * 4 + 2] << 8) | (uint32)p[i * 4 + 3];
+  if(!CommDeliver(target, COMM_ID_CDI, words, readOffset == 0 ? CDI_STATUS_TOP_BYTE : 0, COMM_DISABLED_BITS | COMM_RECV_BUFFER_FULL_BIT))
+    return;
 
   readSent++;
   readOffset += 16;
@@ -518,19 +516,8 @@ void InvalidateCode()
 
 void Reply(const uint32 target, const uint32 source, const uint32 w0, const uint32 w1, const uint32 info = 0)
 {
-  if(target > 3)
-    return;
-  MPE& mpe = nuonEnv.mpe[target];
-  if(mpe.commctl & COMM_RECV_BUFFER_FULL_BIT)
-    return;
-  mpe.commrecv[0] = w0;
-  mpe.commrecv[1] = w1;
-  mpe.commrecv[2] = 0;
-  mpe.commrecv[3] = 0;
-  mpe.comminfo = (mpe.comminfo & 0xFFU) | (info << 16);
-  mpe.commctl &= ~(COMM_SOURCE_ID_BITS);
-  mpe.commctl |= (COMM_RECV_BUFFER_FULL_BIT | (source << 16));
-  mpe.TriggerInterrupt(INT_COMMRECV);
+  const uint32 words[4] = {w0, w1, 0, 0};
+  CommDeliver(target, source, words, info, COMM_RECV_BUFFER_FULL_BIT);
 }
 
 } // namespace
@@ -619,14 +606,16 @@ void PE_Unload()
   //delivered just before the unload would otherwise be taken as the first command by the program
   //that the game starts on that MPE next (Freefall: drive data in MPE1's receive buffer, read as a
   //DMA request by the game's MPE1 DMA server)
+  CommBusLock();
   for(uint32 i = 0; i < 3; i++)
   {
     MPE& m = nuonEnv.mpe[i];
-    if((m.commctl & COMM_XMIT_BUFFER_FULL_BIT) && nuonEnv.pendingCommRequests)
-      nuonEnv.pendingCommRequests--;
-    m.commctl &= ~(COMM_RECV_BUFFER_FULL_BIT | COMM_SOURCE_ID_BITS | COMM_XMIT_BUFFER_FULL_BIT | COMM_XMIT_FAILED_BIT);
+    const uint32 old = CommAtomicUpdate(&m.commctl, COMM_RECV_BUFFER_FULL_BIT | COMM_SOURCE_ID_BITS | COMM_XMIT_BUFFER_FULL_BIT | COMM_XMIT_FAILED_BIT, 0);
+    if((old & COMM_XMIT_BUFFER_FULL_BIT) && nuonEnv.pendingCommRequests)
+      CommAtomicAdd(&nuonEnv.pendingCommRequests, -1);
     m.ClearInterrupts(INT_COMMRECV | INT_COMMXMIT);
   }
+  CommBusUnlock();
 
   memcpy(SystemRAM(PE_TABLE_START), savedPETable, PE_TABLE_SIZE);
   memcpy(SystemRAM(HAL_JUMPTABLE_START), savedHALTable, HAL_TABLE_SIZE);

@@ -681,19 +681,8 @@ uint32 VldData()
 
 void ReplyPacket(const uint32 target, const uint32 packet[4])
 {
-  if(target > 3)
-    return;
-  MPE& mpe = nuonEnv.mpe[target];
-  if(mpe.commctl & COMM_RECV_BUFFER_FULL_BIT)
-    return; // no queueing: only the IQ fill commands are used by known drivers
-  mpe.commrecv[0] = packet[0];
-  mpe.commrecv[1] = packet[1];
-  mpe.commrecv[2] = packet[2];
-  mpe.commrecv[3] = packet[3];
-  mpe.comminfo &= 0xFFU;
-  mpe.commctl &= ~(COMM_SOURCE_ID_BITS);
-  mpe.commctl |= (COMM_RECV_BUFFER_FULL_BIT | (COMM_ID_BDU << 16));
-  mpe.TriggerInterrupt(INT_COMMRECV);
+  // no queueing (dropped if the buffer is full): only the IQ fill commands are used by known drivers
+  CommDeliver(target, COMM_ID_BDU, packet, 0, COMM_RECV_BUFFER_FULL_BIT);
 }
 
 } // namespace

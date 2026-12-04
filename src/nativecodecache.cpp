@@ -442,6 +442,10 @@ void NativeCodeCache::X86Emit_Group1IM(const int32 imm, const x86MemPtr ptrType,
   if (asmjitAs) {
     auto& a = *asmjitAs;
     auto m = NuanceJit::buildMemPtr(a, base, index, scale, disp, ptrType);
+    if (asmjitLockNext) {
+      asmjitLockNext = false;
+      a.lock();
+    }
     switch(groupIndex) {
         case 0: a.add(m, imm); break;
         case 1: a.or_(m, imm); break;
@@ -2656,7 +2660,12 @@ void NativeCodeCache::X86Emit_OUTR(const x86Reg regDest)
 
 void NativeCodeCache::X86Emit_LOCK()
 {
-  assert(false); // no ASMJIT path
+  #ifdef USE_ASMJIT
+  if (asmjitAs) {
+    asmjitLockNext = true; // taken by X86Emit_Group1IM
+    return;
+  }
+  #endif
   *pEmitLoc++ = 0xF0;
 }
 

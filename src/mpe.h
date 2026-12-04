@@ -367,6 +367,8 @@ public:
   uint32 mdmacptr;
   uint32 comminfo;
   uint32 commctl;
+  uint64 packetClock;   // packets this MPE has executed
+  uint64 commxmitClock; // packetClock when the packet in commxmit was sent
   uint32 commxmit[4];
   uint32 commrecv[4];
   uint32 configa; // constant

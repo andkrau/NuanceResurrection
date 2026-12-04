@@ -237,6 +237,9 @@ public:
 
   uint32 cycleCounter;
   uint32 pendingCommRequests;
+  // comm packets between MPEs reach a running receiver only once its packet clock has reached the
+  // sender's at the time of sending (for MPEs that run ahead of each other)
+  bool commTimeOrder;
   uint32 mainChannelUpperLimit, mainChannelLowerLimit;
   uint32 overlayChannelUpperLimit, overlayChannelLowerLimit;
 

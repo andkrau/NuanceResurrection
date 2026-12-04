@@ -245,6 +245,7 @@ void NuonEnvironment::ResetForReload()
   for(uint32 i = 0; i < 4; i++)
     mpe[i].Reset();
   pendingCommRequests = 0;
+  commTimeOrder = false;
   MpegHW_Reset();
 
   // Re-install BIOS dispatch tables
@@ -588,6 +589,7 @@ void NuonEnvironment::Init()
   bStopOnEmulationError = false;
   bEmulationErrorStop = false;
   pendingCommRequests = 0;
+  commTimeOrder = false;
 
   memset(&structMainDisplay,0,sizeof(VidDisplay));
   structMainDisplay.dispwidth = VIDEO_WIDTH;

@@ -948,6 +948,8 @@ void MPE::Reset()
   acshift = 0;
   svshift = 0;
   commctl = 0;
+  packetClock = 0;
+  commxmitClock = 0;
   rc0 = 0;
   rc1 = 0;
   cc = (CC_COUNTER0_ZERO | CC_COUNTER1_ZERO);
@@ -2313,6 +2315,7 @@ __forceinline bool MPE::FetchDecodeExecuteBody(const int copy)
     // and leave s_asyncCbActive stuck forever, hanging the app/game.
     // Skip while the MPE is halted or has an exception pending, as there's
     // no user code to interrupt in those states
+    packetClock += cycleCounter;
     if(!(excephalten & excepsrc) && (mpectl & MPECTRL_MPEGO))
     {
       mediaTickCounter[mpeIdx]++;

@@ -14,9 +14,56 @@ extern uint32 vdgCLUT[];
 FILE *commLogFile;
 #endif
 
+static long commBusLock = 0;
+
+void CommBusLock()
+{
+  while(_InterlockedCompareExchange(&commBusLock, 1, 0) != 0)
+    while(*(volatile long*)&commBusLock)
+      ;
+}
+
+void CommBusUnlock()
+{
+  _InterlockedExchange(&commBusLock, 0);
+}
+
+// Writes a packet into the receive buffer of an MPE (bus lock held). The data is in place before
+// the buffer full bit is set, and the receiving MPE's code only clears that bit
+static void DeliverLocked(MPE& dst, const uint32 sourceId, const uint32 words[4], const uint32 info)
+{
+  dst.commrecv[0] = words[0];
+  dst.commrecv[1] = words[1];
+  dst.commrecv[2] = words[2];
+  dst.commrecv[3] = words[3];
+  CommAtomicUpdate(&dst.comminfo, ~0xFFU, info << 16);
+  CommAtomicUpdate(&dst.commctl, COMM_SOURCE_ID_BITS, COMM_RECV_BUFFER_FULL_BIT | (sourceId << 16));
+}
+
+bool CommDeliver(const uint32 target, const uint32 sourceId, const uint32 words[4], const uint32 info, const uint32 blockingBits)
+{
+  if(target > 3)
+    return false;
+  MPE& dst = nuonEnv.mpe[target];
+  CommBusLock();
+  if(dst.commctl & blockingBits)
+  {
+    CommBusUnlock();
+    return false;
+  }
+  DeliverLocked(dst, sourceId, words, info);
+  CommBusUnlock();
+  dst.TriggerInterrupt(INT_COMMRECV);
+  return true;
+}
+
 void DoCommBusController(void)
 {
   static uint32 currentTransmitID = 0;
+
+  // one bus: if it is already being run (from another thread), that run serves the requests
+  if(_InterlockedCompareExchange(&commBusLock, 1, 0) != 0)
+    return;
 
   bool bLocked = false;
   bool bPending = false;
@@ -41,88 +88,100 @@ void DoCommBusController(void)
   }
 
   if(!bPending)
+  {
+    CommBusUnlock();
     return;
+  }
 
-  const uint32 target = nuonEnv.mpe[currentTransmitID].commctl & COMM_TARGET_ID_BITS;
+  const uint32 sourceId = currentTransmitID;
+  MPE& src = nuonEnv.mpe[sourceId];
+  const uint32 target = src.commctl & COMM_TARGET_ID_BITS;
+
+  if(!bLocked)
+  {
+    currentTransmitID = ((currentTransmitID + 1) & 0x03U);
+  }
 
   if(target < 4) // target is a MPE?
   {
-    if(!(nuonEnv.mpe[target].commctl & (COMM_DISABLED_BITS | COMM_RECV_BUFFER_FULL_BIT)))
+    MPE& dst = nuonEnv.mpe[target];
+    if(nuonEnv.commTimeOrder && (dst.mpectl & MPECTRL_MPEGO) && (dst.packetClock < src.commxmitClock))
     {
-      nuonEnv.mpe[currentTransmitID].commctl &= ~(COMM_XMIT_BUFFER_FULL_BIT);
-      nuonEnv.mpe[target].commrecv[0] = nuonEnv.mpe[currentTransmitID].commxmit[0];
-      nuonEnv.mpe[target].commrecv[1] = nuonEnv.mpe[currentTransmitID].commxmit[1];
-      nuonEnv.mpe[target].commrecv[2] = nuonEnv.mpe[currentTransmitID].commxmit[2];
-      nuonEnv.mpe[target].commrecv[3] = nuonEnv.mpe[currentTransmitID].commxmit[3];
-      nuonEnv.mpe[target].comminfo &= 0xFFU;
-      nuonEnv.mpe[target].comminfo |= (nuonEnv.mpe[currentTransmitID].comminfo << 16);
-      nuonEnv.mpe[target].commctl &= ~(COMM_SOURCE_ID_BITS);
-      nuonEnv.mpe[target].commctl |= (COMM_RECV_BUFFER_FULL_BIT | (currentTransmitID << 16));
+      //the receiver has not yet reached the time the packet was sent: try again later
+    }
+    else if(!(dst.commctl & (COMM_DISABLED_BITS | COMM_RECV_BUFFER_FULL_BIT)))
+    {
+      DeliverLocked(dst, sourceId, src.commxmit, src.comminfo);
+      CommAtomicUpdate(&src.commctl, COMM_XMIT_BUFFER_FULL_BIT, 0);
+      CommAtomicAdd(&nuonEnv.pendingCommRequests, -1);
+      CommBusUnlock();
 
-      nuonEnv.mpe[currentTransmitID].TriggerInterrupt(INT_COMMXMIT);
-      nuonEnv.mpe[target].TriggerInterrupt(INT_COMMRECV);
-      nuonEnv.pendingCommRequests--;
+      src.TriggerInterrupt(INT_COMMXMIT);
+      dst.TriggerInterrupt(INT_COMMRECV);
 
 #ifdef LOG_COMM
       fprintf(commLogFile,"Comm packet sent: MPE%ld->MPE%ld, packet contents = {$%lx,$%lx,$%lx,$%lx, comminfo = $%lx\n",
-        currentTransmitID,
+        sourceId,
         target,
-        nuonEnv.mpe[currentTransmitID].commxmit[0],
-        nuonEnv.mpe[currentTransmitID].commxmit[1],
-        nuonEnv.mpe[currentTransmitID].commxmit[2],
-        nuonEnv.mpe[currentTransmitID].commxmit[3],
-        nuonEnv.mpe[currentTransmitID].comminfo);
+        src.commxmit[0],
+        src.commxmit[1],
+        src.commxmit[2],
+        src.commxmit[3],
+        src.comminfo);
       fflush(commLogFile);
 #endif
+      return;
     }
     else
     {
       //xmit failed
-      if(nuonEnv.mpe[currentTransmitID].commctl & COMM_XMIT_RETRY_BIT)
+      if(src.commctl & COMM_XMIT_RETRY_BIT)
       {
 #ifdef LOG_COMM
-        fprintf(commLogFile,"Comm packet failed: MPE%ld->MPE%ld, will retry\n",currentTransmitID,target);
+        fprintf(commLogFile,"Comm packet failed: MPE%ld->MPE%ld, will retry\n",sourceId,target);
 #endif
       }
       else
       {
-        //No Retry
-
-        //Set Transmit Failed bit
-        nuonEnv.mpe[currentTransmitID].commctl |= COMM_XMIT_FAILED_BIT;
-        //Clear Transmit Buffer full bit
-        nuonEnv.mpe[currentTransmitID].commctl &= ~(COMM_XMIT_BUFFER_FULL_BIT);
-        nuonEnv.pendingCommRequests--;
+        //No Retry: set Transmit Failed bit, clear Transmit Buffer full bit
+        CommAtomicUpdate(&src.commctl, COMM_XMIT_BUFFER_FULL_BIT, COMM_XMIT_FAILED_BIT);
+        CommAtomicAdd(&nuonEnv.pendingCommRequests, -1);
 
 #ifdef LOG_COMM
-        fprintf(commLogFile,"Comm packet failed: MPE%ld->MPE%ld, no retry\n",currentTransmitID,target);
+        fprintf(commLogFile,"Comm packet failed: MPE%ld->MPE%ld, no retry\n",sourceId,target);
 #endif
       }
     }
+    CommBusUnlock();
+    return;
   }
-  else
+
+  //Reserved MPE ID or hardware target (eg audio)
+
+  //Pretend the device received the packet. The device emulation runs outside the bus lock, as it
+  //may deliver an answer
+  const uint32 packet[4] = {src.commxmit[0], src.commxmit[1], src.commxmit[2], src.commxmit[3]};
+  CommAtomicUpdate(&src.commctl, COMM_XMIT_BUFFER_FULL_BIT, 0);
+  CommAtomicAdd(&nuonEnv.pendingCommRequests, -1);
+  CommBusUnlock();
+  src.TriggerInterrupt(INT_COMMXMIT);
+
   {
-    //Reserved MPE ID or hardware target (eg audio)
-
-    //Pretend the device received the packet
-    nuonEnv.mpe[currentTransmitID].commctl &= (~COMM_XMIT_BUFFER_FULL_BIT);
-    nuonEnv.mpe[currentTransmitID].TriggerInterrupt(INT_COMMXMIT);
-
     if (target < 64) // target is a MPE? (on future HW)
     {
         // Ballistic triggers this case on the title screen
 #ifdef LOG_COMM
-        fprintf(commLogFile,"Comm invalid MPE target: MPE%ld->MPE%ld\n",currentTransmitID,target);
+        fprintf(commLogFile,"Comm invalid MPE target: MPE%ld->MPE%ld\n",sourceId,target);
 #endif
     }
-    else if(PE_CommDevice(currentTransmitID, target, nuonEnv.mpe[currentTransmitID].commxmit))
+    else if(PE_CommDevice(sourceId, target, packet))
     {
       //answered by the presentation engine support
     }
     else if(target == COMM_ID_AUDIO)
     {
       //audio target
-      uint32 cmdValue = nuonEnv.mpe[currentTransmitID].commxmit[0];
+      uint32 cmdValue = packet[0];
       switch(cmdValue >> 31)
       {
         case 0:
@@ -134,20 +193,20 @@ void DoCommBusController(void)
             //write channel mode register: update NuonEnviroment variable only for now
             //!! TODO modify SetChannelMode to recreate the sound buffer only if the new
             //channel mode buffer size differs from the previous value.
-            assert((nuonEnv.mpe[currentTransmitID].commxmit[1] & ~(ENABLE_WRAP_INT | ENABLE_HALF_INT)) == (nuonEnv.nuonAudioChannelMode & ~(ENABLE_WRAP_INT | ENABLE_HALF_INT))); // for now we only support a change in these two flags
-            nuonEnv.nuonAudioChannelMode = nuonEnv.mpe[currentTransmitID].commxmit[1];
+            assert((packet[1] & ~(ENABLE_WRAP_INT | ENABLE_HALF_INT)) == (nuonEnv.nuonAudioChannelMode & ~(ENABLE_WRAP_INT | ENABLE_HALF_INT))); // for now we only support a change in these two flags
+            nuonEnv.nuonAudioChannelMode = packet[1];
           }
           break;
       }
     }
     else if(target == COMM_ID_BDU)
     {
-      MpegHW_CommBDU(currentTransmitID, nuonEnv.mpe[currentTransmitID].commxmit);
+      MpegHW_CommBDU(sourceId, packet);
     }
     else if(target == COMM_ID_VDG)
     {
       //vdg target
-      uint32 cmdValue = nuonEnv.mpe[currentTransmitID].commxmit[0];
+      uint32 cmdValue = packet[0];
       switch(cmdValue >> 31)
       {
         case 0:
@@ -157,17 +216,10 @@ void DoCommBusController(void)
           if((cmdValue >= 0x200) && (cmdValue < 0x300))
           {
             //write VDG clut entry
-            vdgCLUT[cmdValue - 0x200] = SwapBytes(nuonEnv.mpe[currentTransmitID].commxmit[1]);
+            vdgCLUT[cmdValue - 0x200] = SwapBytes(packet[1]);
           }
           break;
       }
     }
-
-    nuonEnv.pendingCommRequests--;
-  }
-
-  if(!bLocked)
-  {
-    currentTransmitID = ((currentTransmitID + 1) & 0x03U);
   }
 }
