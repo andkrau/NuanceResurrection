@@ -40,20 +40,61 @@ static void DeliverLocked(MPE& dst, const uint32 sourceId, const uint32 words[4]
   CommAtomicUpdate(&dst.commctl, COMM_SOURCE_ID_BITS, COMM_RECV_BUFFER_FULL_BIT | (sourceId << 16));
 }
 
+// any of bits set in the receive side of commctl (a posted packet counts as a full buffer)
+static inline bool RecvBlocked(const MPE& dst, const uint32 bits)
+{
+  return (dst.commctl & bits) || ((bits & COMM_RECV_BUFFER_FULL_BIT) && dst.postedCommFull);
+}
+
+// Delivers a packet (bus lock held): with threads, to another thread's MPE it is posted for its next
+// block (returns true: the interrupt comes with it), otherwise written at once
+static bool DeliverOrPostLocked(MPE& dst, const uint32 sourceId, const uint32 words[4], const uint32 info)
+{
+  if(mpeThreaded && (mpeRunningHere != (int)dst.mpeIndex))
+  {
+    dst.postedCommWords[0] = words[0];
+    dst.postedCommWords[1] = words[1];
+    dst.postedCommWords[2] = words[2];
+    dst.postedCommWords[3] = words[3];
+    dst.postedCommInfo = info;
+    dst.postedCommSource = sourceId;
+    dst.postedCommFull = 1;
+    _InterlockedOr(&dst.postedWork, POSTED_COMM_PACKET);
+    return true;
+  }
+  DeliverLocked(dst, sourceId, words, info);
+  return false;
+}
+
+void CommTakePosted(MPE& mpe)
+{
+  CommBusLock();
+  if(!mpe.postedCommFull)
+  {
+    CommBusUnlock();
+    return;
+  }
+  DeliverLocked(mpe, mpe.postedCommSource, mpe.postedCommWords, mpe.postedCommInfo);
+  mpe.postedCommFull = 0;
+  CommBusUnlock();
+  mpe.RaiseInterrupt(INT_COMMRECV);
+}
+
 bool CommDeliver(const uint32 target, const uint32 sourceId, const uint32 words[4], const uint32 info, const uint32 blockingBits)
 {
   if(target > 3)
     return false;
   MPE& dst = nuonEnv.mpe[target];
   CommBusLock();
-  if(dst.commctl & blockingBits)
+  if(RecvBlocked(dst, blockingBits))
   {
     CommBusUnlock();
     return false;
   }
-  DeliverLocked(dst, sourceId, words, info);
+  const bool bPosted = DeliverOrPostLocked(dst, sourceId, words, info);
   CommBusUnlock();
-  dst.TriggerInterrupt(INT_COMMRECV);
+  if(!bPosted)
+    dst.TriggerInterrupt(INT_COMMRECV);
   return true;
 }
 
@@ -109,15 +150,16 @@ void DoCommBusController(void)
     {
       //the receiver has not yet reached the time the packet was sent: try again later
     }
-    else if(!(dst.commctl & (COMM_DISABLED_BITS | COMM_RECV_BUFFER_FULL_BIT)))
+    else if(!RecvBlocked(dst, COMM_DISABLED_BITS | COMM_RECV_BUFFER_FULL_BIT))
     {
-      DeliverLocked(dst, sourceId, src.commxmit, src.comminfo);
+      const bool bPosted = DeliverOrPostLocked(dst, sourceId, src.commxmit, src.comminfo);
       CommAtomicUpdate(&src.commctl, COMM_XMIT_BUFFER_FULL_BIT, 0);
       CommAtomicAdd(&nuonEnv.pendingCommRequests, -1);
       CommBusUnlock();
 
       src.TriggerInterrupt(INT_COMMXMIT);
-      dst.TriggerInterrupt(INT_COMMRECV);
+      if(!bPosted)
+        dst.TriggerInterrupt(INT_COMMRECV);
 
 #ifdef LOG_COMM
       fprintf(commLogFile,"Comm packet sent: MPE%ld->MPE%ld, packet contents = {$%lx,$%lx,$%lx,$%lx, comminfo = $%lx\n",

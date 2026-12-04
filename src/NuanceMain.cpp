@@ -11,6 +11,7 @@
 #include <GL/glew.h>
 #include <GL/gl.h>
 #include <mutex>
+#include <process.h>
 
 #include "byteswap.h"
 #include "Utility.h"
@@ -1103,6 +1104,68 @@ bool CheckForInvalidCommStatus(const MPE &mpe)
   return bInvalid || bInvalid2;
 }
 
+// MPE threads (test option NUANCE_THREADS=1, 64-bit builds): each runs its MPE while it is go and
+// at most mpeQuantum packets ahead of the slowest running MPE, a few blocks at a time between
+// checks for a world stop
+static void ThreadBackoff(uint32& waits)
+{
+  CpuRelax();
+  if(++waits > 2048)
+    SwitchToThread();
+}
+
+template<int N> static unsigned __stdcall MPEThreadMain(void*)
+{
+  MPE& m = nuonEnv.mpe[N];
+  PublishedMPEState& pub = mpePublished[N];
+  uint32 waits = 0;
+  for(;;)
+  {
+    WorldPoll();
+    const uint64 minClock = MinRunningPacketClockExcept(N);
+    if(!(m.mpectl & MPECTRL_MPEGO) || (N == 3 && nuonEnv.MPE3wait_fieldCounter != 0) || nuonEnv.bEmulationErrorStop)
+    {
+      //waiting: keeps up with the running MPEs. A halted MPE takes interrupts posted to it, which
+      //may wake it (the dispatcher does that while it is halted)
+      pub.bRunning = 0;
+      if(minClock != ~0ULL)
+        m.packetClock = minClock;
+      if(!(m.mpectl & MPECTRL_MPEGO) && !nuonEnv.bEmulationErrorStop)
+        m.FetchDecodeExecuteCopy<N>();
+      ThreadBackoff(waits);
+      continue;
+    }
+    pub.clock = m.packetClock;
+    pub.bRunning = 1;
+    if((minClock != ~0ULL) && (m.packetClock > minClock + mpeQuantum))
+    {
+      ThreadBackoff(waits);
+      continue;
+    }
+    waits = 0;
+    for(int i = 0; i < 32; i++)
+    {
+      m.FetchDecodeExecuteCopy<N>();
+      if(worldStopRequest || !(m.mpectl & MPECTRL_MPEGO))
+        break;
+    }
+    pub.clock = m.packetClock;
+  }
+}
+
+static void StartMPEThreads()
+{
+#if defined(_WIN64)
+  WorldInitThreads(5); // four MPE threads and this one
+  mpeThreaded = 1;
+  unsigned id;
+  _beginthreadex(NULL, 0, MPEThreadMain<0>, NULL, 0, &id);
+  _beginthreadex(NULL, 0, MPEThreadMain<1>, NULL, 0, &id);
+  _beginthreadex(NULL, 0, MPEThreadMain<2>, NULL, 0, &id);
+  _beginthreadex(NULL, 0, MPEThreadMain<3>, NULL, 0, &id);
+#endif
+}
+
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow)
 {
   init_supported_CPU_extensions();
@@ -1235,6 +1298,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
   // test option NUANCE_QUANTUM=<packets>: the MPEs run that far apart (see mpeQuantum)
   if(const char* const q = getenv("NUANCE_QUANTUM"))
     mpeQuantum = (atoi(q) > 1) ? (uint32)atoi(q) : 1;
+  // test option NUANCE_THREADS=1: one host thread per MPE (64-bit builds), skew NUANCE_QUANTUM
+  // (default 1000)
+  if(const char* const t = getenv("NUANCE_THREADS"))
+    if(atoi(t) > 0)
+    {
+      if(mpeQuantum <= 1)
+        mpeQuantum = 1000;
+      StartMPEThreads();
+    }
   while(!bQuit)
   {
     display.MessagePump();
@@ -1257,12 +1329,22 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     uint64 cycles = 0;
     uint32 timerCountdown = 500;
     // the host timers are read about every 500 blocks per MPE
-    const uint32 timerPasses = (mpeQuantum >= 500) ? 1 : 500 / mpeQuantum;
+    // (threads: this loop only serves the bus, timers and PE, so the timers are read often)
+    const uint32 timerPasses = mpeThreaded ? 16 : (mpeQuantum >= 500) ? 1 : 500 / mpeQuantum;
+    const bool bThreadsRun = mpeThreaded && bRun && !nuonEnv.trigger_render_video && !nuonEnv.bEmulationErrorStop;
+    if(bThreadsRun)
+      WorldResume();
     while(bRun && !nuonEnv.trigger_render_video && !nuonEnv.bEmulationErrorStop)
     {
       cycles++;
 
-      if(mpeQuantum > 1)
+      if(mpeThreaded)
+      {
+        // the MPE threads run; a BIOS call or the like may stop the world
+        WorldPoll();
+        CpuRelax();
+      }
+      else if(mpeQuantum > 1)
       {
         // each MPE runs in a row until its packet clock is mpeQuantum packets past the slowest
         // running MPE's (as threads that run apart would, with the skew bounded), with comm requests
@@ -1400,6 +1482,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
       nuonEnv.TriggerScheduledInterrupts();
     }
+    // the UI, video and loading act on stopped MPEs
+    if(bThreadsRun)
+      WorldStop();
 
     if(nuonEnv.bEmulationErrorStop)
     {

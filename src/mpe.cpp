@@ -1,9 +1,15 @@
 #include "basetypes.h"
+#include "timer.h"
+#include <thread>
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+#endif
 #include <fcntl.h>
 #include <intrin.h>
 #include <cstdio>
 
 #include "Bios.h"
+#include "comm.h"
 #include "byteswap.h"
 #include "EmitMisc.h"
 #include "EmitECU.h"
@@ -767,8 +773,108 @@ NativeEmitHandler emitHandlers[] =
 static FILE *logfile = NULL;
 #endif
 
-int mpeRunningHere = -1;
+thread_local int mpeRunningHere = -1;
 uint32 mpeQuantum = 1;
+
+volatile long mpeThreaded = 0;
+volatile long worldStopRequest = 0;
+volatile long mpeSyncWaiting[4] = {0, 0, 0, 0};
+static volatile long worldLock = 0;
+static volatile long worldParked = 0;
+static long worldParticipants = 1;
+static thread_local int worldDepth = 0;
+
+void CpuRelax()
+{
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+  _mm_pause();
+#endif
+}
+
+static inline long WorldAdd(volatile long* const p, const long delta)
+{
+#ifdef _WIN32
+  return _InterlockedExchangeAdd(p, delta) + delta;
+#else
+  return __atomic_add_fetch(p, delta, __ATOMIC_SEQ_CST);
+#endif
+}
+
+void WorldInitThreads(const long participants)
+{
+  //the calling (main) thread owns the world until its first WorldResume
+  worldParticipants = participants;
+  worldLock = 1;
+  worldStopRequest = 1;
+  worldDepth = 1;
+}
+
+void WorldPark()
+{
+  //parked: counted, and nothing touched until the stop is over. A thread that sees the stop end
+  //uncounts itself first and checks again, so an owner that counted it never sees it run
+  for(;;)
+  {
+    WorldAdd(&worldParked, 1);
+    uint32 spins = 0;
+    while(worldStopRequest)
+    {
+      CpuRelax();
+      if(++spins > 4096)
+        std::this_thread::yield();
+    }
+    WorldAdd(&worldParked, -1);
+    if(!worldStopRequest)
+      return;
+  }
+}
+
+void WorldStop()
+{
+  if(!mpeThreaded)
+    return;
+  if(worldDepth++ > 0)
+    return;
+  while(_InterlockedCompareExchange(&worldLock, 1, 0) != 0)
+  {
+    WorldPoll();
+    CpuRelax();
+  }
+  worldStopRequest = 1;
+  uint32 spins = 0;
+  while(worldParked < worldParticipants - 1)
+  {
+    CpuRelax();
+    if(++spins > 4096)
+      std::this_thread::yield();
+  }
+}
+
+void WorldResume()
+{
+  if(!mpeThreaded)
+    return;
+  if(--worldDepth > 0)
+    return;
+  worldStopRequest = 0;
+  _InterlockedExchange(&worldLock, 0);
+}
+
+PublishedMPEState mpePublished[4];
+
+uint64 MinRunningPacketClockExcept(const int self)
+{
+  uint64 minClock = ~0ULL;
+  for(int i = 0; i < 4; i++)
+  {
+    if((i == self) || !mpePublished[i].bRunning || mpeSyncWaiting[i])
+      continue;
+    const uint64 clock = mpePublished[i].clock;
+    if(clock < minClock)
+      minClock = clock;
+  }
+  return minClock;
+}
 
 void MPE::StartedFromOutside()
 {
@@ -776,13 +882,36 @@ void MPE::StartedFromOutside()
     packetClock = nuonEnv.mpe[mpeRunningHere].packetClock;
 }
 
-// (single host thread: the target runs here, then the writer continues)
+// (single host thread: the target runs here, then the writer continues; threads: the writer
+// waits for the target's thread)
 void SyncBeforeRemoteWrite(const uint32 target)
 {
   const int writer = mpeRunningHere;
   if(mpeQuantum <= 1 || writer < 0 || (uint32)writer == target || target > 3)
     return;
   MPE& t = nuonEnv.mpe[target];
+  if(mpeThreaded)
+  {
+    if(!(t.mpectl & MPECTRL_MPEGO))
+      return;
+    const uint64 start = *(volatile uint64*)&t.packetClock;
+    mpeSyncWaiting[writer] = 1;
+    const uint64 deadline = useconds_since_start() + 2000;
+    uint32 spins = 0;
+    //(a world stop ends the wait rather than parking here: parked mid-block, the writer would finish
+    //its block over whatever the world's owner changed in it)
+    while((t.mpectl & MPECTRL_MPEGO) && (*(volatile uint64*)&t.packetClock < start + mpeQuantum) &&
+          !mpeSyncWaiting[target] && !nuonEnv.bEmulationErrorStop)
+    {
+      if(worldStopRequest)
+        break;
+      CpuRelax();
+      if((++spins & 1023) == 0 && useconds_since_start() > deadline)
+        break;
+    }
+    mpeSyncWaiting[writer] = 0;
+    return;
+  }
   uint64 ran = 0;
   while(ran < mpeQuantum && (t.mpectl & MPECTRL_MPEGO) && !nuonEnv.bEmulationErrorStop)
   {
@@ -822,6 +951,8 @@ void MPE::FoldPostedSlow()
     }
     if(work & POSTED_INVALIDATE_CACHES)
       bInvalidateInstructionCaches = true;
+    if(work & POSTED_COMM_PACKET)
+      CommTakePosted(*this);
   }
   const uint32 which = (uint32)_InterlockedExchange(&postedIntsrc, 0);
   if(which)
@@ -972,6 +1103,9 @@ void MPE::Reset()
   acshift = 0;
   svshift = 0;
   commctl = 0;
+  postedCommFull = 0;
+  postedCommInfo = 0;
+  postedCommSource = 0;
   packetClock = 0;
   commxmitClock = 0;
   rc0 = 0;
@@ -2263,25 +2397,38 @@ __forceinline bool MPE::FetchDecodeExecuteBody(const int copy)
       else if(/*pcexec >= ROM_BIOS_BASE &&*/ pcexec < ROM_PE_BASE)
       {
         cycleCounter++;
-        //Execute BIOS function: force to one of 256 entries
-        BiosJumpTable[(pcexec >> 1) & 0xFF](*this);
-
-        if(!bCallingMediaCallback)
+        //Execute BIOS function: force to one of 256 entries (with threads, alone; skipped if this
+        //MPE was halted or sent elsewhere while it waited for the others to stop)
+        const uint32 biosPc = pcexec;
+        WorldStop();
+        if((pcexec == biosPc) && (mpectl & MPECTRL_MPEGO))
         {
-          //Perform an implicit RTS, nop
-          pcexec = rz;
+          BiosJumpTable[(pcexec >> 1) & 0xFF](*this);
+
+          if(!bCallingMediaCallback)
+          {
+            //Perform an implicit RTS, nop
+            pcexec = rz;
+          }
         }
+        WorldResume();
       }
       else
       {
         //Execute PE function
         cycleCounter++;
-        CallPEHandler(*this, pcexec);
-        if(!bCallingMediaCallback)
+        const uint32 pePc = pcexec;
+        WorldStop();
+        if((pcexec == pePc) && (mpectl & MPECTRL_MPEGO))
         {
-          //Perform an implicit RTS, nop
-          pcexec = rz;
+          CallPEHandler(*this, pcexec);
+          if(!bCallingMediaCallback)
+          {
+            //Perform an implicit RTS, nop
+            pcexec = rz;
+          }
         }
+        WorldResume();
       }
         
       bCallingMediaCallback = false;

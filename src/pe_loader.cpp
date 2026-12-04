@@ -290,7 +290,7 @@ void PumpDisc(const bool bRefresh)
   const uint32 target = CDIDestination();
   if(target > 3)
     return;
-  if(nuonEnv.mpe[target].commctl & (COMM_DISABLED_BITS | COMM_RECV_BUFFER_FULL_BIT))
+  if((nuonEnv.mpe[target].commctl & (COMM_DISABLED_BITS | COMM_RECV_BUFFER_FULL_BIT)) || nuonEnv.mpe[target].postedCommFull)
     return;
 
   if(readOffset == 0 && !ReadSector())
@@ -648,6 +648,8 @@ void PE_Unload()
     const uint32 old = CommAtomicUpdate(&m.commctl, COMM_RECV_BUFFER_FULL_BIT | COMM_SOURCE_ID_BITS | COMM_XMIT_BUFFER_FULL_BIT | COMM_XMIT_FAILED_BIT, 0);
     if((old & COMM_XMIT_BUFFER_FULL_BIT) && nuonEnv.pendingCommRequests)
       CommAtomicAdd(&nuonEnv.pendingCommRequests, -1);
+    m.postedCommFull = 0;
+    _InterlockedAnd(&m.postedWork, ~POSTED_COMM_PACKET);
     m.ClearInterrupts(INT_COMMRECV | INT_COMMXMIT);
   }
   CommBusUnlock();

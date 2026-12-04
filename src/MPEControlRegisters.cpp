@@ -338,7 +338,12 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
       {
         intsrc &= ~data;
       }*/
-      ClearInterrupts(data);
+      //(from this MPE's own code, as in compiled code: only the bits raised before this block. An
+      //interrupt posted since, such as the next comm packet arriving, is a new one)
+      if(mpeRunningHere == (int)mpeIndex)
+        intsrc &= ~data;
+      else
+        ClearInterrupts(data);
       AssertDMAReady();
       if(mpeIndex == 1) MpegHW_AssertVdmaReady();
       return;

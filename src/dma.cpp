@@ -639,6 +639,8 @@ void DMALinear(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32
     }
     else // handle control register read/write and exit
     {
+      //(with threads: alone, as it may change another MPE's control registers)
+      struct WorldScope { WorldScope() { WorldStop(); } ~WorldScope() { WorldResume(); } } worldScope;
       if (bRemote)
         assert(((intaddr >> 23) & 0x1Fu) < 4);
       MPE& m = bRemote ? nuonEnv.mpe[(intaddr >> 23) & 0x1Fu] : mpe;

@@ -55,6 +55,10 @@ inline void CommAtomicAdd(uint32* const p, const int32 delta)
 #endif
 }
 
+// the owner takes a posted comm packet into its receive buffer (start of its block)
+class MPE;
+void CommTakePosted(MPE& mpe);
+
 void CommBusLock();
 void CommBusUnlock();
 

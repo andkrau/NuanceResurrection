@@ -43,8 +43,40 @@
 struct EmitterVariables;
 
 // index of the MPE whose code is running on this thread (set at the start of each block, -1
-// before any MPE has run)
-extern int mpeRunningHere;
+// before any MPE has run on it)
+extern thread_local int mpeRunningHere;
+
+// Threads (mpeThreaded): each MPE runs on its own host thread, at most mpeQuantum packets ahead of
+// the slowest running MPE; the main thread serves the comm bus, timers and the presentation engine.
+// What may not run beside the MPEs (BIOS and PE calls, writes to another MPE's control registers,
+// the UI) stops the world: every other thread parks at its next block boundary, or wherever it
+// waits, until WorldResume. Calls nest on the same thread
+extern volatile long mpeThreaded;
+extern volatile long worldStopRequest;
+void WorldStop();
+void WorldResume();
+void WorldPark();
+inline void WorldPoll()
+{
+  if(worldStopRequest)
+    WorldPark();
+}
+// the world is stopped by the main thread until the MPE threads are started
+void WorldInitThreads(const long participants);
+// Each MPE thread publishes its packet clock and whether it runs, once per few blocks, in a cache
+// line of its own (the MPE's own fields change every block: other threads reading them would
+// cost the owner a cache miss per block)
+struct alignas(64) PublishedMPEState
+{
+  volatile uint64 clock;
+  volatile long bRunning;
+};
+extern PublishedMPEState mpePublished[4];
+// packets all running MPEs other than self have reached, as published (~0 if none runs)
+uint64 MinRunningPacketClockExcept(const int self);
+// an MPE waiting in SyncBeforeRemoteWrite does not hold back the others
+extern volatile long mpeSyncWaiting[4];
+void CpuRelax();
 
 // Packets each MPE may run ahead of the others (1: all MPEs run one block in turn). Above 1, the
 // rules that keep MPEs which run apart in step apply: see StartedFromOutside, SyncBeforeRemoteWrite
@@ -59,6 +91,7 @@ void SyncBeforeRemoteWrite(const uint32 target);
 // postedWork bits
 #define POSTED_INVALIDATE_REGION (1L << 0)
 #define POSTED_INVALIDATE_CACHES (1L << 1)
+#define POSTED_COMM_PACKET (1L << 2)
 
 #define INDEX_REG 35
 
@@ -345,6 +378,13 @@ public:
   // Other work posted from outside this MPE, done at the same point: POSTED_* bits, the code
   // region to invalidate (guarded by postedLock)
   long postedWork;
+  // with threads, a comm packet for this MPE waits here until its next block, where it reaches the
+  // receive buffer together with its interrupt (as between blocks in the single thread modes).
+  // postedCommFull: taken, the bus treats the receive buffer as full (all under the bus lock)
+  uint32 postedCommWords[4];
+  uint32 postedCommInfo;
+  uint32 postedCommSource;
+  uint32 postedCommFull;
   long postedLock;
   uint32 postedInvalidateStart;
   uint32 postedInvalidateEnd;
