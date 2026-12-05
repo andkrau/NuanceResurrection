@@ -32,6 +32,7 @@
 #include "NuonMemoryMap.h"
 #include "OverlayManager.h"
 #include "PresentationEngine.h"
+#include "pe_loader.h"
 #include "PrintECU.h"
 #include "PrintRCU.h"
 #include "PrintALU.h"
@@ -2485,17 +2486,25 @@ __forceinline bool MPE::FetchDecodeExecuteBody(const int copy)
         //Execute PE function
         cycleCounter++;
         const uint32 pePc = pcexec;
-        WorldStop();
-        if((pcexec == pePc) && (mpectl & MPECTRL_MPEGO))
+        if(PE_CallHalNoStop(*this, pePc))
         {
-          CallPEHandler(*this, pcexec);
-          if(!bCallingMediaCallback)
-          {
-            //Perform an implicit RTS, nop
-            pcexec = rz;
-          }
+          //Perform an implicit RTS, nop
+          pcexec = rz;
         }
-        WorldResume();
+        else
+        {
+          WorldStop();
+          if((pcexec == pePc) && (mpectl & MPECTRL_MPEGO))
+          {
+            CallPEHandler(*this, pcexec);
+            if(!bCallingMediaCallback)
+            {
+              //Perform an implicit RTS, nop
+              pcexec = rz;
+            }
+          }
+          WorldResume();
+        }
       }
         
       bCallingMediaCallback = false;

@@ -29,6 +29,9 @@ bool PE_IsLoaded();
 #define HAL_ENTRIES (256U)
 inline bool PE_IsHalAddress(const uint32 address) { return (address >= ROM_HAL_BASE) && (address < ROM_HAL_BASE + (HAL_ENTRIES << 3)); }
 void PE_CallHal(MPE &mpe, const uint32 address);
+// HAL calls that only return a value (the clock, a status) need not stop the other MPEs: handles
+// those and returns true, otherwise false (call PE_CallHal with the others stopped)
+bool PE_CallHalNoStop(MPE &mpe, const uint32 address);
 
 // Communication bus packet from an MPE to the miscellaneous IO interface ($45), the DMA
 // controller ($47) or the CDI ($4A) while the PE is loaded. Returns false if the packet is not handled here.

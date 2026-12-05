@@ -761,6 +761,23 @@ void PE_Pump()
       PumpTimer(i, bRefresh);
 }
 
+bool PE_CallHalNoStop(MPE &mpe, const uint32 address)
+{
+  if(!PE_IsHalAddress(address))
+    return false;
+  switch(address - ROM_HAL_BASE)
+  {
+    case 0x148: //HAL table
+    case 0x318: //drive command
+    case 0x328: //drive stop / pause
+    case 0x330:
+      return false;
+    default:
+      PE_CallHal(mpe, address);
+      return true;
+  }
+}
+
 void PE_CallHal(MPE &mpe, const uint32 address)
 {
   const uint32 offset = (address - ROM_HAL_BASE);
