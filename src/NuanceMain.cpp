@@ -1142,7 +1142,7 @@ template<int N> static unsigned __stdcall MPEThreadMain(void*)
     }
     pub.clock = m.packetClock;
     pub.bRunning = 1;
-    if((minClock != ~0ULL) && (m.packetClock > minClock + mpeQuantum))
+    if(((minClock != ~0ULL) && (m.packetClock > minClock + mpeQuantum)) || ThrottleAhead(m.packetClock))
     {
       ThreadBackoff(waits);
       continue;
@@ -1304,12 +1304,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
   if(const char* const q = getenv("NUANCE_QUANTUM"))
     mpeQuantum = (atoi(q) > 1) ? (uint32)atoi(q) : 1;
   // test option NUANCE_THREADS=1: one host thread per MPE (64-bit builds), skew NUANCE_QUANTUM
-  // (default 1000)
+  // (default 1000), no faster than an MPE clock of NUANCE_MHZ (default 54, Aries 2; 0 = no limit)
   if(const char* const t = getenv("NUANCE_THREADS"))
     if(atoi(t) > 0)
     {
       if(mpeQuantum <= 1)
         mpeQuantum = 1000;
+      const char* const mhz = getenv("NUANCE_MHZ");
+      mpeThrottleRate = mhz ? (uint32)atoi(mhz) : 54;
       StartMPEThreads();
     }
   while(!bQuit)
@@ -1347,6 +1349,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
       {
         // the MPE threads run; a BIOS call or the like may stop the world
         WorldPoll();
+        if((cycles & 255) == 0)
+          ThrottleUpdate();
         CpuRelax();
       }
       else if(mpeQuantum > 1)

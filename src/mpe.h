@@ -78,6 +78,16 @@ struct alignas(64) PublishedMPEState
 extern PublishedMPEState mpePublished[4];
 // packets all running MPEs other than self have reached, as published (~0 if none runs)
 uint64 MinRunningPacketClockExcept(const int self);
+
+// Threads: speed limit. The MPE threads run no faster than mpeThrottleRate packets per host
+// microsecond (the MPE clock in MHz; 0 = as fast as the host allows): an MPE waits while its
+// packet clock is past mpeThrottleRate * host usec + mpeThrottleOffset. ThrottleUpdate (main
+// thread) lowers the offset so the slowest running MPE never has more than 2 ms in hand, so MPEs
+// that waited or a host stall don't make them run ahead afterwards.
+extern uint32 mpeThrottleRate;
+extern volatile int64 mpeThrottleOffset;
+void ThrottleUpdate();
+bool ThrottleAhead(const uint64 clock);
 // an MPE waiting in SyncBeforeRemoteWrite does not hold back the others
 extern volatile long mpeSyncWaiting[4];
 void CpuRelax();

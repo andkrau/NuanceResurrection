@@ -898,6 +898,27 @@ void WorldTakeBack(const bool bLent)
 
 PublishedMPEState mpePublished[4];
 
+uint32 mpeThrottleRate = 0;
+alignas(64) volatile int64 mpeThrottleOffset = 0;
+
+void ThrottleUpdate()
+{
+  if(!mpeThrottleRate)
+    return;
+  const uint64 minClock = MinRunningPacketClockExcept(-1);
+  if(minClock == ~0ULL)
+    return;
+  const int64 now = (int64)useconds_since_start() * mpeThrottleRate;
+  const int64 maxAhead = (int64)minClock + 2000 * (int64)mpeThrottleRate;
+  if(now + mpeThrottleOffset > maxAhead)
+    mpeThrottleOffset = maxAhead - now;
+}
+
+bool ThrottleAhead(const uint64 clock)
+{
+  return mpeThrottleRate && ((int64)clock > (int64)useconds_since_start() * mpeThrottleRate + mpeThrottleOffset);
+}
+
 uint64 MinRunningPacketClockExcept(const int self)
 {
   uint64 minClock = ~0ULL;
