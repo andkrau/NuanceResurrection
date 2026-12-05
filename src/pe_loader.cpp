@@ -226,10 +226,15 @@ void StartReading(const uint32 lba)
 
 bool ReadSector()
 {
-  if(fseek(disc, (long)readSector * (long)SECTOR_SIZE, SEEK_SET) != 0)
-    return false;
-  if(fread(&sector[SECTOR_HEADER_SIZE], 1, SECTOR_SIZE, disc) != SECTOR_SIZE)
-    return false;
+  if(readSector < PE_DISC_FILE_SECTOR)
+    memset(&sector[SECTOR_HEADER_SIZE], 0, SECTOR_SIZE); // before the file: no MPEG data
+  else
+  {
+    if(fseek(disc, (long)(readSector - PE_DISC_FILE_SECTOR) * (long)SECTOR_SIZE, SEEK_SET) != 0)
+      return false;
+    if(fread(&sector[SECTOR_HEADER_SIZE], 1, SECTOR_SIZE, disc) != SECTOR_SIZE)
+      return false;
+  }
   const uint32 id = readSector & 0xFFFFFFU;
   memset(sector, 0, SECTOR_HEADER_SIZE);
   sector[1] = (uint8)(id >> 16);
