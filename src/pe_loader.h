@@ -45,5 +45,11 @@ void PE_Pump();
 
 // MediaIoctl(GET_PHYSICAL), which returns sector 0: the drive reads this file from sector 0 on
 void PE_SetDiscFile(const std::string& file);
+// Disc sector (DVD physical sector number) of a clip file's first sector, as MEDIA_IOCTL_GET_PHYSICAL
+// reports it. DVD data starts at $30000, files follow the file system. The PE works in these
+// numbers, and at the end of a clip it may seek to $30000 plus a sector number of the next clip's
+// own navigation data (relative to that clip): on a disc that lands before the file, where there
+// is no video, and the presentation ends. With the file at sector 0 it would land in another clip.
+constexpr uint32 PE_DISC_FILE_SECTOR = 0x30400;
 
 #endif

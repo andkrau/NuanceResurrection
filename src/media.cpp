@@ -983,10 +983,9 @@ void MediaIoctl(MPE &mpe)
           if(value)
           {
             uint32* const ptr = (uint32 *)nuonEnv.GetPointerToMemory(mpe.mpeIndex, value);
-            //!! For now, return physical sector zero, but in the future there needs to be some sort
-            //of TOC to allow for loading from image files in which case the base file sector will
-            //be non-zero
-            *ptr = SwapBytes(0u);
+            //in: a block of the file, out: its disc sector (libmovie passes a clip's first block and
+            //presents from the sector returned)
+            *ptr = SwapBytes(PE_DISC_FILE_SECTOR + SwapBytes(*ptr));
           }
           //return DVD layer 0 (should this be zero-based or one-based?)
           mpe.regs[0] = 0;
