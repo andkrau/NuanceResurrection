@@ -128,6 +128,9 @@ static void GetVideoViewport(const int winwidth, const int winheight, int &x, in
 
 static uint32 mainChannelBuffer[ALLOCATED_TEXTURE_WIDTH*ALLOCATED_TEXTURE_HEIGHT];
 static uint32 overlayChannelBuffer[ALLOCATED_TEXTURE_WIDTH*ALLOCATED_TEXTURE_HEIGHT];
+// with MPE threads: copies of the NUON frame buffers the pixel shader converts (see RenderVideo)
+static uint32 mainChannelStaging[ALLOCATED_TEXTURE_WIDTH*ALLOCATED_TEXTURE_HEIGHT];
+static uint32 overlayChannelStaging[ALLOCATED_TEXTURE_WIDTH*ALLOCATED_TEXTURE_HEIGHT];
 
 static int bMainTexturePixType = -1;
 static int bOverlayTexturePixType = -1;
@@ -989,6 +992,38 @@ process_overlay_buffer:
   }
 
 render_main_buffer:
+  // With MPE threads, everything the uploads below read from NUON memory and the channel state is
+  // copied now, while the MPEs are stopped; the uploads (which may wait for the GPU), drawing and
+  // presenting then run while the MPEs run (WorldLend)
+  const VidChannel structMainChannel = ::structMainChannel;
+  const VidChannel structOverlayChannel = ::structOverlayChannel;
+  const bool bMainChannelActive = ::bMainChannelActive;
+  const bool bOverlayChannelActive = ::bOverlayChannelActive;
+  bool bMainStaged = false, bOverlayStaged = false;
+  if(mpeThreaded)
+  {
+    const auto stage = [](const VidChannel& ch, const void*& pBuffer, uint32* const staging, const GLint bpc16, const GLint bpc32) {
+      const uint32 pixType = (ch.dmaflags >> 4) & 0x0F;
+      if(((pixType != 4) && (pixType != 2)) || ((uint32)ch.src_width > ALLOCATED_TEXTURE_WIDTH) || ((uint32)ch.src_height > ALLOCATED_TEXTURE_HEIGHT))
+        return false;
+      CopyPacked((uint8*)staging, (const uint8*)pBuffer, ch.src_width, ch.src_height, ChannelStride(ch), (pixType == 2) ? bpc16 : bpc32);
+      pBuffer = staging;
+      return true;
+    };
+    if(bMainChannelActive)
+      bMainStaged = stage(structMainChannel, pMainChannelBuffer, mainChannelStaging, mainInternalTextureBPC16, mainInternalTextureBPC32);
+    if(bOverlayChannelActive)
+      bOverlayStaged = stage(structOverlayChannel, pOverlayChannelBuffer, overlayChannelStaging, osdInternalTextureBPC16, osdInternalTextureBPC32);
+  }
+
+  if(videoTexInfo.bUpdateDisplayList)
+  {
+    UpdateDisplayList();
+    videoTexInfo.bUpdateDisplayList = false;
+  }
+
+  const bool bWorldLent = WorldLend();
+
   if(bMainChannelActive)
   {
     if(bUseSeparateThread) gfx_lock.lock();
@@ -1020,7 +1055,7 @@ render_main_buffer:
       GLubyte* const ptr = (GLubyte*)glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, structMainChannel.src_width * structMainChannel.src_height * mainInternalTextureBPC, GL_MAP_WRITE_BIT);
       if (ptr)
       {
-        if (mainPixels == pMainChannelBuffer) // direct from NUON memory: honour the DMA-flags stride
+        if ((mainPixels == pMainChannelBuffer) && !bMainStaged) // direct from NUON memory: honour the DMA-flags stride
           CopyPacked(ptr, (const uint8 *)mainPixels, structMainChannel.src_width, structMainChannel.src_height, ChannelStride(structMainChannel), mainInternalTextureBPC);
         else
           memcpy(ptr, mainPixels, structMainChannel.src_width * structMainChannel.src_height * mainInternalTextureBPC);
@@ -1071,7 +1106,7 @@ render_main_buffer:
       GLubyte* const ptr = (GLubyte*)glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, structOverlayChannel.src_width * structOverlayChannel.src_height * osdInternalTextureBPC, GL_MAP_WRITE_BIT);
       if (ptr)
       {
-        if (osdPixels == pOverlayChannelBuffer) // direct from NUON memory: honour the DMA-flags stride
+        if ((osdPixels == pOverlayChannelBuffer) && !bOverlayStaged) // direct from NUON memory: honour the DMA-flags stride
           CopyPacked(ptr, (const uint8 *)osdPixels, structOverlayChannel.src_width, structOverlayChannel.src_height, ChannelStride(structOverlayChannel), osdInternalTextureBPC);
         else
           memcpy(ptr, osdPixels, structOverlayChannel.src_width * structOverlayChannel.src_height * osdInternalTextureBPC);
@@ -1089,12 +1124,6 @@ render_main_buffer:
     }
 
     if(bUseSeparateThread) gfx_lock.unlock();
-  }
-
-  if(videoTexInfo.bUpdateDisplayList)
-  {
-    UpdateDisplayList();
-    videoTexInfo.bUpdateDisplayList = false;
   }
 
   const uint32 activeChannels = (bOverlayChannelActive ? CHANNELSTATE_OVERLAY_ACTIVE: 0) | (bMainChannelActive ? CHANNELSTATE_MAIN_ACTIVE : 0);
@@ -1118,6 +1147,8 @@ render_main_buffer:
   // On Linux, swap is done in OnDisplayPaint after ImGui overlay render
 
   if(bUseSeparateThread) gfx_lock.unlock();
+
+  WorldTakeBack(bWorldLent);
 }
 
 void UpdateBufferLengths()

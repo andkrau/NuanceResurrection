@@ -63,6 +63,10 @@ inline void WorldPoll()
 }
 // the world is stopped by the main thread until the MPE threads are started
 void WorldInitThreads(const long participants);
+// The main thread, while it holds the world (once, not nested), lets the MPEs run while it does
+// something that touches no emulator state (presenting a frame); WorldTakeBack stops them again
+bool WorldLend();
+void WorldTakeBack(const bool bLent);
 // Each MPE thread publishes its packet clock and whether it runs, once per few blocks, in a cache
 // line of its own (the MPE's own fields change every block: other threads reading them would
 // cost the owner a cache miss per block)

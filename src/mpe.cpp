@@ -783,7 +783,7 @@ volatile long mpeThreaded = 0;
 alignas(64) volatile long mpeSyncWaiting[4] = {0, 0, 0, 0};
 static volatile long worldLock = 0;
 static volatile long worldParked = 0;
-static long worldParticipants = 1;
+static volatile long worldParticipants = 1;
 static thread_local int worldDepth = 0;
 
 void CpuRelax()
@@ -860,6 +860,39 @@ void WorldResume()
     return;
   worldStopRequest = 0;
   _InterlockedExchange(&worldLock, 0);
+}
+
+bool WorldLend()
+{
+  if(!mpeThreaded || (worldDepth != 1))
+    return false;
+  //no longer counted: stops in the meantime do not wait for this thread (it holds the lock, so
+  //no stop is under way while the count changes)
+  WorldAdd(&worldParticipants, -1);
+  worldDepth = 0;
+  worldStopRequest = 0;
+  _InterlockedExchange(&worldLock, 0);
+  return true;
+}
+
+void WorldTakeBack(const bool bLent)
+{
+  if(!bLent)
+    return;
+  //counted again only while holding the lock (no stop under way), then stop the others as
+  //WorldStop does; uncounted, this thread does not hold up a stop that has the lock now
+  while(_InterlockedCompareExchange(&worldLock, 1, 0) != 0)
+    CpuRelax();
+  WorldAdd(&worldParticipants, 1);
+  worldDepth = 1;
+  worldStopRequest = 1;
+  uint32 spins = 0;
+  while(worldParked < worldParticipants - 1)
+  {
+    CpuRelax();
+    if(++spins > 4096)
+      std::this_thread::yield();
+  }
 }
 
 PublishedMPEState mpePublished[4];
