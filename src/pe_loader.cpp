@@ -57,6 +57,10 @@ constexpr uint64 MPE_CLOCK_PACKETS_PER_SECOND = 30000000;
 constexpr uint32 PE_TIME_STEP_CALLS = 64; // PE_Pump calls per PE time update
 uint64 peTime;
 uint64 peHostTime;     // host time (usec) of the last PE time update
+// Host time not used by PE time yet, up to PE_SLACK_USEC: with threads the slowest MPE's clock
+// advances in bursts, and a burst may use host time left over by the updates before it
+constexpr uint64 PE_SLACK_USEC = 20000;
+uint64 peSlack;
 uint64 pePacketUnits;  // packets * 1000000 not yet counted in peTime
 uint64 pePacketClock;  // packet clock counted in peTime so far (mpeQuantum > 1)
 uint32 pumpCalls;
@@ -86,6 +90,7 @@ void ResetPETime()
 {
   peTime = 0;
   peHostTime = useconds_since_start();
+  peSlack = 0;
   pePacketUnits = 0;
   pePacketClock = MinRunningPacketClock();
   pumpCalls = 0;
@@ -111,11 +116,15 @@ void AdvancePETime()
     pePacketUnits += (uint64)PE_TIME_STEP_CALLS * 1000000;
   uint64 emulated = pePacketUnits / rate;
   pePacketUnits %= rate;
-  if(emulated > hostElapsed)
+  const uint64 available = hostElapsed + peSlack;
+  if(emulated > available)
   {
-    emulated = hostElapsed;
+    emulated = available;
     pePacketUnits = 0;
   }
+  peSlack = available - emulated;
+  if(peSlack > PE_SLACK_USEC)
+    peSlack = PE_SLACK_USEC;
   peTime += emulated;
 }
 
