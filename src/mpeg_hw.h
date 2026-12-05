@@ -35,8 +35,12 @@ void MpegHW_CommBDU(const uint32 source, const uint32 packet[4]);
 // Returns the interrupts to raise on the requesting MPE when this command ends a batch.
 uint32 MpegHW_MotionCommand(const uint32 flags, const uint32 base, const uint32 x, const uint32 y);
 
-// Advance the BDU/MCU timers by the number of cycles MPE2 just executed
+// Advance the BDU/MCU timers by the number of cycles MPE2 just executed. MPE2 adds its cycles
+// to mpegHwCycles while mpegHwBusy and calls this once they reach mpegHwDue, the cycles until
+// the next BDU/MCU event (only MPE2's thread uses mpegHwCycles).
 extern bool mpegHwBusy;
+extern uint32 mpegHwCycles;
+extern volatile uint32 mpegHwDue;
 void MpegHW_Tick(const uint32 cycles);
 
 // The coprocessor condition flags of MPE2 (cf0, cf1) are live BDU signals. Once the BDU

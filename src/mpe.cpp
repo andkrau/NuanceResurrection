@@ -2504,7 +2504,16 @@ __forceinline bool MPE::FetchDecodeExecuteBody(const int copy)
     if(mpeIdx == 2 && mpegBduInUse)
     {
       if(mpegHwBusy)
-        MpegHW_Tick((uint32)cycleCounter);
+      {
+        //the BDU/MCU timers only need the cycles when an event is due
+        mpegHwCycles += (uint32)cycleCounter;
+        if(mpegHwCycles >= mpegHwDue)
+        {
+          const uint32 cycles = mpegHwCycles;
+          mpegHwCycles = 0;
+          MpegHW_Tick(cycles);
+        }
+      }
       cc = (cc & ~(CC_COPROCESSOR0 | CC_COPROCESSOR1)) | mpegCoprFlags;
     }
 

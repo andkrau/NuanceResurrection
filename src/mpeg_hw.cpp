@@ -42,6 +42,8 @@ extern NuonEnvironment nuonEnv;
 #define VDMA_COUNT_MASK (0xFFFFEU)
 
 bool mpegHwBusy = false;
+uint32 mpegHwCycles = 0;
+volatile uint32 mpegHwDue = 0;
 bool mpegBduInUse = false;
 alignas(64) uint32 mpegCoprFlags = 0;
 
@@ -552,6 +554,40 @@ void IDCT(const int32 f[64], int16 out[64])
 
 void UpdateFlags();
 
+void UpdateBusy()
+{
+  mpegHwBusy = (bdu.bduBusy | bdu.dctBusy) != 0;
+  mpegHwDue = (bdu.bduBusy && (!bdu.dctBusy || (bdu.bduBusy < bdu.dctBusy))) ? bdu.bduBusy : bdu.dctBusy;
+}
+
+// MPE2 executed cycles: count down the macroblock decode and the IDCT
+void Advance(const uint32 cycles)
+{
+  MPE& mpe2 = nuonEnv.mpe[2];
+  if(bdu.bduBusy)
+  {
+    if(bdu.bduBusy > cycles)
+      bdu.bduBusy -= cycles;
+    else
+    {
+      bdu.bduBusy = 0;
+      mpe2.TriggerInterrupt(INT_BDUMBDONE);
+      UpdateFlags();
+    }
+  }
+  if(bdu.dctBusy)
+  {
+    if(bdu.dctBusy > cycles)
+      bdu.dctBusy -= cycles;
+    else
+    {
+      bdu.dctBusy = 0;
+      mpe2.TriggerInterrupt(INT_MCUDCTDONE);
+    }
+  }
+  UpdateBusy();
+}
+
 // Decode the macroblock at the bit shifter into the next MCU slot. Returns false if the
 // bitstream ran out (the bit shifter is then left where the macroblock starts).
 bool DecodeMacroblock()
@@ -605,9 +641,17 @@ bool DecodeMacroblock()
   slot.valid = true;
   bdu.mcuWrite ^= 1;
 
+  // MPE2 cycles of earlier blocks not counted yet belong to the work in progress (with threads,
+  // only MPE2's own thread holds them)
+  if(mpegHwCycles && (!mpeThreaded || (mpeRunningHere == 2)))
+  {
+    const uint32 cycles = mpegHwCycles;
+    mpegHwCycles = 0;
+    Advance(cycles);
+  }
   bdu.bduBusy = BDU_DECODE_BASE_CYCLES + (bdu.rd - startRd) / 2;
   bdu.dctBusy = bdu.bduBusy + MCU_DCT_CYCLES;
-  mpegHwBusy = true;
+  UpdateBusy();
   Compact();
   return true;
 }
@@ -696,7 +740,7 @@ void ReplyPacket(const uint32 target, const uint32 packet[4])
 
 // With threads, MPE1, MPE2 and the comm bus (main thread) reach the decoder hardware: one lock,
 // nested calls on the same thread pass
-static volatile long mpegLock = 0;
+alignas(64) static volatile long mpegLock = 0;
 static thread_local int mpegLockDepth = 0;
 struct MpegLockScope
 {
@@ -741,6 +785,8 @@ void MpegHW_Reset()
   bdu.mcuWrite = 0;
   bdu.bduBusy = bdu.dctBusy = 0;
   mpegHwBusy = false;
+  mpegHwCycles = 0;
+  mpegHwDue = 0;
   mpegBduInUse = false;
   mpegCoprFlags = 0;
 }
@@ -748,29 +794,7 @@ void MpegHW_Reset()
 void MpegHW_Tick(const uint32 cycles)
 {
   const MpegLockScope lock;
-  MPE& mpe2 = nuonEnv.mpe[2];
-  if(bdu.bduBusy)
-  {
-    if(bdu.bduBusy > cycles)
-      bdu.bduBusy -= cycles;
-    else
-    {
-      bdu.bduBusy = 0;
-      mpe2.TriggerInterrupt(INT_BDUMBDONE);
-      UpdateFlags();
-    }
-  }
-  if(bdu.dctBusy)
-  {
-    if(bdu.dctBusy > cycles)
-      bdu.dctBusy -= cycles;
-    else
-    {
-      bdu.dctBusy = 0;
-      mpe2.TriggerInterrupt(INT_MCUDCTDONE);
-    }
-  }
-  mpegHwBusy = (bdu.bduBusy | bdu.dctBusy) != 0;
+  Advance(cycles);
 }
 
 uint32 MpegHW_ReadBDU(const uint32 address)
