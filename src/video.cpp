@@ -10,6 +10,7 @@
 #include "media.h"
 #include "mpe.h"
 #include "NuonEnvironment.h"
+#include "pe_loader.h"
 #include "NuonMemoryMap.h"
 #include "ShaderProgram.h"
 #ifdef LIBRETRO
@@ -669,6 +670,7 @@ static void UploadChannelTexture(const GLuint pbo, const GLsizei width, const GL
 
 void RenderVideo(const int winwidth, const int winheight)
 {
+  PE_RefreshDisplay();
   if(!bCanDisplayVideo)
   {
     // No rendered frame yet - so clear the back buffer to black and present so
