@@ -88,8 +88,9 @@ void MediaAdvanceFields(MPE &mpe, const uint32 fields);
 
 // Per-MPE clock for delayed media deliveries/callbacks: MPE::FetchDecodeExecute advances it once
 // per step and calls TickMediaCallbacks only while mediaCallbacksQueued is set for that MPE
-extern uint64 mediaTickCounter[4];
-extern bool mediaCallbacksQueued[4];
+// (each MPE's in its own cache line: with threads, each MPE's thread updates its own after every block)
+struct alignas(64) MediaTickState { uint64 counter; bool callbacksQueued; };
+extern MediaTickState mediaTick[4];
 void TickMediaCallbacks(MPE &mpe);
 void MediaWrite(MPE &mpe);
 void MediaShutdownMPE(MPE &mpe);

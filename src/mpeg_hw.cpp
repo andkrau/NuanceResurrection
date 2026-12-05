@@ -43,7 +43,7 @@ extern NuonEnvironment nuonEnv;
 
 bool mpegHwBusy = false;
 bool mpegBduInUse = false;
-uint32 mpegCoprFlags = 0;
+alignas(64) uint32 mpegCoprFlags = 0;
 
 namespace {
 

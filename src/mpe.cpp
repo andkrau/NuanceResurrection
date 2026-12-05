@@ -58,8 +58,7 @@ extern void NullBiosHandler(MPE& mpe);
 extern void WillNotImplement(MPE& mpe);
 extern void AssemblyBiosHandler(MPE& mpe);
 extern void TickMediaCallbacks(MPE& mpe); // media.cpp: drains the per-MPE delayed-callback FIFO for MediaRead
-extern uint64 mediaTickCounter[4];        // media.cpp: per-MPE step clock for that FIFO
-extern bool mediaCallbacksQueued[4];      // media.cpp: the FIFO of that MPE has entries
+#include "media.h"                         // mediaTick: per-MPE step clock and FIFO state
 extern void UnimplementedCacheHandler(MPE& mpe);
 extern void UnimplementedMediaHandler(MPE& mpe);
 #ifdef LOG_COMM
@@ -777,9 +776,11 @@ static FILE *logfile = NULL;
 thread_local int mpeRunningHere = -1;
 uint32 mpeQuantum = 1;
 
+// (worldStopRequest is read after every block by every MPE thread: its cache line holds nothing
+// that is written while they run)
+alignas(64) volatile long worldStopRequest = 0;
 volatile long mpeThreaded = 0;
-volatile long worldStopRequest = 0;
-volatile long mpeSyncWaiting[4] = {0, 0, 0, 0};
+alignas(64) volatile long mpeSyncWaiting[4] = {0, 0, 0, 0};
 static volatile long worldLock = 0;
 static volatile long worldParked = 0;
 static long worldParticipants = 1;
@@ -2522,8 +2523,8 @@ __forceinline bool MPE::FetchDecodeExecuteBody(const int copy)
     packetClock += cycleCounter;
     if(!(excephalten & excepsrc) && (mpectl & MPECTRL_MPEGO))
     {
-      mediaTickCounter[mpeIdx]++;
-      if(mediaCallbacksQueued[mpeIdx])
+      mediaTick[mpeIdx].counter++;
+      if(mediaTick[mpeIdx].callbacksQueued)
         TickMediaCallbacks(*this);
     }
 
