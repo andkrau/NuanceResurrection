@@ -386,9 +386,12 @@ bool SuperBlock::EmitCodeBlock(NativeCodeCache &codeCache, const bool bContainsB
     codeCache.AsmJit_BeginBlock();
 #endif
 
+    // Also for a block without instructions: on x86-64 the store to pcexec below goes through r15,
+    // which the caller expects to find unchanged
+    codeCache.X86Emit_PUSHAD();
+
     if(numInstructions > 0)
     {
-      codeCache.X86Emit_PUSHAD();
       codeCache.X86Emit_MOVIR_Ptr((uintptr_t)&(codeCache.emitVars.mpe->cc), x86Reg::x86Reg_esi);
       codeCache.X86Emit_MOVIR_Ptr((uintptr_t)&(codeCache.emitVars.mpe->tempCC), x86Reg::x86Reg_edi);
 
@@ -450,8 +453,7 @@ bool SuperBlock::EmitCodeBlock(NativeCodeCache &codeCache, const bool bContainsB
 
     codeCache.X86Emit_MOVIM(exitAddress, x86MemPtr::x86MemPtr_dword,(uintptr_t)&(codeCache.emitVars.mpe->pcexec));
 
-    if(numInstructions > 0)
-      codeCache.X86Emit_POPAD();
+    codeCache.X86Emit_POPAD();
 
     codeCache.X86Emit_RETN();
 
