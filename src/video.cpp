@@ -9,6 +9,7 @@
 #include "byteswap.h"
 #include "mpe.h"
 #include "NuonEnvironment.h"
+#include "pe_loader.h"
 #include "NuonMemoryMap.h"
 #include "ShaderProgram.h"
 #ifdef LIBRETRO
@@ -610,6 +611,7 @@ void VideoDebugState(char *out, size_t size)
 
 void RenderVideo(const int winwidth, const int winheight)
 {
+  PE_RefreshDisplay();
   if(!bCanDisplayVideo)
   {
     // No rendered frame yet - so clear the back buffer to black and present so

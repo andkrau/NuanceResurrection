@@ -532,6 +532,12 @@ void Reply(const uint32 target, const uint32 source, const uint32 w0, const uint
 
 } // namespace
 
+void PE_RefreshDisplay()
+{
+  if(bLoaded && nuonEnv.bPEVideoInterrupt)
+    UpdateDisplay();
+}
+
 bool PE_IsLoaded()
 {
   return bLoaded;
