@@ -336,6 +336,7 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
       }*/
       intsrc &= ~data;
       AssertDMAReady();
+      if(mpeIndex == 1) MpegHW_AssertVdmaReady();
       return;
     case 0xF:
       //intctl
@@ -346,11 +347,13 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
       //inten1
       inten1 = data & (~((3U << 2) | (3U << 10) | (3U << 14)));
       AssertDMAReady();
+      if(mpeIndex == 1) MpegHW_AssertVdmaReady();
       return;
     case 0x11:
       //inten1set: sets corresponding bits of inten1
       inten1 |= data;
       AssertDMAReady();
+      if(mpeIndex == 1) MpegHW_AssertVdmaReady();
       return;
     case 0x12:
       //inten1clr: clears corresponding bits of inten1

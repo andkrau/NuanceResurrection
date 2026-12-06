@@ -41,6 +41,8 @@ extern NuonEnvironment nuonEnv;
 #define VDMA_ACTIVE     (1U << 24)
 #define VDMA_COUNT_MASK (0xFFFFEU)
 
+bool mpegHwBusy = false;
+
 namespace {
 
 // ------------------------------------------------------------------------------------------
@@ -192,9 +194,19 @@ struct BDU
 
   MpegMcuSlot mcu[2];
   uint32 mcuWrite;
+
+  // MPE2 cycles until the BDU finishes the current macroblock, and until the MCU has its IDCT
+  uint32 bduBusy, dctBusy;
 };
 
 BDU bdu;
+
+// Approximate hardware timing: the VLC decoder handles about one symbol per clock, the
+// MCU then needs a few hundred clocks for the IDCT of six blocks. Drivers prepare the
+// motion compensation commands for a macroblock while it is being decoded, so the
+// completion interrupts must not arrive at once.
+constexpr uint32 BDU_DECODE_BASE_CYCLES = 32;
+constexpr uint32 MCU_DCT_CYCLES = 400;
 
 void ResetBitShifter()
 {
@@ -562,8 +574,10 @@ bool DecodeMacroblock()
   slot.valid = true;
   bdu.mcuWrite ^= 1;
 
+  bdu.bduBusy = BDU_DECODE_BASE_CYCLES + (bdu.rd - startRd) / 2;
+  bdu.dctBusy = bdu.bduBusy + MCU_DCT_CYCLES;
+  mpegHwBusy = true;
   Compact();
-  mpe2.TriggerInterrupt(INT_BDUMBDONE | INT_MCUDCTDONE);
   return true;
 }
 
@@ -615,7 +629,7 @@ void UpdateFlags()
 {
   MPE& mpe2 = nuonEnv.mpe[2];
   uint32 cc = mpe2.cc & ~(CC_COPROCESSOR0 | CC_COPROCESSOR1);
-  if(!bdu.searching && !bdu.pendingShift && !bdu.pendingDecode && Need(28))
+  if(!bdu.searching && !bdu.pendingShift && !bdu.pendingDecode && !bdu.bduBusy && Need(28))
     cc |= CC_COPROCESSOR0;
   if(bdu.startFound)
     cc |= CC_COPROCESSOR1;
@@ -624,7 +638,7 @@ void UpdateFlags()
 
 uint32 VldData()
 {
-  if(bdu.searching || bdu.pendingShift || bdu.pendingDecode)
+  if(bdu.searching || bdu.pendingShift || bdu.pendingDecode || bdu.bduBusy)
     return 0;
   if(Need(28))
     return Peek(28);
@@ -676,6 +690,35 @@ void MpegHW_Reset()
   bdu.vdmaOffset[0] = bdu.vdmaOffset[1] = 0;
   memset(bdu.mcu, 0, sizeof(bdu.mcu));
   bdu.mcuWrite = 0;
+  bdu.bduBusy = bdu.dctBusy = 0;
+  mpegHwBusy = false;
+}
+
+void MpegHW_Tick(const uint32 cycles)
+{
+  MPE& mpe2 = nuonEnv.mpe[2];
+  if(bdu.bduBusy)
+  {
+    if(bdu.bduBusy > cycles)
+      bdu.bduBusy -= cycles;
+    else
+    {
+      bdu.bduBusy = 0;
+      mpe2.TriggerInterrupt(INT_BDUMBDONE);
+      UpdateFlags();
+    }
+  }
+  if(bdu.dctBusy)
+  {
+    if(bdu.dctBusy > cycles)
+      bdu.dctBusy -= cycles;
+    else
+    {
+      bdu.dctBusy = 0;
+      mpe2.TriggerInterrupt(INT_MCUDCTDONE);
+    }
+  }
+  mpegHwBusy = (bdu.bduBusy | bdu.dctBusy) != 0;
 }
 
 uint32 MpegHW_ReadBDU(const uint32 address)
@@ -735,7 +778,8 @@ void MpegHW_WriteBDU(const uint32 address, const uint32 data)
           ResetDcPredictors();
           break;
         case BDU_CMD_DECODE_MBLOCK:
-          bdu.pendingDecode = true;
+          if(!bdu.bduBusy)
+            bdu.pendingDecode = true;
           break;
         case BDU_CMD_CLEAR_ERRORS:
           bdu.status &= ~(BDU_STATUS_DC_VLC_ERROR | BDU_STATUS_AC_VLC_ERROR);
@@ -767,6 +811,16 @@ void MpegHW_WriteBDU(const uint32 address, const uint32 data)
     default:
       return;
   }
+}
+
+void MpegHW_AssertVdmaReady()
+{
+  // vdmaready is a level: it stays asserted while a VLD DMA channel is idle, so a driver
+  // that disables it until it has more data gets the interrupt again when it re-enables it
+  MPE& mpe1 = nuonEnv.mpe[1];
+  if((mpe1.inten1 & INT_VDMAREADY) && !(mpe1.intsrc & INT_VDMAREADY) &&
+     (!(mpe1.vdmactla & VDMA_ACTIVE) || !(mpe1.vdmactlb & VDMA_ACTIVE)))
+    mpe1.TriggerInterrupt(INT_VDMAREADY);
 }
 
 void MpegHW_VldDmaWritten(const uint32 address)
