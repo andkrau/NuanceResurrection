@@ -45,6 +45,15 @@ bool mpegHwBusy = false;
 
 namespace {
 
+// One decoded macroblock waiting in the MCU: the IDCT output of its six blocks
+struct MpegMcuSlot
+{
+  int16 block[6][64]; // raster order
+  bool intra;
+  bool fieldDCT;
+  bool valid;
+};
+
 // ------------------------------------------------------------------------------------------
 // MPEG-2 variable length code tables (ISO/IEC 13818-2 Annex B)
 
@@ -899,12 +908,191 @@ void MpegHW_CommBDU(const uint32 source, const uint32 packet[4])
   }
 }
 
-const MpegMcuSlot* MpegHW_GetMcuSlot(const uint32 index)
+// ------------------------------------------------------------------------------------------
+// Motion compensation unit
+//
+// The MPEG driver sends the MCU one group of motion predictor DMA commands per macroblock
+// and component (Y, Cr, Cb): prediction reads from reference frames, then write-backs of
+// prediction + IDCT residual into the frame being decoded. Command mode bits:
+//   13    read (fetch a prediction) / write back
+//   11    pixel mode (raw transfer) instead of MCU mode
+//   10    last command of the macroblock
+//   6     4:3 horizontal scaling on write-back
+//   5     average with the prediction already held (bidirectional prediction)
+//   4-3   component: 00 Y, 01 Cr, 11 Cb (10 Cr/Cb, pixel mode only)
+//   2-0   000/001 16x16 frame, 010/011 16x16 field, 1x0/1x1 16x8 field: bit 0 selects the
+//         destination field (top/bottom lines of the macroblock)
+// x and y are half-pel positions (in field lines for field transfers). Bit 7 of the base
+// address selects the bottom field of the frame for field transfers. Frames are stored as a
+// raster luminance map (xsize*16 bytes per line) followed by a raster map of Cr,Cb byte pairs.
+
+namespace {
+
+struct MCU
 {
-  return bdu.mcu[index & 1].valid ? &bdu.mcu[index & 1] : nullptr;
+  uint8 pred[3][16][16]; // Y, Cr, Cb (chroma uses 8x8)
+  uint8 predCount[3][16];
+  int16 residual[3][16][16];
+  bool haveResidual;
+};
+
+MCU mcu;
+
+inline const uint8* MainBusByte(const uint32 address)
+{
+  return &nuonEnv.mainBusDRAM[address & (MAIN_BUS_SIZE - 1)];
 }
 
-uint32 MpegHW_GetMcuWriteIndex()
+inline uint8* MainBusByteW(const uint32 address)
 {
-  return bdu.mcuWrite;
+  return &nuonEnv.mainBusDRAM[address & (MAIN_BUS_SIZE - 1)];
+}
+
+// Take the oldest decoded macroblock from the BDU and arrange it in frame line order
+void LoadResidual()
+{
+  memset(mcu.residual, 0, sizeof(mcu.residual));
+  MpegMcuSlot& slot = bdu.mcu[bdu.mcuWrite ^ 1].valid ? bdu.mcu[bdu.mcuWrite ^ 1] : bdu.mcu[bdu.mcuWrite];
+  if(!slot.valid)
+    return;
+  for(uint32 b = 0; b < 4; b++)
+  {
+    const uint32 x0 = (b & 1) * 8;
+    for(uint32 r = 0; r < 8; r++)
+    {
+      // field DCT: blocks 0/1 hold the top field lines, blocks 2/3 the bottom field lines
+      const uint32 line = slot.fieldDCT ? (r * 2 + (b >> 1)) : ((b >> 1) * 8 + r);
+      for(uint32 i = 0; i < 8; i++)
+        mcu.residual[0][line][x0 + i] = slot.block[b][r * 8 + i];
+    }
+  }
+  for(uint32 r = 0; r < 8; r++)
+    for(uint32 i = 0; i < 8; i++)
+    {
+      mcu.residual[2][r][i] = slot.block[4][r * 8 + i]; // Cb
+      mcu.residual[1][r][i] = slot.block[5][r * 8 + i]; // Cr
+    }
+  slot.valid = false;
+}
+
+struct Geometry
+{
+  uint32 comp;      // 0 Y, 1 Cr, 2 Cb
+  uint32 size;      // 16 or 8
+  uint32 rows;      // macroblock lines transferred
+  uint32 firstRow, rowStep;
+  uint32 frameBase; // address of the first line of the (field of the) frame
+  uint32 lineStride;
+  uint32 sampleStep, sampleOffset;
+};
+
+Geometry GetGeometry(const uint32 flags, const uint32 base)
+{
+  Geometry g;
+  const uint32 rc = (flags >> 3) & 3;
+  g.comp = (rc == 0) ? 0 : ((rc == 3) ? 2 : 1);
+  g.size = g.comp ? 8 : 16;
+  const uint32 stride = ((flags >> 16) & 0xFF) * 16;
+  const uint32 fff = flags & 7;
+  const bool field = (fff >= 2);
+  g.frameBase = (base & ~0x80U) + (field && (base & 0x80U) ? stride : 0);
+  g.lineStride = field ? stride * 2 : stride;
+  if(fff >= 4)
+  {
+    g.rows = g.size / 2;
+    g.firstRow = fff & 1;
+    g.rowStep = 2;
+  }
+  else
+  {
+    g.rows = g.size;
+    g.firstRow = 0;
+    g.rowStep = 1;
+  }
+  g.sampleStep = g.comp ? 2 : 1;
+  g.sampleOffset = (g.comp == 2) ? 1 : 0;
+  return g;
+}
+
+void Predict(const uint32 flags, const uint32 base, const uint32 x, const uint32 y)
+{
+  const Geometry g = GetGeometry(flags, base);
+  const uint32 hx = x & 1, hy = y & 1;
+  const uint32 sx = (x & 0x7FF) >> 1, sy = (y & 0x7FF) >> 1;
+  const bool average = (flags & (1U << 5)) != 0;
+  for(uint32 i = 0; i < g.rows; i++)
+  {
+    const uint32 row = g.firstRow + i * g.rowStep;
+    const uint32 line0 = g.frameBase + (sy + i) * g.lineStride + g.sampleOffset;
+    const uint32 line1 = line0 + g.lineStride;
+    const bool avg = average && mcu.predCount[g.comp][row];
+    for(uint32 c = 0; c < g.size; c++)
+    {
+      const uint32 o0 = (sx + c) * g.sampleStep, o1 = o0 + g.sampleStep;
+      uint32 p;
+      const uint32 a = *MainBusByte(line0 + o0);
+      if(hx && hy)
+        p = (a + *MainBusByte(line0 + o1) + *MainBusByte(line1 + o0) + *MainBusByte(line1 + o1) + 2) >> 2;
+      else if(hx)
+        p = (a + *MainBusByte(line0 + o1) + 1) >> 1;
+      else if(hy)
+        p = (a + *MainBusByte(line1 + o0) + 1) >> 1;
+      else
+        p = a;
+      uint8& d = mcu.pred[g.comp][row][c];
+      d = avg ? (uint8)((d + p + 1) >> 1) : (uint8)p;
+    }
+    mcu.predCount[g.comp][row]++;
+  }
+}
+
+void WriteBack(const uint32 flags, const uint32 base, const uint32 x, const uint32 y)
+{
+  const Geometry g = GetGeometry(flags, base);
+  if(!mcu.haveResidual)
+  {
+    LoadResidual();
+    mcu.haveResidual = true;
+  }
+  const uint32 dx = (x & 0x7FF) >> 1, dy = (y & 0x7FF) >> 1;
+  for(uint32 i = 0; i < g.rows; i++)
+  {
+    const uint32 row = g.firstRow + i * g.rowStep;
+    const uint32 line = g.frameBase + (dy + i) * g.lineStride + g.sampleOffset;
+    const bool predicted = mcu.predCount[g.comp][row] != 0;
+    for(uint32 c = 0; c < g.size; c++)
+    {
+      int32 v = mcu.residual[g.comp][row][c] + (predicted ? mcu.pred[g.comp][row][c] : 0);
+      v = (v < 0) ? 0 : ((v > 255) ? 255 : v);
+      *MainBusByteW(line + (dx + c) * g.sampleStep) = (uint8)v;
+    }
+  }
+}
+
+void EndMacroblock()
+{
+  memset(mcu.predCount, 0, sizeof(mcu.predCount));
+  mcu.haveResidual = false;
+}
+
+} // namespace
+
+uint32 MpegHW_MotionCommand(const uint32 flags, const uint32 base, const uint32 x, const uint32 y)
+{
+  const bool bRead = (flags & (1U << 13)) != 0;
+  if(!(flags & (1U << 11))) // pixel mode transfers are not used by known drivers
+  {
+    if(bRead)
+      Predict(flags, base, x, y);
+    else
+      WriteBack(flags, base, x, y);
+  }
+
+  if(!bRead && (flags & (1U << 10)))
+    EndMacroblock();
+
+  if(flags & (1U << 30))
+    return 0;
+  // after the prediction reads the MCU holds the reconstructed macroblock
+  return bRead ? (INT_MDMADONE | INT_MDMAREADY | INT_MCUMBDONE) : (INT_MDMADONE | INT_MDMAREADY);
 }
