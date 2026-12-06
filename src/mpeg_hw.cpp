@@ -198,8 +198,10 @@ struct BDU
   uint32 commCmd, commPackets, commIndex;
 
   // VLD DMA channel state (the registers themselves are in MPE1)
-  uint32 vdmaChannel;
   uint32 vdmaOffset[2];
+  // channels are read in the order they were started
+  uint32 vdmaStartOrder[2], vdmaStarts;
+  bool vdmaRunning[2];
 
   MpegMcuSlot mcu[2];
   uint32 mcuWrite;
@@ -244,38 +246,54 @@ bool PullWord()
   MPE& mpe1 = nuonEnv.mpe[1];
   for(uint32 tries = 0; tries < 2; tries++)
   {
-    uint32& ctl = bdu.vdmaChannel ? mpe1.vdmactlb : mpe1.vdmactla;
-    uint32& ptr = bdu.vdmaChannel ? mpe1.vdmaptrb : mpe1.vdmaptra;
-    if(ctl & VDMA_ACTIVE)
+    // the active channel that was started first
+    int32 ch = -1;
+    for(uint32 c = 0; c < 2; c++)
     {
-      uint32 count = ctl & VDMA_COUNT_MASK;
-      const bool pushed = (count != 0);
-      if(pushed)
+      const uint32 ctlc = c ? mpe1.vdmactlb : mpe1.vdmactla;
+      if(!(ctlc & VDMA_ACTIVE))
       {
-        const uint8* const src = &mpe1.dtrom[((ptr & 0x007FFFF0U) + bdu.vdmaOffset[bdu.vdmaChannel]) & MPE_VALID_MEMORY_MASK];
-        bdu.fifo.push_back(src[0]);
-        bdu.fifo.push_back(src[1]);
-        bdu.vdmaOffset[bdu.vdmaChannel] += 2;
-        if(bdu.vdmaOffset[bdu.vdmaChannel] == 16)
-        {
-          ptr = (ptr + 16) & 0x007FFFF0U;
-          bdu.vdmaOffset[bdu.vdmaChannel] = 0;
-        }
-        count -= 2;
-        ctl = (ctl & ~VDMA_COUNT_MASK) | count;
+        bdu.vdmaRunning[c] = false;
+        continue;
       }
-      if(count == 0)
+      if(!bdu.vdmaRunning[c])
       {
-        //channel finished: continue with the other one
-        ctl &= ~VDMA_ACTIVE;
-        mpe1.TriggerInterrupt(INT_VDMADONE | INT_VDMAREADY);
-        bdu.vdmaChannel ^= 1;
+        bdu.vdmaRunning[c] = true;
+        bdu.vdmaStartOrder[c] = ++bdu.vdmaStarts;
       }
-      if(pushed)
-        return true;
-      continue;
+      if(ch < 0 || (int32)(bdu.vdmaStartOrder[c] - bdu.vdmaStartOrder[ch]) < 0)
+        ch = (int32)c;
     }
-    bdu.vdmaChannel ^= 1;
+    if(ch < 0)
+      break;
+
+    uint32& ctl = ch ? mpe1.vdmactlb : mpe1.vdmactla;
+    uint32& ptr = ch ? mpe1.vdmaptrb : mpe1.vdmaptra;
+    uint32 count = ctl & VDMA_COUNT_MASK;
+    const bool pushed = (count != 0);
+    if(pushed)
+    {
+      const uint8* const src = &mpe1.dtrom[((ptr & 0x007FFFF0U) + bdu.vdmaOffset[ch]) & MPE_VALID_MEMORY_MASK];
+      bdu.fifo.push_back(src[0]);
+      bdu.fifo.push_back(src[1]);
+      bdu.vdmaOffset[ch] += 2;
+      if(bdu.vdmaOffset[ch] == 16)
+      {
+        ptr = (ptr + 16) & 0x007FFFF0U;
+        bdu.vdmaOffset[ch] = 0;
+      }
+      count -= 2;
+      ctl = (ctl & ~VDMA_COUNT_MASK) | count;
+    }
+    if(count == 0)
+    {
+      //channel finished
+      ctl &= ~VDMA_ACTIVE;
+      bdu.vdmaRunning[ch] = false;
+      mpe1.TriggerInterrupt(INT_VDMADONE | INT_VDMAREADY);
+    }
+    if(pushed)
+      return true;
   }
 
   // both channels idle: ask MPE1 for more data
@@ -348,8 +366,9 @@ DecodeResult DecodeBlock(const uint32 blockNum, const bool intra, int32 qf[64])
     const uint32 dcAvail = Available();
     const uint32 dcPeek = dcAvail >= 16 ? 16 : dcAvail;
     const VlcEntry& e = ((cc == 0) ? dcLumaTable : dcChromaTable)[Peek(dcPeek) << (16 - dcPeek)];
+    // with fewer than 16 bits buffered a missing entry may just be a truncated code
     if(e.len == 0 || e.len > Available())
-      return (e.len == 0) ? DECODE_DC_ERROR : DECODE_NEED_DATA;
+      return (e.len == 0 && dcAvail >= 16) ? DECODE_DC_ERROR : DECODE_NEED_DATA;
     Skip(e.len);
     const uint32 size = (uint32)e.level;
     int32 diff = 0;
@@ -392,7 +411,7 @@ DecodeResult DecodeBlock(const uint32 blockNum, const bool intra, int32 qf[64])
     const uint32 peekBits = avail >= 16 ? 16 : avail;
     const VlcEntry& e = table[Peek(peekBits) << (16 - peekBits)];
     if(e.len == 0)
-      return DECODE_AC_ERROR;
+      return (avail >= 16) ? DECODE_AC_ERROR : DECODE_NEED_DATA;
     if(e.run == VLC_EOB)
     {
       if(e.len > avail)
@@ -536,7 +555,8 @@ void UpdateFlags();
 bool DecodeMacroblock()
 {
   const bool intra = (bdu.mblock & BDU_MBLOCK_INTRA) != 0;
-  const uint32 cbp = intra ? 0x3F : (bdu.cbp & 0x3F);
+  // the driver writes vlcbp for every macroblock (0x3F for intra ones, 0 for skipped ones)
+  const uint32 cbp = bdu.cbp & 0x3F;
   const uint32 startRd = bdu.rd;
   int32 savedPred[3];
   memcpy(savedPred, bdu.dcPred, sizeof(savedPred));
@@ -695,8 +715,10 @@ void MpegHW_Reset()
   bdu.commCmd = 0;
   bdu.commPackets = 0;
   bdu.commIndex = 0;
-  bdu.vdmaChannel = 0;
   bdu.vdmaOffset[0] = bdu.vdmaOffset[1] = 0;
+  bdu.vdmaStartOrder[0] = bdu.vdmaStartOrder[1] = 0;
+  bdu.vdmaStarts = 0;
+  bdu.vdmaRunning[0] = bdu.vdmaRunning[1] = false;
   memset(bdu.mcu, 0, sizeof(bdu.mcu));
   bdu.mcuWrite = 0;
   bdu.bduBusy = bdu.dctBusy = 0;
@@ -839,6 +861,19 @@ void MpegHW_VldDmaWritten(const uint32 address)
     bdu.vdmaOffset[0] = 0;
   else if(address == 0x1130)
     bdu.vdmaOffset[1] = 0;
+  // note the start order of a channel as soon as it is activated
+  MPE& mpe1 = nuonEnv.mpe[1];
+  for(uint32 c = 0; c < 2; c++)
+  {
+    const bool active = ((c ? mpe1.vdmactlb : mpe1.vdmactla) & VDMA_ACTIVE) != 0;
+    if(active && !bdu.vdmaRunning[c])
+    {
+      bdu.vdmaRunning[c] = true;
+      bdu.vdmaStartOrder[c] = ++bdu.vdmaStarts;
+    }
+    else if(!active)
+      bdu.vdmaRunning[c] = false;
+  }
   Resume();
 }
 
@@ -1017,8 +1052,10 @@ Geometry GetGeometry(const uint32 flags, const uint32 base)
 void Predict(const uint32 flags, const uint32 base, const uint32 x, const uint32 y)
 {
   const Geometry g = GetGeometry(flags, base);
-  const uint32 hx = x & 1, hy = y & 1;
-  const uint32 sx = (x & 0x7FF) >> 1, sy = (y & 0x7FF) >> 1;
+  // field transfers: y counts frame lines, so field line = y / 4
+  const bool field = (flags & 7) >= 2;
+  const uint32 hx = x & 1, hy = field ? ((y >> 1) & 1) : (y & 1);
+  const uint32 sx = (x & 0x7FF) >> 1, sy = (y & 0x7FF) >> (field ? 2 : 1);
   const bool average = (flags & (1U << 5)) != 0;
   for(uint32 i = 0; i < g.rows; i++)
   {
@@ -1054,7 +1091,7 @@ void WriteBack(const uint32 flags, const uint32 base, const uint32 x, const uint
     LoadResidual();
     mcu.haveResidual = true;
   }
-  const uint32 dx = (x & 0x7FF) >> 1, dy = (y & 0x7FF) >> 1;
+  const uint32 dx = (x & 0x7FF) >> 1, dy = (y & 0x7FF) >> (((flags & 7) >= 2) ? 2 : 1);
   for(uint32 i = 0; i < g.rows; i++)
   {
     const uint32 row = g.firstRow + i * g.rowStep;
