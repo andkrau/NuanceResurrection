@@ -183,6 +183,9 @@
     <ClCompile Include="src\mpe.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\mpeg_hw.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\mpe_alloc.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -405,6 +408,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\mpe.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\mpeg_hw.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\mpe_alloc.h">

@@ -167,6 +167,7 @@ set(NUANCE_SOURCES
     src/mpe.cpp
     src/MPEControlRegisters.cpp
     src/mpe_alloc.cpp
+    src/mpeg_hw.cpp
     src/nativecodecache.cpp
     $<IF:$<PLATFORM_ID:Windows>,src/NuanceMain.cpp,src/NuanceMain_linux.cpp>
     src/NuonEnvironment.cpp

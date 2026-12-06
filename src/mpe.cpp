@@ -35,6 +35,7 @@
 #include "X86EmitTypes.h"
 #include "Utility.h"
 #include "NuanceMain.h"
+#include "mpeg_hw.h"
 
 #define LOG_MPE_INDEX (1)
 
@@ -2188,6 +2189,13 @@ bool MPE::FetchDecodeExecute()
       }
         
       bCallingMediaCallback = false;
+    }
+
+    if(mpeIndex == 2 && mpegBduInUse)
+    {
+      if(mpegHwBusy)
+        MpegHW_Tick((uint32)cycleCounter);
+      cc = (cc & ~(CC_COPROCESSOR0 | CC_COPROCESSOR1)) | mpegCoprFlags;
     }
 
     if(!skip_to_halt_block && ecuSkipCounter != 0)

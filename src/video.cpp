@@ -689,10 +689,9 @@ void RenderVideo(const int winwidth, const int winheight)
     switch(pixType)
     {
       case 0:
-        //mpeg
-        //!! not supported
-        bMainChannelActive = false;
-        goto process_overlay_buffer;
+        //mpeg: converted below
+        pixWidthShift = 0;
+        pixWidth = 1;
         break;
       case 1:
         //4 bit
@@ -740,6 +739,36 @@ void RenderVideo(const int winwidth, const int winheight)
     pMainChannelBuffer = ptrNuonFrameBuffer;
     if (pixType == 4 || pixType == 2) // pixel shader does the color conversion?
     {
+      goto process_overlay_buffer;
+    }
+
+    if (pixType == 0)
+    {
+      //MPEG frame buffer: the luma map is followed by a map of interleaved Cr,Cb pairs
+      //with one pair per 2x2 luma pixels (4:2:0). The whole frame buffer is the source.
+      const uint32 w = (structMainChannel.src_width < ALLOCATED_TEXTURE_WIDTH) ? structMainChannel.src_width : ALLOCATED_TEXTURE_WIDTH;
+      const uint32 h = (structMainChannel.src_height < ALLOCATED_TEXTURE_HEIGHT) ? structMainChannel.src_height : ALLOCATED_TEXTURE_HEIGHT;
+      const uint32 stride = structMainChannel.src_width;
+      const uint8* const luma = (const uint8*)nuonEnv.GetPointerToSystemMemory((uint32)structMainChannel.base);
+      const uint8* const chroma = luma + stride * structMainChannel.src_height;
+      const bool interlaced = (structMainChannel.dmaflags & 1) != 0;
+      uint32* ptrMainDisplayBuffer = mainChannelBuffer;
+
+      for(uint32 row = 0; row < h; row++)
+      {
+        //interlaced source: take the chroma line from the same field
+        const uint32 crow = interlaced ? (((row >> 2) << 1) | (row & 1)) : (row >> 1);
+        const uint8* const pY = luma + row * stride;
+        const uint8* const pC = chroma + crow * stride;
+        for(uint32 col = 0; col < w; col++)
+        {
+          const uint8 Y  = pY[col];
+          const uint8 CR = pC[col & ~1U];
+          const uint8 CB = pC[col | 1U];
+          //Alpha for main channel is opaque
+          *ptrMainDisplayBuffer++ = (0xFFu << 24) | ((uint32)CB << 16) | ((uint32)CR << 8) | (uint32)Y;
+        }
+      }
       goto process_overlay_buffer;
     }
 
