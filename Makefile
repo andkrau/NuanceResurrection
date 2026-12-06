@@ -35,6 +35,19 @@ instructiontest.cof: $(OBJS)
 
 ###############################
 
+# Nuance's BIOS (MPE3) and miniBIOS (media MPE): make bios
+
+BIOS = bios.cof minibios.cof minibiosX.cof
+
+bios: $(BIOS)
+
+$(BIOS): %.cof: %.s
+	llama -fecoff -nologo -o $@ $<
+
+.PHONY: bios clean
+
+###############################
+
 clean:
 	-$(RM) *.o
 	-$(RM) NUON.CD

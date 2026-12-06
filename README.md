@@ -64,6 +64,21 @@ make -j$(nproc)
 The bios.cof, minibios.cof, minibiosX.cof, nuance.cfg and GLSL shader files are
 automatically copied to the build directory by CMake.
 
+### BIOS
+
+bios.cof, minibios.cof and minibiosX.cof are assembled from bios.s, minibios.s and
+minibiosX.s with the VM Labs SDK's llama assembler, and are kept in the repository so
+the emulator builds don't need the SDK. After changing one of the .s files, rebuild
+them with the SDK's make, for example with https://github.com/cubanismo/nuon-sdk on Linux:
+
+```bash
+. ~/nuon-sdk/env.sh
+make bios
+```
+
+src/Bios.h has the addresses of some bios.cof routines (vmnm bios.cof lists them); update
+them if a change moves those routines.
+
 ## Project structure
 
 ```
