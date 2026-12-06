@@ -3,6 +3,7 @@
 #include "byteswap.h"
 #include "mpe.h"
 #include "comm.h"
+#include "mpeg_hw.h"
 #include "NuonEnvironment.h"
 
 extern NuonEnvironment nuonEnv;
@@ -133,6 +134,10 @@ void DoCommBusController(void)
           }
           break;
       }
+    }
+    else if(target == COMM_ID_BDU)
+    {
+      MpegHW_CommBDU(currentTransmitID, nuonEnv.mpe[currentTransmitID].commxmit);
     }
     else if(target == COMM_ID_VDG)
     {

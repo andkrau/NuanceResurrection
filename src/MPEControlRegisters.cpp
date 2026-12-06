@@ -5,6 +5,7 @@
 #include "mpe.h"
 #include "NuonMemoryMap.h"
 #include "NuonEnvironment.h"
+#include "mpeg_hw.h"
 
 extern NuonEnvironment nuonEnv;
 #ifdef LOG_COMM
@@ -199,6 +200,11 @@ uint32 MPE::ReadControlRegister(const uint32 address, const uint32 entrypRegs[48
       //vdmaptrb (MPE1 only)
       return vdmaptrb & 0x007FFFF0U;
     default:
+      if((address >= 0x1200) && (address < 0x1400))
+      {
+        //vld and bdu control registers (MPE2 only)
+        return (mpeIndex == 2) ? MpegHW_ReadBDU(address) : 0;
+      }
       //no special handling: return control register contents verbatim
       return *(&mpectl + (address >> 4));
   }
@@ -746,20 +752,31 @@ do_mdmacmd: // for batch commands
     case 0x110:
       //vdmactla (MPE1 only): bit 24 a_active + bits 19-0 a_count (must be even)
       vdmactla = data & ((1U << 24) | 0xFFFFEU);
+      if(mpeIndex == 1) MpegHW_VldDmaWritten(address);
       return;
     case 0x111:
       //vdmactlb (MPE1 only): bit 24 b_active + bits 19-0 b_count (must be even)
       vdmactlb = data & ((1U << 24) | 0xFFFFEU);
+      if(mpeIndex == 1) MpegHW_VldDmaWritten(address);
       return;
     case 0x112:
       //vdmaptra (MPE1 only): bits 22-4 vector address in MPE memory
       vdmaptra = data & 0x007FFFF0U;
+      if(mpeIndex == 1) MpegHW_VldDmaWritten(address);
       return;
     case 0x113:
       //vdmaptrb (MPE1 only): bits 22-4 vector address in MPE memory
       vdmaptrb = data & 0x007FFFF0U;
+      if(mpeIndex == 1) MpegHW_VldDmaWritten(address);
       return;
     default:
+      if((address >= 0x1200) && (address < 0x1400))
+      {
+        //vld and bdu control registers (MPE2 only)
+        if(mpeIndex == 2)
+          MpegHW_WriteBDU(address, data);
+        return;
+      }
       //no special handling: write control register contents verbatim
       *(&mpectl + (address >> 4)) = data;
       return;
