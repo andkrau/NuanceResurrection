@@ -28,18 +28,9 @@ void MpegHW_AssertVdmaReady();
 // Communication bus packet to the BDU (DZZ and IQ memory access)
 void MpegHW_CommBDU(const uint32 source, const uint32 packet[4]);
 
-// One decoded macroblock waiting in the MCU: the IDCT output of its six blocks
-struct MpegMcuSlot
-{
-  int16 block[6][64]; // raster order, [-256,255]
-  bool intra;
-  bool fieldDCT;
-  bool valid;
-};
-
-// The macroblock most recently written to the MCU by the BDU (nullptr if none)
-const MpegMcuSlot* MpegHW_GetMcuSlot(const uint32 index);
-uint32 MpegHW_GetMcuWriteIndex();
+// Motion predictor DMA command (main bus DMA type 2) for the MCU: flags, SDRAM base, x, y.
+// Returns the interrupts to raise on the requesting MPE when this command ends a batch.
+uint32 MpegHW_MotionCommand(const uint32 flags, const uint32 base, const uint32 x, const uint32 y);
 
 // Advance the BDU/MCU timers by the number of cycles MPE2 just executed
 extern bool mpegHwBusy;
