@@ -367,7 +367,10 @@ void PumpAudio(const bool bRefresh)
     dst[2] = src[audioRightOffset + msb];
     dst[3] = src[audioRightOffset + msb + 1];
   }
-  nuonEnv.PushAudioPeriod(audioPeriod);
+  //no room in the host ring yet: the same half goes out at the next pump (the PE waits for its
+  //interrupt meanwhile) instead of being dropped
+  if(!nuonEnv.PushAudioPeriod(audioPeriod))
+    return;
 
   audioRaised++;
   for(uint32 i = 0; i < 4; i++)
