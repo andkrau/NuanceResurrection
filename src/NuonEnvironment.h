@@ -28,6 +28,8 @@ enum class ConfigTokenType
   CONFIG_STRING
 };
 
+void PE_Pump();
+
 class ControllerButtonMapping final
 {
 public:
@@ -123,6 +125,10 @@ public:
   // try again on the next loop iteration
   bool TryPushAudioPeriod();
 
+  // Push one period (audioRingPeriodBytes of big-endian 16-bit stereo) into the host audio
+  // ring, without an audio interrupt. Returns false if the ring isn't ready or has no free slot.
+  bool PushAudioPeriod(const uint8* pPeriod);
+
   // Drain up to maxFrames stereo frames from the host audio ring into dst
   // (already little-endian int16 interleaved L/R). Returns the number of frames
   // written. Used by the libretro core's audio_batch_cb path; the standalone
@@ -171,7 +177,8 @@ public:
 
   void TriggerVideoInterrupt()
   {
-    ScheduleInterrupt(INT_VIDTIMER);
+    if(!bPEVideoInterrupt)
+      ScheduleInterrupt(INT_VIDTIMER);
   }
 
   LONG schedule_intsrc;
@@ -181,8 +188,13 @@ public:
     _InterlockedOr(&schedule_intsrc,(LONG)which);
   }
 
+  bool bPEPump; // presentation engine loaded: PE_Pump runs its system timer 0 and disc data
+  bool bPEVideoInterrupt; // the video interrupt comes from the PE's vertical interrupt line (PE_Pump), not once per field
+
   inline void TriggerScheduledInterrupts()
   {
+    if(bPEPump)
+      PE_Pump();
     const uint32 which = _InterlockedExchange(&schedule_intsrc,(LONG)0);
     if(which)
     {
@@ -273,6 +285,7 @@ public:
   bool bUseCRTshader;
 
   bool bStartFullscreen; // go fullscreen when a program is loaded from the command line
+  std::string presentationEngineFile; // unpacked presentation engine COFF image from a player firmware, loaded by LoadPE ([PresentationEngine])
 
   FILE *debugLogFile;
 

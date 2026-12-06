@@ -16,6 +16,7 @@
 #include "joystick.h"
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
+#include "pe_loader.h"
 #include "byteswap.h"
 #include <cctype>
 #include <cstdlib>
@@ -188,6 +189,9 @@ void NuonEnvironment::InitAudio()
 // pNuonAudioBuffer points at the previous game's memory.
 void NuonEnvironment::ResetForReload()
 {
+  // A presentation engine left loaded by the previous run must not keep running
+  PE_Reset();
+
   // Drop audio device, the new game's BIOS calls will lazily re-create it
   CloseAudio();
 
@@ -276,6 +280,23 @@ void NuonEnvironment::SetAudioVolume(uint32 volume)
   if(audioDevice)
     ma_device_set_master_volume(audioDevice, audioVolume);
 #endif
+}
+
+bool NuonEnvironment::PushAudioPeriod(const uint8* pPeriod)
+{
+  if(!audioRing)
+    return false;
+
+  const uint32 periodBytes = audioRingPeriodBytes;
+  const uint32 ringSize    = audioRingSize;
+  const uint32 w           = audioRingWritePos.load(std::memory_order_relaxed);
+  const uint32 r           = audioRingReadPos.load(std::memory_order_acquire);
+  if((w - r) + periodBytes > ringSize) // ring is full - back-pressure
+    return false;
+
+  ConvertNuonAudioData(pPeriod, audioRing + (w % ringSize), periodBytes);
+  audioRingWritePos.store(w + periodBytes, std::memory_order_release);
+  return true;
 }
 
 bool NuonEnvironment::TryPushAudioPeriod()
@@ -511,6 +532,8 @@ void NuonEnvironment::Init()
   timer_rate[3] = -1;
 
   schedule_intsrc = 0;
+  bPEPump = false;
+  bPEVideoInterrupt = false;
 
   for(uint32 i = 0; i < 4; i++)
     mpe[i].Init(i, mainBusDRAM, systemBusDRAM, flashEEPROM.GetBasePointer());
@@ -990,6 +1013,12 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
   fprintf_s(configFile, "[StartFullscreen]\n");
   fprintf_s(configFile, "%s\n\n", bStartFullscreen ? "Enabled" : "Disabled");
 
+  if (!presentationEngineFile.empty())
+  {
+    fprintf_s(configFile, "[PresentationEngine]\n");
+    fprintf_s(configFile, "%s\n\n", presentationEngineFile.c_str());
+  }
+
   if (debugLogFileName)
   {
     fprintf_s(configFile, "[DebugLogFile]\n");
@@ -1201,6 +1230,12 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           tokenType = ReadConfigLine(configFile,line);
           ReplaceNewline(line, 0, 1024);
           bStartFullscreen = !_stricmp(line,"Enabled");
+        }
+        else if (_strnicmp(&line[1],"PresentationEngine]",sizeof("PresentationEngine]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          presentationEngineFile = line;
         }
         else if (_strnicmp(&line[1],"DebugLogFile]",sizeof("DebugLogFile]")) == 0)
         {

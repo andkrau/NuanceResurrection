@@ -17,6 +17,7 @@
 #include "mpe_alloc.h"
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
+#include "pe_loader.h"
 #include "PresentationEngine.h"
 #include "timer.h"
 #include "video.h"
@@ -227,6 +228,7 @@ void BiosResume(MPE &mpe)
 {
   ResetMPEFlags(mpe);
   *((uint32 *)nuonEnv.GetPointerToMemory(mpe.mpeIndex,NUM_INSTALLED_COMMRECV_HANDLERS_ADDRESS)) = 0;
+  PE_Unload();
 }
 
 void WillNotImplement(MPE &mpe)
@@ -502,7 +504,7 @@ MediaIoctl, //_MediaIoctl (95)
 SpinWait, //_spinwait (96)
 UnimplementedCacheHandler, //_CacheConfigX (97)
 NullBiosHandler, //_LoadGame (98)
-NullBiosHandler, //_LoadPE (99)
+PE_Load, //_LoadPE (99)
 DMAWait, //_Dma_wait (100)
 DMADo, //_Dma_do (101)
 PatchJumptable, //_PatchJumptable (102)
