@@ -165,6 +165,7 @@ set(NUANCE_SOURCES
     src/memory.cpp
     src/MemoryManager.cpp
     src/mpe.cpp
+    src/mpe_rom.cpp
     src/MPEControlRegisters.cpp
     src/mpe_alloc.cpp
     src/mpeg_hw.cpp
