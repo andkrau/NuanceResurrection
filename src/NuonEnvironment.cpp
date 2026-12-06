@@ -75,6 +75,20 @@ extern VidDisplay structMainDisplay;
     const uint32 r = nuonEnv->audioRingReadPos.load(std::memory_order_relaxed);
     const uint32 w = nuonEnv->audioRingWritePos.load(std::memory_order_acquire);
     const uint32 avail = w - r; // unsigned wrap is fine: gap is bounded by ringSize
+
+    // Jitter cushion: after the ring ran dry, wait until AUDIO_PRIME_MS are buffered before playing
+    // again. Production and playback run at the same rate, so without it the ring stays nearly
+    // empty and every producer delay longer than the data in hand becomes a dropout
+    if(!nuonEnv->audioPrimed)
+    {
+      if(avail < nuonEnv->audioPrimeBytes)
+      {
+        memset(pOutput, 0, bytesNeeded);
+        return;
+      }
+      nuonEnv->audioPrimed = true;
+    }
+
     const ma_uint32 toCopy = (bytesNeeded < avail) ? bytesNeeded : avail;
 
     if(toCopy > 0)
@@ -93,7 +107,10 @@ extern VidDisplay structMainDisplay;
     }
 
     if(toCopy < bytesNeeded)
+    {
       memset((uint8*)pOutput + toCopy, 0, bytesNeeded - toCopy); // true underrun (producer behind)
+      nuonEnv->audioPrimed = false;
+    }
   }
 #endif
 
@@ -158,6 +175,11 @@ void NuonEnvironment::InitAudio()
   audioRing = new uint8[audioRingSize];
   audioRingWritePos.store(0, std::memory_order_relaxed);
   audioRingReadPos.store(0, std::memory_order_relaxed);
+  // jitter cushion: AUDIO_PRIME_MS, at most half the ring, whole frames
+  audioPrimeBytes = (uint32)(((uint64)nuonAudioPlaybackRate * 4 * AUDIO_PRIME_MS) / 1000) & ~3U;
+  if(audioPrimeBytes > (audioRingSize >> 1))
+    audioPrimeBytes = (audioRingSize >> 1) & ~3U;
+  audioPrimed = false;
 
   // both should never happen
   audioDeviceRate = nuonAudioPlaybackRate;
