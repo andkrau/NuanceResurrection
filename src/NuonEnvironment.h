@@ -288,6 +288,8 @@ public:
   bool bUseCRTshader;
 
   bool bStartFullscreen; // go fullscreen when a program is loaded from the command line
+  bool bMPEThreads;      // [MPEThreads]: one host thread per MPE (64-bit Windows builds)
+  uint32 mpeClockMHz;    // [MPEClockMHz]: threaded MPEs run no faster than this clock (0 = no limit)
   std::string presentationEngineFile; // unpacked presentation engine COFF image from a player firmware, loaded by LoadPE ([PresentationEngine])
 
   FILE *debugLogFile;

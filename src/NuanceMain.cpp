@@ -1303,17 +1303,20 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
   // test option NUANCE_QUANTUM=<packets>: the MPEs run that far apart (see mpeQuantum)
   if(const char* const q = getenv("NUANCE_QUANTUM"))
     mpeQuantum = (atoi(q) > 1) ? (uint32)atoi(q) : 1;
-  // test option NUANCE_THREADS=1: one host thread per MPE (64-bit builds), skew NUANCE_QUANTUM
-  // (default 1000), no faster than an MPE clock of NUANCE_MHZ (default 54, Aries 2; 0 = no limit)
+  // [MPEThreads]: one host thread per MPE (64-bit builds), skew NUANCE_QUANTUM (default 1000), no
+  // faster than an MPE clock of [MPEClockMHz] (default 54, Aries 2; 0 = no limit). The environment
+  // variables NUANCE_THREADS (0/1) and NUANCE_MHZ override the configuration file.
+  bool bThreads = nuonEnv.bMPEThreads;
   if(const char* const t = getenv("NUANCE_THREADS"))
-    if(atoi(t) > 0)
-    {
-      if(mpeQuantum <= 1)
-        mpeQuantum = 1000;
-      const char* const mhz = getenv("NUANCE_MHZ");
-      mpeThrottleRate = mhz ? (uint32)atoi(mhz) : 54;
-      StartMPEThreads();
-    }
+    bThreads = (atoi(t) > 0);
+  if(bThreads)
+  {
+    if(mpeQuantum <= 1)
+      mpeQuantum = 1000;
+    const char* const mhz = getenv("NUANCE_MHZ");
+    mpeThrottleRate = mhz ? (uint32)atoi(mhz) : nuonEnv.mpeClockMHz;
+    StartMPEThreads();
+  }
   while(!bQuit)
   {
     display.MessagePump();

@@ -560,6 +560,8 @@ void NuonEnvironment::Init()
   bUseCRTshader = true;
 
   bStartFullscreen = true;
+  bMPEThreads = false;
+  mpeClockMHz = 54;
 
   trigger_render_video = false;
 
@@ -1050,6 +1052,12 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
   fprintf_s(configFile, "[StartFullscreen]\n");
   fprintf_s(configFile, "%s\n\n", bStartFullscreen ? "Enabled" : "Disabled");
 
+  fprintf_s(configFile, "[MPEThreads]\n");
+  fprintf_s(configFile, "%s\n\n", bMPEThreads ? "Enabled" : "Disabled");
+
+  fprintf_s(configFile, "[MPEClockMHz]\n");
+  fprintf_s(configFile, "%u\n\n", mpeClockMHz);
+
   if (!presentationEngineFile.empty())
   {
     fprintf_s(configFile, "[PresentationEngine]\n");
@@ -1267,6 +1275,19 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           tokenType = ReadConfigLine(configFile,line);
           ReplaceNewline(line, 0, 1024);
           bStartFullscreen = !_stricmp(line,"Enabled");
+        }
+        else if(_strnicmp(&line[1],"MPEThreads]",sizeof("MPEThreads]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          bMPEThreads = !_stricmp(line,"Enabled");
+        }
+        else if(_strnicmp(&line[1],"MPEClockMHz]",sizeof("MPEClockMHz]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          const int mhz = atoi(line);
+          mpeClockMHz = (mhz > 0) ? (uint32)mhz : 0;
         }
         else if (_strnicmp(&line[1],"PresentationEngine]",sizeof("PresentationEngine]")) == 0)
         {
