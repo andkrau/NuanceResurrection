@@ -78,6 +78,9 @@
     <ClCompile Include="src\bdma_type12.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\bdma_type6.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\bdma_type5.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -291,6 +294,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\bdma_type12.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\bdma_type6.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\bdma_type5.h">

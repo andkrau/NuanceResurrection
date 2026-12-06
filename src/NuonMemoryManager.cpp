@@ -20,7 +20,7 @@ uint32 NuonMemoryManager::Alloc(const uint32 requestedBytes, const uint32 reques
     {
       char msg[128];
       sprintf_s(msg,sizeof(msg),"Illegal Main Bus memory address allocation: %8.8lX",address);
-      MessageBox(NULL,"MemAlloc Error",msg,MB_OK);
+      EmulationMessageBox("MemAlloc Error",msg);
     }
 #endif
   }
@@ -33,7 +33,7 @@ uint32 NuonMemoryManager::Alloc(const uint32 requestedBytes, const uint32 reques
     {
       char msg[128];
       sprintf_s(msg,sizeof(msg),"Illegal Other Bus memory address allocation: %8.8lX",address);
-      MessageBox(NULL,"MemAlloc Error",msg,MB_OK);
+      EmulationMessageBox("MemAlloc Error",msg);
     }
 #endif
   }

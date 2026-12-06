@@ -39,6 +39,7 @@ void MPERun(MPE &mpe);
 void MPERunThread(MPE &mpe);
 void MPEStop(MPE &mpe);
 void MPELoad(MPE &mpe);
+void MemLoadCoff(MPE &mpe);
 void MPEReadRegister(MPE &mpe);
 void MPEWriteRegister(MPE &mpe);
 

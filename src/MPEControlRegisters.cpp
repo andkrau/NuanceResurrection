@@ -329,6 +329,7 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
         intsrc &= ~data;
       }*/
       intsrc &= ~data;
+      AssertDMAReady();
       return;
     case 0xF:
       //intctl
@@ -338,10 +339,12 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
     case 0x10:
       //inten1
       inten1 = data & (~((3U << 2) | (3U << 10) | (3U << 14)));
+      AssertDMAReady();
       return;
     case 0x11:
       //inten1set: sets corresponding bits of inten1
       inten1 |= data;
+      AssertDMAReady();
       return;
     case 0x12:
       //inten1clr: clears corresponding bits of inten1
@@ -507,6 +510,8 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
         //}
 
         DMALinear(*this,dmaflags,baseaddr,intaddr);
+        //transfers complete immediately: the command buffer is free again
+        TriggerInterrupt(INT_ODMADONE | INT_ODMAREADY);
       }
       return;
     case 0x60:
@@ -581,18 +586,19 @@ do_mdmacmd: // for batch commands
       switch((dmaflags >> 14) & 0x03U)
       {
         case 0:
-          //linear DMA
+          //linear DMA. An external address outside the mapped regions transfers nothing, but
+          //the command still completes, so a program waiting for it does not hang.
           switch(baseaddr >> 28)
           {
             case 0x2:
             case 0x4:
             case 0x8:
             case 0xF:
+              DMALinear(*this,dmaflags,baseaddr,intaddr);
               break;
             default:
-              return;
+              break;
           }
-          DMALinear(*this,dmaflags,baseaddr,intaddr);
           if(dmaflags & (1U << 30)) // batch? -> repeat //!! was data before, but this should lead to potentially endless loops?
           {
             mdmacptr += 16;
@@ -630,6 +636,8 @@ do_mdmacmd: // for batch commands
 
               mdmactl |= (done_cnt_wr << 24);
             }
+            //transfers complete immediately: the command buffer is free again
+            TriggerInterrupt(INT_MDMADONE | INT_MDMAREADY);
           }
           return;
         case 3:
@@ -676,6 +684,8 @@ do_mdmacmd: // for batch commands
 
               mdmactl |= (done_cnt_wr << 24);
             }
+            //transfers complete immediately: the command buffer is free again
+            TriggerInterrupt(INT_MDMADONE | INT_MDMAREADY);
           }
           return;
         }

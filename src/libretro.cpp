@@ -465,6 +465,7 @@ void retro_run(void)
     static uint64 last_time1 = useconds_since_start();
     static uint64 last_time2 = useconds_since_start();
     static uint64 last_time3 = useconds_since_start();
+    static uint64 last_time4 = useconds_since_start();
     const uint64 frame_budget_start = useconds_since_start();
     // During BIOS init (before video is configured), allow longer execution time
     // Use 100ms budget for first 100 frames to allow BIOS init to complete
@@ -499,6 +500,13 @@ void retro_run(void)
             if (nuonEnv.timer_rate[1] > 0 && new_time >= last_time1 + (uint64)nuonEnv.timer_rate[1]) {
                 nuonEnv.ScheduleInterrupt(INT_SYSTIMER1); last_time1 = new_time;
             } else if (nuonEnv.timer_rate[1] <= 0) last_time1 = new_time;
+
+            // sysTimer2 (User)
+            if (nuonEnv.timer_rate[3] > 0 && new_time >= last_time4 + (uint64)nuonEnv.timer_rate[3]) {
+                nuonEnv.ScheduleInterrupt(INT_SYSTIMER2);
+                last_time4 += (uint64)nuonEnv.timer_rate[3];
+                if (new_time - last_time4 > 50000) last_time4 = new_time;
+            } else if (nuonEnv.timer_rate[3] <= 0) last_time4 = new_time;
 
             {
                 // Video field counter update: use timer_rate[2] if set, otherwise default ~60Hz (16667us)

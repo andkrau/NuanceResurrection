@@ -255,6 +255,7 @@
     <ClCompile Include="src\audio.cpp">
     </ClCompile>
     <ClCompile Include="src\bdma_type12.cpp" />
+    <ClCompile Include="src\bdma_type6.cpp" />
     <ClCompile Include="src\bdma_type5.cpp">
     </ClCompile>
     <ClCompile Include="src\bdma_type8.cpp">
@@ -370,6 +371,7 @@
     <ClInclude Include="src\audio.h" />
     <ClInclude Include="src\basetypes.h" />
     <ClInclude Include="src\bdma_type12.h" />
+    <ClInclude Include="src\bdma_type6.h" />
     <ClInclude Include="src\bdma_type5.h" />
     <ClInclude Include="src\bdma_type8.h" />
     <ClInclude Include="src\bdma_type9.h" />

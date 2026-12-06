@@ -33,7 +33,7 @@ void MemAlloc(MPE &mpe)
   if(!result) // allocation failed
   {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-    MessageBox(NULL,"WARNING WILL ROBINSON", "WARNING WILL ROBINSON", MB_OK);
+    EmulationMessageBox("WARNING WILL ROBINSON", "WARNING WILL ROBINSON");
 #endif
   }
 }
