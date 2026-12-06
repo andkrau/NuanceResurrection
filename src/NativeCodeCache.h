@@ -607,6 +607,7 @@ public:
   asmjit::Label asmjitLabels[MAX_ASMJIT_LABELS];
   bool asmjitLabelBound[MAX_ASMJIT_LABELS] = {};
   bool asmjitBlockActive = false;
+  bool asmjitLockNext = false; // X86Emit_LOCK: lock prefix for the next memory instruction (not for the address load before it)
 
   // Begin a new asmjit code block - call before emitting instructions
   void AsmJit_BeginBlock();

@@ -4,6 +4,7 @@
 #include <share.h>    // _SH_DENYWR
 #include <sys/stat.h> // _S_IREAD
 #endif
+#include <cstring>
 #include "mpe.h"
 #include "coff.h"
 #include "NuonEnvironment.h"
@@ -173,4 +174,94 @@ bool MPE::LoadCoffFile(const char * const filename, bool bSetEntryPoint, int han
   {
     return false;
   }
+}
+
+static inline uint32 ReadBE32(const uint8* const p) { return ((uint32)p[0] << 24) | ((uint32)p[1] << 16) | ((uint32)p[2] << 8) | p[3]; }
+static inline uint16 ReadBE16(const uint8* const p) { return (uint16)((p[0] << 8) | p[1]); }
+
+// Loads a COFF image that is already in main bus or system bus DRAM (BIOS MemLoadCoff).
+// Sections in local MPE memory go into this MPE, all others to their bus address.
+// Returns the entry point, or 0 if the image can't be loaded (compressed zcoff images are not supported).
+uint32 MPE::LoadCoffImage(const uint32 coffbase)
+{
+  const uint8* image;
+  uint32 imageSize;
+  if((coffbase >= MAIN_BUS_BASE) && (coffbase < SYSTEM_BUS_BASE))
+  {
+    image = nuonEnv.mainBusDRAM + (coffbase & MAIN_BUS_VALID_MEMORY_MASK);
+    imageSize = MAIN_BUS_SIZE - (coffbase & MAIN_BUS_VALID_MEMORY_MASK);
+  }
+  else if(coffbase >= SYSTEM_BUS_BASE)
+  {
+    image = nuonEnv.systemBusDRAM + (coffbase & SYSTEM_BUS_VALID_MEMORY_MASK);
+    imageSize = SYSTEM_BUS_SIZE - (coffbase & SYSTEM_BUS_VALID_MEMORY_MASK);
+  }
+  else
+    return 0;
+
+  if(imageSize < sizeof(FILHDR) + 4 || ReadBE16(image) != 0x0120)
+    return 0;
+
+  const uint32 nscns = ReadBE16(image + 2);
+  const uint32 opthdr = ReadBE16(image + 16);
+  const uint32 entryPoint = ReadBE32(image + sizeof(FILHDR));
+  uint32 hdrOffset = sizeof(FILHDR) + opthdr;
+
+  for(uint32 i = 0; i < nscns; i++, hdrOffset += sizeof(SCNHDR))
+  {
+    if(hdrOffset + sizeof(SCNHDR) > imageSize)
+      return 0;
+
+    const uint8* const sh = image + hdrOffset;
+    const uint32 paddr = ReadBE32(sh + 8);
+    const uint32 size = ReadBE32(sh + 16);
+    const uint32 scnptr = ReadBE32(sh + 20);
+    const uint32 flags = ReadBE32(sh + 36);
+
+    //same rule as LoadCoffFile: skip sections that are not loaded
+    if((flags & 0x000000282) != 0 || size == 0)
+      continue;
+
+    if(scnptr > imageSize || size > imageSize - scnptr)
+      return 0;
+
+    uint8* dest;
+    uint32 avail;
+    if(paddr < MAIN_BUS_BASE)
+    {
+      //local MPE memory
+      dest = &dtrom[paddr & MPE_VALID_MEMORY_MASK];
+      avail = MPE_LOCAL_MEMORY_SIZE - (paddr & MPE_VALID_MEMORY_MASK);
+      UpdateInvalidateRegion(paddr & MPE_LOCAL_MEMORY_MASK, size);
+    }
+    else if(paddr < SYSTEM_BUS_BASE)
+    {
+      dest = nuonEnv.mainBusDRAM + (paddr & MAIN_BUS_VALID_MEMORY_MASK);
+      avail = MAIN_BUS_SIZE - (paddr & MAIN_BUS_VALID_MEMORY_MASK);
+    }
+    else
+    {
+      dest = nuonEnv.systemBusDRAM + (paddr & SYSTEM_BUS_VALID_MEMORY_MASK);
+      avail = SYSTEM_BUS_SIZE - (paddr & SYSTEM_BUS_VALID_MEMORY_MASK);
+    }
+
+    if(size > avail)
+      return 0;
+
+    const uint8* const src = image + scnptr;
+    if((paddr >= MAIN_BUS_BASE) && (strncmp((const char*)sh, "PATCH", 8) == 0) && (size >= 16))
+    {
+      //as in LoadCoffFile: zero out the first 16 bytes of the PATCH section
+      memset(dest, 0, 16);
+      memmove(dest + 16, src + 16, size - 16);
+    }
+    else
+      memmove(dest, src, size);
+  }
+
+  //code in DRAM may have been replaced: make every MPE drop its cached instructions
+  for(uint32 i = 0; i < 4; i++)
+    nuonEnv.mpe[i].RequestInvalidateCaches();
+
+  return entryPoint;
 }

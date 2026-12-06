@@ -3,6 +3,7 @@
 #include "Bios.h"
 #include "mpe.h"
 #include "NuonEnvironment.h"
+#include "pe_loader.h"
 
 extern NuonEnvironment nuonEnv;
 extern void NullBiosHandler(MPE &mpe);
@@ -315,6 +316,12 @@ void InitDVDJumpTable()
 
 void CallPEHandler(MPE &mpe, const uint32 address)
 {
+  if(PE_IsHalAddress(address))
+  {
+    PE_CallHal(mpe, address);
+    return;
+  }
+
   if(((address & 0x8FFFFFFFU) < SVC_API_JUMPTABLE_START) || ((address & 0x8FFFFFFFU) >= PTR_API_JUMPTABLE_START))
   {
     return;

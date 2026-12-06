@@ -8,6 +8,9 @@ class MPE;
 typedef void (*NuonBiosHandler)(MPE &);
 
 void InitBios(MPE &mpe);
+// BIOS entries (0-255) that do nothing in the emulator, so need no other MPE stopped: their
+// approximate cost on hardware in cycles (cache operations walk the whole cache), else 0
+uint32 BiosNopCycles(const uint32 entry);
 void BiosPoll(MPE &mpe);
 void BiosPauseMsg(MPE &mpe);
 uint32 PatchJumptable(const uint32 vectorAddress, uint32 newEntry);
@@ -46,6 +49,8 @@ struct BiosInfo {
 
 #define ISR_EXIT_HOOK_ADDRESS (0x807FFC90U)
 
+//BIOS comm receive queue (head and tail offsets, head first)
+#define COMMRECV_QUEUE_HEAD_ADDRESS (0x800009D0U)
 #define COMMRECV_PACKET_AVAILABLE_ADDRESS (0x807FFCE8U)
 #define ENVIRONMENT_ADDRESS (0x807FFCF0U)
 #define SCRATCH_MEM_ADDRESS (0x807FFD00U)

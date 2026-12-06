@@ -11,6 +11,7 @@
 #include "media.h"
 #include "mpe_alloc.h"
 #include "NuonEnvironment.h"
+#include "pe_loader.h"
 #include "NuonMemoryMap.h"
 #include "iso9660.h"
 
@@ -20,7 +21,7 @@
 // block at a time and (optionally) fire user callbacks on the same schedule
 // (every-block and/or end, dependent on the mode bits the caller set).
 // Each block-delivery / callback is queued in a per-MPE FIFO that MPE::FetchDecodeExecute
-// drains via TickMediaCallbacks(), once s_tickCounter passes the entry's fire time
+// drains via TickMediaCallbacks(), once mediaTickCounter passes the entry's fire time
 //
 // If not defined, fall back to the previous tail-call shim: the callback fires
 // synchronously inside the BIOS handler, and the shim restores the caller's
@@ -46,7 +47,7 @@ extern NuonEnvironment nuonEnv;
 extern uint32 mpeFlags[];
 extern NuonBiosHandler BiosJumpTable[];
 
-bool bCallingMediaCallback = false; // globally used
+MediaTickState mediaTick[4]; // callbacksQueued = !s_cbFifo[mpe].empty()
 
 uint32 media_mpe_allocated = 0;
 uint32 media_mpe = 0;
@@ -63,11 +64,27 @@ uint32 media_mpe = 0;
 #define MEDIA_CB_SHIM_INDEX   (151U)
 #define MEDIA_CB_SHIM_ADDRESS (ROM_BIOS_BASE + (MEDIA_CB_SHIM_INDEX << 1))
 
-// Synchronous (legacy) shim state
-static uint32 s_cbSavedRz = 0;
-static uint32 s_cbReturnR0 = 0;
-static uint32 s_cbReturnR1 = 0;
-static bool   s_cbReturnPending = false;
+// BIOS interrupt stack (bios_istack_low/high in bios.s), used to run async media callbacks
+#define MEDIA_CB_ISTACK_LOW  (0x807FBC80U)
+#define MEDIA_CB_ISTACK_HIGH (0x807FDC80U)
+
+// Callback state, one per MPE (a callback runs on the MPE that made the request)
+struct MediaCallbackState
+{
+  // Synchronous (legacy) shim state
+  uint32 savedRz;
+  uint32 returnR0;
+  uint32 returnR1;
+  bool   returnPending;
+#ifdef MEDIA_ASYNC_CALLBACKS
+  // User context saved while an async-fired callback is in flight (see below)
+  uint32 asyncSavedRegUnion[32 + 3 + 13];
+  uint32 asyncSavedPc;
+  uint32 asyncSavedSp;
+  bool   asyncCbActive;
+#endif
+};
+static MediaCallbackState s_cb[4];
 
 #ifdef MEDIA_ASYNC_CALLBACKS
 // Asynchronous (delayed-FIFO) state
@@ -76,87 +93,86 @@ struct PendingMediaCB
   uint32 callback;           // 0 = "delivery only", no user callback fires
   uint32 cbR0;               // reg0 handed to the callback (MCB_END/MCB_EVERY/MCB_ERROR)
   uint32 cbR1;               // reg1 handed to the callback (block index / -1 / count)
-  uint64 fireAtCycle;        // s_tickCounter threshold at which to act
+  uint64 fireAtCycle;        // mediaTickCounter threshold at which to act
   uint32 destAddr;           // NUON RAM address to copy data to (0 = no copy)
   std::vector<uint8_t> data; // intermediate buffer slice; empty = no copy
 };
 
 static std::deque<PendingMediaCB> s_cbFifo[4]; // queue per MPE
 
-// Per-MPE step counter for callback scheduling. Using mpe.cycleCounter
-// is not feasible at the moment, as FetchDecodeExecute resets
-// it to 0 at the start of every call. s_tickCounter is bumped
-// once per TickMediaCallbacks for the MPE in question and is the
-// reference clock both MediaRead/MediaWrite (when scheduling) and
-// the tick (when checking due times) read
-static uint64 s_tickCounter[4] = {0, 0, 0, 0};
+// Per-MPE step counter for callback scheduling: mediaTickCounter (defined above, outside
+// MEDIA_ASYNC_CALLBACKS). Using mpe.cycleCounter is not feasible at the moment, as
+// FetchDecodeExecute resets it to 0 at the start of every call. mediaTickCounter is bumped
+// once per FetchDecodeExecute step of the MPE in question and is the reference clock both
+// MediaRead/MediaWrite (when scheduling) and the tick (when checking due times) read
 
 // User context is saved while an async-fired callback is in flight (so the shim
 // can resume the interrupted code exactly where it left off). There is
 // no ISR mechanism - so snapshot the whole reg_union (r0..r31, cc,
 // rc0/1, rx/ry/ru/rv, rz, rzi1/2, xyctl/uvctl, xyrange/uvrange, acshift/
 // svshift) plus pcexec and sp on entry, and restore it in the shim
-static uint32 s_asyncSavedRegUnion[32 + 3 + 13];
-static_assert(sizeof(s_asyncSavedRegUnion) == sizeof(MPE::reg_union), "s_asyncSavedRegUnion size mismatch");
-static uint32 s_asyncSavedPc = 0;
-static uint32 s_asyncSavedSp = 0;
-static bool   s_asyncCbActive = false;
+// (MediaCallbackState::asyncSavedRegUnion, asyncSavedPc, asyncSavedSp, asyncCbActive)
+static_assert(sizeof(MediaCallbackState::asyncSavedRegUnion) == sizeof(MPE::reg_union), "asyncSavedRegUnion size mismatch");
 #endif // MEDIA_ASYNC_CALLBACKS
 
 static void MediaCallbackReturnShim(MPE &mpe)
 {
+  MediaCallbackState& cb = s_cb[mpe.mpeIndex];
 #ifdef MEDIA_ASYNC_CALLBACKS
   // Async path: the saved context includes pcexec and must
   // be restored before the dispatcher's implicit pcexec=rz would clobber it.
   // Restore the full scalar register file so the interrupted user code sees
   // exactly what it had before we yanked it for the callback
-  if(s_asyncCbActive)
+  if(cb.asyncCbActive)
   {
-    memcpy(mpe.reg_union, s_asyncSavedRegUnion, sizeof(s_asyncSavedRegUnion));
-    mpe.pcexec = s_asyncSavedPc;
-    mpe.sp     = s_asyncSavedSp;
-    bCallingMediaCallback = true; // prevent dispatcher's pcexec=rz
-    s_asyncCbActive = false;
+    memcpy(mpe.reg_union, cb.asyncSavedRegUnion, sizeof(cb.asyncSavedRegUnion));
+    mpe.pcexec = cb.asyncSavedPc;
+    mpe.sp     = cb.asyncSavedSp;
+    mpe.bCallingMediaCallback = true; // prevent dispatcher's pcexec=rz
+    cb.asyncCbActive = false;
     return;
   }
 #endif
 
-  if(s_cbReturnPending)
+  if(cb.returnPending)
   {
     // Legacy sync path: BIOS-call return values need to be restored;
     // Let the dispatcher jump to rz to resume the caller of MediaRead/MediaWrite
-    mpe.regs[0] = s_cbReturnR0;
-    mpe.regs[1] = s_cbReturnR1;
-    mpe.rz      = s_cbSavedRz;
-    s_cbReturnPending = false;
+    mpe.regs[0] = cb.returnR0;
+    mpe.regs[1] = cb.returnR1;
+    mpe.rz      = cb.savedRz;
+    cb.returnPending = false;
   }
 }
 
 static void InvokeMediaCallback(MPE &mpe, const uint32 callback, const uint32 cbR0, const uint32 cbR1, const uint32 retR0, const uint32 retR1)
 {
-  s_cbSavedRz = mpe.rz;
-  s_cbReturnR0 = retR0;
-  s_cbReturnR1 = retR1;
-  s_cbReturnPending = true;
+  MediaCallbackState& cb = s_cb[mpe.mpeIndex];
+  cb.savedRz = mpe.rz;
+  cb.returnR0 = retR0;
+  cb.returnR1 = retR1;
+  cb.returnPending = true;
 
   mpe.rz = MEDIA_CB_SHIM_ADDRESS;
   mpe.regs[0] = cbR0;
   mpe.regs[1] = cbR1;
   mpe.pcexec = callback;
-  bCallingMediaCallback = true;
+  mpe.bCallingMediaCallback = true;
 }
 
 #ifdef MEDIA_ASYNC_CALLBACKS
-// Called by MPE::FetchDecodeExecute once per emulator step. If the head of
+// Called by MPE::FetchDecodeExecute once per emulator step while this MPE's FIFO has
+// entries; FetchDecodeExecute advances mediaTickCounter. If the head of
 // this MPE's FIFO is due, copy the pending block data into NUON RAM and
 // (if the entry had a user callback assigned) interrupt user code to run it.
 // Multiple data-only deliveries can be processed in a single tick; only one callback
 // fires per tick (the rest stays queued until that callback's shim returns)
-void TickMediaCallbacks(MPE &mpe)
-{  
-  const uint64 nowTick = ++s_tickCounter[mpe.mpeIndex]; // Advance the per-MPE tick counter
+static void TickMediaCallbackQueue(MPE &mpe)
+{
+  MediaCallbackState& cb = s_cb[mpe.mpeIndex];
+  const uint64 nowTick = mediaTick[mpe.mpeIndex].counter;
 
-  if(s_asyncCbActive || s_cbReturnPending) return; // Re-entry guard: if either kind of callback is mid-flight we mustn't destroy the saved context.
+  if(cb.asyncCbActive || cb.returnPending) return; // Re-entry guard: if either kind of callback is mid-flight we mustn't destroy the saved context.
 
   // Don't interrupt mid-delay-slot. ecuSkipCounter > 0 equals a previously-taken branch
   // that hasn't finished yet; redirecting pcexec now would either be undone by the
@@ -184,15 +200,23 @@ void TickMediaCallbacks(MPE &mpe)
     {
       // Interrupt user code for the callback. Snapshot the entire register file (incl. rz) plus pcexec and sp
       // so the shim can restore the user state untouched after the callback rts's
-      memcpy(s_asyncSavedRegUnion, mpe.reg_union, sizeof(s_asyncSavedRegUnion));
-      s_asyncSavedPc = mpe.pcexec;
-      s_asyncSavedSp = mpe.sp;
-      s_asyncCbActive = true;
+      memcpy(cb.asyncSavedRegUnion, mpe.reg_union, sizeof(cb.asyncSavedRegUnion));
+      cb.asyncSavedPc = mpe.pcexec;
+      cb.asyncSavedSp = mpe.sp;
+      cb.asyncCbActive = true;
 
       mpe.regs[0] = top.cbR0;
       mpe.regs[1] = top.cbR1;
       mpe.rz      = MEDIA_CB_SHIM_ADDRESS;
       mpe.pcexec  = top.callback;
+
+      // Run the callback on the BIOS interrupt stack, like the BIOS ISR that dispatches it on hardware:
+      // compiled code may keep saved registers below r31, which a callback frame on the
+      // interrupted stack would overwrite. If r31 is already on that stack (nested), go below it with a margin
+      if(mpe.regs[31] > MEDIA_CB_ISTACK_LOW && mpe.regs[31] <= MEDIA_CB_ISTACK_HIGH)
+        mpe.regs[31] = (mpe.regs[31] - 512U) & ~15U;
+      else
+        mpe.regs[31] = MEDIA_CB_ISTACK_HIGH;
 
       q.pop_front();
       return; // wait for the shim before processing the next entry
@@ -203,9 +227,25 @@ void TickMediaCallbacks(MPE &mpe)
   }
 }
 
+void TickMediaCallbacks(MPE &mpe)
+{
+  TickMediaCallbackQueue(mpe);
+  mediaTick[mpe.mpeIndex].callbacksQueued = !s_cbFifo[mpe.mpeIndex].empty();
+}
+
+// A program waiting in VidSync sleeps for whole fields and runs no code, so the tick counter
+// above doesn't advance although the drive keeps reading. Credit the MPE with the blocks a DVD
+// delivers in that time, so reads that the program waits for in a VidSync loop still complete
+void MediaAdvanceFields(MPE &mpe, const uint32 fields)
+{
+  constexpr uint64 blocksPerField = (DATA_RATE_DVD / BLOCK_SIZE_DVD) / 60 + 1;
+  mediaTick[mpe.mpeIndex].counter += (uint64)fields * blocksPerField * MEDIA_CYCLES_PER_BLOCK;
+}
+
 #else // !MEDIA_ASYNC_CALLBACKS
 
-void TickMediaCallbacks(MPE& /*mpe*/) {} // provide, so mpe.cpp links
+void TickMediaCallbacks(MPE& /*mpe*/) {} // provide, so mpe.cpp links (never called: nothing is queued)
+void MediaAdvanceFields(MPE& /*mpe*/, const uint32 /*fields*/) {}
 
 #endif // MEDIA_ASYNC_CALLBACKS
 
@@ -232,9 +272,13 @@ void MediaShutdownMPE(MPE &mpe)
 #ifdef MEDIA_ASYNC_CALLBACKS
   // Discard any pending block deliveries / callbacks targeted for the now-shut-down media MPE - they would dispatch into a halted processor otherwise
   s_cbFifo[media_mpe].clear();
-  s_asyncCbActive = false;
-  s_cbReturnPending = false;
-  s_tickCounter[media_mpe] = 0; // Reset monotonic clock so fresh MediaInitMPE starts from 0
+  mediaTick[media_mpe].callbacksQueued = false;
+  for(const uint32 i : {media_mpe, mpe.mpeIndex})
+  {
+    s_cb[i].asyncCbActive = false;
+    s_cb[i].returnPending = false;
+  }
+  mediaTick[media_mpe].counter = 0; // Reset monotonic clock so fresh MediaInitMPE starts from 0
 #endif
 
   media_mpe_allocated = 0;
@@ -523,7 +567,7 @@ void MediaRead(MPE &mpe)
 
   // Disc data is loaded into a host-side intermediate buffer directly here, then either:
   // - async path: schedule into the FIFO, so block 'i' of NUON memory is
-  //   written at s_tickCounter + '(i+1)*MEDIA_CYCLES_PER_BLOCK', with optional
+  //   written at mediaTickCounter + '(i+1)*MEDIA_CYCLES_PER_BLOCK', with optional
   //   MCB_EVERY/MCB_END callbacks per the mode bits
   // - sync path (legacy): copied directly to NUON memory and the (always single :/)
   //   callback is fired immediately via the tail-call shim
@@ -594,11 +638,12 @@ void MediaRead(MPE &mpe)
 #ifdef MEDIA_ASYNC_CALLBACKS
       // Schedule an MCB_ERROR notification, due immediately: No data; the tick just interrupts user code to run the callback
       PendingMediaCB e;
-      e.fireAtCycle = s_tickCounter[mpe.mpeIndex];
+      e.fireAtCycle = mediaTick[mpe.mpeIndex].counter;
       e.callback    = callback;
       e.cbR0        = (uint32)eMedia::MCB_ERROR;
       e.cbR1        = 0u;
       s_cbFifo[mpe.mpeIndex].push_back(std::move(e));
+      mediaTick[mpe.mpeIndex].callbacksQueued = true;
       mpe.regs[0]   = (uint32)-1; // visible to caller immediately
 #else
       InvokeMediaCallback(mpe, callback,
@@ -633,7 +678,7 @@ void MediaRead(MPE &mpe)
       // destination buffer still holds whatever was there before the read.
       // This may be helpful for apps/games that expect that their buffers are intact until
       // they get the notice
-      const uint64 now = s_tickCounter[mpe.mpeIndex];
+      const uint64 now = mediaTick[mpe.mpeIndex].counter;
       for(uint32 i = 0; i < blockcount; i++)
       {
         PendingMediaCB e;
@@ -652,6 +697,7 @@ void MediaRead(MPE &mpe)
           e.callback = 0; // delivery only
         }
         s_cbFifo[mpe.mpeIndex].push_back(std::move(e));
+        mediaTick[mpe.mpeIndex].callbacksQueued = true;
       }
       if(wantsEnd)
       {
@@ -662,6 +708,7 @@ void MediaRead(MPE &mpe)
         e.cbR0        = (uint32)eMedia::MCB_END;
         e.cbR1        = blockcount;
         s_cbFifo[mpe.mpeIndex].push_back(std::move(e));
+        mediaTick[mpe.mpeIndex].callbacksQueued = true;
       }
     }
     else
@@ -705,11 +752,12 @@ void MediaRead(MPE &mpe)
 #ifdef MEDIA_ASYNC_CALLBACKS
       // Schedule MCB_ERROR, due immediately, carrying the partial count in r1 so the callback knows how much actually loaded
       PendingMediaCB e;
-      e.fireAtCycle = s_tickCounter[mpe.mpeIndex];
+      e.fireAtCycle = mediaTick[mpe.mpeIndex].counter;
       e.callback    = callback;
       e.cbR0        = (uint32)eMedia::MCB_ERROR;
       e.cbR1        = readCount;
       s_cbFifo[mpe.mpeIndex].push_back(std::move(e));
+      mediaTick[mpe.mpeIndex].callbacksQueued = true;
       mpe.regs[0]   = (uint32)-1;
 #else
       InvokeMediaCallback(mpe, callback,
@@ -850,13 +898,14 @@ void MediaIoctl(MPE &mpe)
         case eMedia::MEDIA_IOCTL_SET_END:
           break;
         case eMedia::MEDIA_IOCTL_GET_PHYSICAL: //!! Ballistic and Tetris trigger this
+          //a program that plays a clip with the presentation engine passes this sector to it
+          PE_SetDiscFile(fileNameArray[handle]);
           if(value)
           {
             uint32* const ptr = (uint32 *)nuonEnv.GetPointerToMemory(mpe.mpeIndex, value);
-            //!! For now, return physical sector zero, but in the future there needs to be some sort
-            //of TOC to allow for loading from image files in which case the base file sector will
-            //be non-zero
-            *ptr = SwapBytes(0u);
+            //in: a block of the file, out: its disc sector (libmovie passes a clip's first block and
+            //presents from the sector returned)
+            *ptr = SwapBytes(PE_DISC_FILE_SECTOR + SwapBytes(*ptr));
           }
           //return DVD layer 0 (should this be zero-based or one-based?)
           mpe.regs[0] = 0;

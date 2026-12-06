@@ -7,8 +7,10 @@
 #include "GLWindow.h"
 #include "Bios.h"
 #include "byteswap.h"
+#include "media.h"
 #include "mpe.h"
 #include "NuonEnvironment.h"
+#include "pe_loader.h"
 #include "NuonMemoryMap.h"
 #include "ShaderProgram.h"
 #ifdef LIBRETRO
@@ -126,6 +128,9 @@ static void GetVideoViewport(const int winwidth, const int winheight, int &x, in
 
 static uint32 mainChannelBuffer[ALLOCATED_TEXTURE_WIDTH*ALLOCATED_TEXTURE_HEIGHT];
 static uint32 overlayChannelBuffer[ALLOCATED_TEXTURE_WIDTH*ALLOCATED_TEXTURE_HEIGHT];
+// with MPE threads: copies of the NUON frame buffers the pixel shader converts (see RenderVideo)
+static uint32 mainChannelStaging[ALLOCATED_TEXTURE_WIDTH*ALLOCATED_TEXTURE_HEIGHT];
+static uint32 overlayChannelStaging[ALLOCATED_TEXTURE_WIDTH*ALLOCATED_TEXTURE_HEIGHT];
 
 static int bMainTexturePixType = -1;
 static int bOverlayTexturePixType = -1;
@@ -610,6 +615,7 @@ void VideoDebugState(char *out, size_t size)
 
 void RenderVideo(const int winwidth, const int winheight)
 {
+  PE_RefreshDisplay();
   if(!bCanDisplayVideo)
   {
     // No rendered frame yet - so clear the back buffer to black and present so
@@ -688,10 +694,9 @@ void RenderVideo(const int winwidth, const int winheight)
     switch(pixType)
     {
       case 0:
-        //mpeg
-        //!! not supported
-        bMainChannelActive = false;
-        goto process_overlay_buffer;
+        //mpeg: converted below
+        pixWidthShift = 0;
+        pixWidth = 1;
         break;
       case 1:
         //4 bit
@@ -739,6 +744,36 @@ void RenderVideo(const int winwidth, const int winheight)
     pMainChannelBuffer = ptrNuonFrameBuffer;
     if (pixType == 4 || pixType == 2) // pixel shader does the color conversion?
     {
+      goto process_overlay_buffer;
+    }
+
+    if (pixType == 0)
+    {
+      //MPEG frame buffer: the luma map is followed by a map of interleaved Cr,Cb pairs
+      //with one pair per 2x2 luma pixels (4:2:0). The whole frame buffer is the source.
+      const uint32 w = (structMainChannel.src_width < ALLOCATED_TEXTURE_WIDTH) ? structMainChannel.src_width : ALLOCATED_TEXTURE_WIDTH;
+      const uint32 h = (structMainChannel.src_height < ALLOCATED_TEXTURE_HEIGHT) ? structMainChannel.src_height : ALLOCATED_TEXTURE_HEIGHT;
+      const uint32 stride = structMainChannel.src_width;
+      const uint8* const luma = (const uint8*)nuonEnv.GetPointerToSystemMemory((uint32)structMainChannel.base);
+      const uint8* const chroma = luma + stride * structMainChannel.src_height;
+      const bool interlaced = (structMainChannel.dmaflags & 1) != 0;
+      uint32* ptrMainDisplayBuffer = mainChannelBuffer;
+
+      for(uint32 row = 0; row < h; row++)
+      {
+        //interlaced source: take the chroma line from the same field
+        const uint32 crow = interlaced ? (((row >> 2) << 1) | (row & 1)) : (row >> 1);
+        const uint8* const pY = luma + row * stride;
+        const uint8* const pC = chroma + crow * stride;
+        for(uint32 col = 0; col < w; col++)
+        {
+          const uint8 Y  = pY[col];
+          const uint8 CR = pC[col & ~1U];
+          const uint8 CB = pC[col | 1U];
+          //Alpha for main channel is opaque
+          *ptrMainDisplayBuffer++ = (0xFFu << 24) | ((uint32)CB << 16) | ((uint32)CR << 8) | (uint32)Y;
+        }
+      }
       goto process_overlay_buffer;
     }
 
@@ -957,6 +992,38 @@ process_overlay_buffer:
   }
 
 render_main_buffer:
+  // With MPE threads, everything the uploads below read from NUON memory and the channel state is
+  // copied now, while the MPEs are stopped; the uploads (which may wait for the GPU), drawing and
+  // presenting then run while the MPEs run (WorldLend)
+  const VidChannel structMainChannel = ::structMainChannel;
+  const VidChannel structOverlayChannel = ::structOverlayChannel;
+  const bool bMainChannelActive = ::bMainChannelActive;
+  const bool bOverlayChannelActive = ::bOverlayChannelActive;
+  bool bMainStaged = false, bOverlayStaged = false;
+  if(mpeThreaded)
+  {
+    const auto stage = [](const VidChannel& ch, const void*& pBuffer, uint32* const staging, const GLint bpc16, const GLint bpc32) {
+      const uint32 pixType = (ch.dmaflags >> 4) & 0x0F;
+      if(((pixType != 4) && (pixType != 2)) || ((uint32)ch.src_width > ALLOCATED_TEXTURE_WIDTH) || ((uint32)ch.src_height > ALLOCATED_TEXTURE_HEIGHT))
+        return false;
+      CopyPacked((uint8*)staging, (const uint8*)pBuffer, ch.src_width, ch.src_height, ChannelStride(ch), (pixType == 2) ? bpc16 : bpc32);
+      pBuffer = staging;
+      return true;
+    };
+    if(bMainChannelActive)
+      bMainStaged = stage(structMainChannel, pMainChannelBuffer, mainChannelStaging, mainInternalTextureBPC16, mainInternalTextureBPC32);
+    if(bOverlayChannelActive)
+      bOverlayStaged = stage(structOverlayChannel, pOverlayChannelBuffer, overlayChannelStaging, osdInternalTextureBPC16, osdInternalTextureBPC32);
+  }
+
+  if(videoTexInfo.bUpdateDisplayList)
+  {
+    UpdateDisplayList();
+    videoTexInfo.bUpdateDisplayList = false;
+  }
+
+  const bool bWorldLent = WorldLend();
+
   if(bMainChannelActive)
   {
     if(bUseSeparateThread) gfx_lock.lock();
@@ -988,7 +1055,7 @@ render_main_buffer:
       GLubyte* const ptr = (GLubyte*)glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, structMainChannel.src_width * structMainChannel.src_height * mainInternalTextureBPC, GL_MAP_WRITE_BIT);
       if (ptr)
       {
-        if (mainPixels == pMainChannelBuffer) // direct from NUON memory: honour the DMA-flags stride
+        if ((mainPixels == pMainChannelBuffer) && !bMainStaged) // direct from NUON memory: honour the DMA-flags stride
           CopyPacked(ptr, (const uint8 *)mainPixels, structMainChannel.src_width, structMainChannel.src_height, ChannelStride(structMainChannel), mainInternalTextureBPC);
         else
           memcpy(ptr, mainPixels, structMainChannel.src_width * structMainChannel.src_height * mainInternalTextureBPC);
@@ -1039,7 +1106,7 @@ render_main_buffer:
       GLubyte* const ptr = (GLubyte*)glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, structOverlayChannel.src_width * structOverlayChannel.src_height * osdInternalTextureBPC, GL_MAP_WRITE_BIT);
       if (ptr)
       {
-        if (osdPixels == pOverlayChannelBuffer) // direct from NUON memory: honour the DMA-flags stride
+        if ((osdPixels == pOverlayChannelBuffer) && !bOverlayStaged) // direct from NUON memory: honour the DMA-flags stride
           CopyPacked(ptr, (const uint8 *)osdPixels, structOverlayChannel.src_width, structOverlayChannel.src_height, ChannelStride(structOverlayChannel), osdInternalTextureBPC);
         else
           memcpy(ptr, osdPixels, structOverlayChannel.src_width * structOverlayChannel.src_height * osdInternalTextureBPC);
@@ -1057,12 +1124,6 @@ render_main_buffer:
     }
 
     if(bUseSeparateThread) gfx_lock.unlock();
-  }
-
-  if(videoTexInfo.bUpdateDisplayList)
-  {
-    UpdateDisplayList();
-    videoTexInfo.bUpdateDisplayList = false;
   }
 
   const uint32 activeChannels = (bOverlayChannelActive ? CHANNELSTATE_OVERLAY_ACTIVE: 0) | (bMainChannelActive ? CHANNELSTATE_MAIN_ACTIVE : 0);
@@ -1086,6 +1147,8 @@ render_main_buffer:
   // On Linux, swap is done in OnDisplayPaint after ImGui overlay render
 
   if(bUseSeparateThread) gfx_lock.unlock();
+
+  WorldTakeBack(bWorldLent);
 }
 
 void UpdateBufferLengths()
@@ -1148,8 +1211,85 @@ void VidQueryConfig(MPE &mpe)
   mpe.regs[0] = VIDEO_MODE;
 }
 
+static bool bPresentation = false;
+static VidChannel presentationMainChannel;
+static VidChannel presentationOverlayChannel;
+static bool bPresentationMainChannelActive;
+static bool bPresentationOverlayChannelActive;
+static uint32 presentationChannelState;
+
+static void SetChannelsChanged(const bool bLayout)
+{
+  mainChannelScaleX = structMainChannel.src_width ? (float)((double)structMainChannel.dest_width/(double)structMainChannel.src_width) : 1.0f;
+  mainChannelScaleY = structMainChannel.src_height ? (float)((double)structMainChannel.dest_height/(double)structMainChannel.src_height) : 1.0f;
+  UpdateBufferLengths();
+  if(bLayout || (channelState != channelStatePrev))
+  {
+    videoTexInfo.bUpdateDisplayList = true;
+    videoTexInfo.bUpdateTextureStates = true;
+  }
+}
+
+void VidShowPresentationFrame(const uint32 base, const uint32 width, const uint32 height, const bool bInterlaced)
+{
+  if(!bPresentation)
+  {
+    presentationMainChannel = structMainChannel;
+    presentationOverlayChannel = structOverlayChannel;
+    bPresentationMainChannelActive = bMainChannelActive;
+    bPresentationOverlayChannelActive = bOverlayChannelActive;
+    presentationChannelState = channelState;
+    bPresentation = true;
+  }
+
+  const bool bActive = (base != 0);
+  VidChannel channel;
+  memset(&channel, 0, sizeof(channel));
+  channel.dmaflags = bInterlaced ? 1 : 0;
+  channel.base = (int32)base;
+  channel.dest_width = structMainDisplay.dispwidth;
+  channel.dest_height = structMainDisplay.dispheight;
+  channel.src_width = (int32)width;
+  channel.src_height = (int32)height;
+
+  const bool bLayout = (bMainChannelActive != bActive) || bOverlayChannelActive ||
+    (bActive && ((channel.dmaflags != structMainChannel.dmaflags) || (memcmp(&channel.dest_xoff, &structMainChannel.dest_xoff, 8*sizeof(int32) + 4*sizeof(uint8)) != 0)));
+  if(!bLayout && (!bActive || (channel.base == structMainChannel.base)))
+    return;
+
+  if(bActive)
+  {
+    structMainChannelPrev = structMainChannel;
+    structMainChannel = channel;
+  }
+  bMainChannelActive = bActive;
+  bOverlayChannelActive = false;
+  channelStatePrev = channelState;
+  channelState = bActive ? CHANNELSTATE_MAIN_ACTIVE : 0;
+  SetChannelsChanged(bLayout);
+}
+
+void VidEndPresentation()
+{
+  if(!bPresentation)
+    return;
+  bPresentation = false;
+
+  structMainChannelPrev = structMainChannel;
+  structMainChannel = presentationMainChannel;
+  structOverlayChannel = presentationOverlayChannel;
+  bMainChannelActive = bPresentationMainChannelActive;
+  bOverlayChannelActive = bPresentationOverlayChannelActive;
+  channelStatePrev = channelState;
+  channelState = presentationChannelState;
+  SetChannelsChanged(true);
+}
+
 void VidConfig(MPE &mpe)
 {
+  //the program sets up the display itself: a presentation that drove it has no state to restore
+  bPresentation = false;
+
   const uint32 display_addr = mpe.regs[0];
   const uint32 main = mpe.regs[1];
   const uint32 osd = mpe.regs[2];
@@ -1556,6 +1696,7 @@ void VidSync(MPE& mpe) // should wait (as seen by the app) for mpe.regs[0] field
   if ((int)mpe.regs[0] > 0)
   {
     fieldCounter += (int)mpe.regs[0];             // fast forward the passed vsyncs to be able to finish up this call here
+    MediaAdvanceFields(mpe, mpe.regs[0]);          // the drive keeps reading while the program waits
     nuonEnv.MPE3wait_fieldCounter = fieldCounter; // but actually stall MPE3 emu in the main cycle loop
   }
 
@@ -1572,7 +1713,7 @@ void VidChangeBase(MPE &mpe)
 
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
   if(!base)
-    MessageBox(NULL,"VidChangeBase was called with a base parameter of 0","Invalid Video Pointer",MB_OK);
+    EmulationMessageBox("VidChangeBase was called with a base parameter of 0","Invalid Video Pointer");
 #endif
 
   {

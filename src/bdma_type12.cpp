@@ -173,49 +173,49 @@ void BDMA_Type12_Write_0(MPE& mpe, const uint32 flags, const uint32 baseaddr, co
 void BDMA_Type12_Write_1(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "BDMA_Type12_Write_1", "Error", MB_OK);
+  EmulationMessageBox("BDMA_Type12_Write_1", "Error");
 #endif
 }
 
 void BDMA_Type12_Write_2(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "BDMA_Type12_Write_2", "Error", MB_OK);
+  EmulationMessageBox("BDMA_Type12_Write_2", "Error");
 #endif
 }
 
 void BDMA_Type12_Write_3(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "BDMA_Type12_Write_3", "Error", MB_OK);
+  EmulationMessageBox("BDMA_Type12_Write_3", "Error");
 #endif
 }
 
 void BDMA_Type12_Write_4(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "BDMA_Type12_Write_4", "Error", MB_OK);
+  EmulationMessageBox("BDMA_Type12_Write_4", "Error");
 #endif
 }
 
 void BDMA_Type12_Write_5(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "BDMA_Type12_Write_5", "Error", MB_OK);
+  EmulationMessageBox("BDMA_Type12_Write_5", "Error");
 #endif
 }
 
 void BDMA_Type12_Write_6(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "BDMA_Type12_Write_6", "Error", MB_OK);
+  EmulationMessageBox("BDMA_Type12_Write_6", "Error");
 #endif
 }
 
 void BDMA_Type12_Write_7(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "BDMA_Type12_Write_7", "Error", MB_OK);
+  EmulationMessageBox("BDMA_Type12_Write_7", "Error");
 #endif
 }
 
@@ -227,7 +227,7 @@ void BDMA_Type12_Read_0(MPE& mpe, const uint32 flags, const uint32 baseaddr, con
   if (bChain)
   {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-    MessageBox(NULL,"Chained DMA not supported","DMABiLinear Error",MB_OK);
+    EmulationMessageBox("Chained DMA not supported","DMABiLinear Error");
 #endif
     return;
   }
@@ -347,48 +347,48 @@ void BDMA_Type12_Read_0(MPE& mpe, const uint32 flags, const uint32 baseaddr, con
 void BDMA_Type12_Read_1(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "BDMA_Type12_Read_1", "Error", MB_OK);
+  EmulationMessageBox("BDMA_Type12_Read_1", "Error");
 #endif
 }
 
 void BDMA_Type12_Read_2(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "BDMA_Type12_Read_2", "Error", MB_OK);
+  EmulationMessageBox("BDMA_Type12_Read_2", "Error");
 #endif
 }
 
 void BDMA_Type12_Read_3(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "BDMA_Type12_Read_3", "Error", MB_OK);
+  EmulationMessageBox("BDMA_Type12_Read_3", "Error");
 #endif
 }
 
 void BDMA_Type12_Read_4(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "BDMA_Type12_Read_4", "Error", MB_OK);
+  EmulationMessageBox("BDMA_Type12_Read_4", "Error");
 #endif
 }
 
 void BDMA_Type12_Read_5(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "BDMA_Type12_Read_5", "Error", MB_OK);
+  EmulationMessageBox("BDMA_Type12_Read_5", "Error");
 #endif
 }
 
 void BDMA_Type12_Read_6(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "BDMA_Type12_Read_6", "Error", MB_OK);
+  EmulationMessageBox("BDMA_Type12_Read_6", "Error");
 #endif
 }
 
 void BDMA_Type12_Read_7(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "BDMA_Type12_Read_7", "Error", MB_OK);
+  EmulationMessageBox("BDMA_Type12_Read_7", "Error");
 #endif
 }

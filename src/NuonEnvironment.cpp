@@ -4,6 +4,7 @@
 #include <windows.h>
 #endif
 #include <objbase.h>
+#include <cstdio>
 
 #include "GLWindow.h"
 #include "audio.h"
@@ -15,10 +16,12 @@
 #include "joystick.h"
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
+#include "pe_loader.h"
 #include "byteswap.h"
 #include <cctype>
 #include <cstdlib>
 #include <string>
+#include "mpeg_hw.h"
 
 #ifndef LIBRETRO
 // Standalone only: in the libretro core RetroArch owns audio output, retro_run
@@ -73,6 +76,20 @@ extern VidDisplay structMainDisplay;
     const uint32 r = nuonEnv->audioRingReadPos.load(std::memory_order_relaxed);
     const uint32 w = nuonEnv->audioRingWritePos.load(std::memory_order_acquire);
     const uint32 avail = w - r; // unsigned wrap is fine: gap is bounded by ringSize
+
+    // Jitter cushion: after the ring ran dry, wait until AUDIO_PRIME_MS are buffered before playing
+    // again. Production and playback run at the same rate, so without it the ring stays nearly
+    // empty and every producer delay longer than the data in hand becomes a dropout
+    if(!nuonEnv->audioPrimed)
+    {
+      if(avail < nuonEnv->audioPrimeBytes)
+      {
+        memset(pOutput, 0, bytesNeeded);
+        return;
+      }
+      nuonEnv->audioPrimed = true;
+    }
+
     const ma_uint32 toCopy = (bytesNeeded < avail) ? bytesNeeded : avail;
 
     if(toCopy > 0)
@@ -91,7 +108,10 @@ extern VidDisplay structMainDisplay;
     }
 
     if(toCopy < bytesNeeded)
+    {
       memset((uint8*)pOutput + toCopy, 0, bytesNeeded - toCopy); // true underrun (producer behind)
+      nuonEnv->audioPrimed = false;
+    }
   }
 #endif
 
@@ -100,6 +120,21 @@ extern VidDisplay structMainDisplay;
 //Format is signed 16 bit stereo samples (for now, due to most apps using NISE)
 //Nuon sound samples must be byte-swapped for use by libraries which require
 //little-endian byte ordering (handled in ConvertNuonAudioData)
+
+//Size of the host audio ring: AUDIO_RING_SLOTS periods, and at least AUDIO_RING_MIN_MS of audio.
+//Programs with short periods (the presentation engine plays 5 ms halves) would otherwise have a
+//ring shorter than the host's own scheduling and output periods, and lose audio to underruns and
+//to periods dropped when a burst finds the ring full
+static uint32 AudioRingBytes(const uint32 periodBytes, const uint32 rate, const uint32 minSlots, const uint32 minMs)
+{
+  if(periodBytes == 0)
+    return 0;
+  const uint32 minBytes = (uint32)(((uint64)rate * 4 * minMs) / 1000); // s16 stereo
+  uint32 slots = (minBytes + periodBytes - 1) / periodBytes;
+  if(slots < minSlots)
+    slots = minSlots;
+  return slots * periodBytes;
+}
 
 void NuonEnvironment::InitAudio()
 {
@@ -119,7 +154,7 @@ void NuonEnvironment::InitAudio()
     if(audioRing && audioRingPeriodBytes == newPeriodBytes && audioDeviceRate == nuonAudioPlaybackRate)
       return;
     audioRingPeriodBytes = newPeriodBytes;
-    audioRingSize        = AUDIO_RING_SLOTS * audioRingPeriodBytes;
+    audioRingSize        = AudioRingBytes(audioRingPeriodBytes, nuonAudioPlaybackRate, AUDIO_RING_SLOTS, AUDIO_RING_MIN_MS);
     delete[] audioRing;
     audioRing = new uint8[audioRingSize];
     audioRingWritePos.store(0, std::memory_order_relaxed);
@@ -136,11 +171,16 @@ void NuonEnvironment::InitAudio()
 
   // (Re)allocate the SPSC ring sized for the current Nuon period
   audioRingPeriodBytes = nuonAudioBufferSize >> 1;
-  audioRingSize        = AUDIO_RING_SLOTS * audioRingPeriodBytes;
+  audioRingSize        = AudioRingBytes(audioRingPeriodBytes, nuonAudioPlaybackRate, AUDIO_RING_SLOTS, AUDIO_RING_MIN_MS);
   delete[] audioRing;
   audioRing = new uint8[audioRingSize];
   audioRingWritePos.store(0, std::memory_order_relaxed);
   audioRingReadPos.store(0, std::memory_order_relaxed);
+  // jitter cushion: AUDIO_PRIME_MS, at most half the ring, whole frames
+  audioPrimeBytes = (uint32)(((uint64)nuonAudioPlaybackRate * 4 * AUDIO_PRIME_MS) / 1000) & ~3U;
+  if(audioPrimeBytes > (audioRingSize >> 1))
+    audioPrimeBytes = (audioRingSize >> 1) & ~3U;
+  audioPrimed = false;
 
   // both should never happen
   audioDeviceRate = nuonAudioPlaybackRate;
@@ -186,6 +226,9 @@ void NuonEnvironment::InitAudio()
 // pNuonAudioBuffer points at the previous game's memory.
 void NuonEnvironment::ResetForReload()
 {
+  // A presentation engine left loaded by the previous run must not keep running
+  PE_Reset();
+
   // Drop audio device, the new game's BIOS calls will lazily re-create it
   CloseAudio();
 
@@ -202,6 +245,7 @@ void NuonEnvironment::ResetForReload()
   for(uint32 i = 0; i < 4; i++)
     mpe[i].Reset();
   pendingCommRequests = 0;
+  MpegHW_Reset();
 
   // Re-install BIOS dispatch tables
   InitBios();
@@ -273,6 +317,23 @@ void NuonEnvironment::SetAudioVolume(uint32 volume)
   if(audioDevice)
     ma_device_set_master_volume(audioDevice, audioVolume);
 #endif
+}
+
+bool NuonEnvironment::PushAudioPeriod(const uint8* pPeriod)
+{
+  if(!audioRing)
+    return false;
+
+  const uint32 periodBytes = audioRingPeriodBytes;
+  const uint32 ringSize    = audioRingSize;
+  const uint32 w           = audioRingWritePos.load(std::memory_order_relaxed);
+  const uint32 r           = audioRingReadPos.load(std::memory_order_acquire);
+  if((w - r) + periodBytes > ringSize) // ring is full - back-pressure
+    return false;
+
+  ConvertNuonAudioData(pPeriod, audioRing + (w % ringSize), periodBytes);
+  audioRingWritePos.store(w + periodBytes, std::memory_order_release);
+  return true;
 }
 
 bool NuonEnvironment::TryPushAudioPeriod()
@@ -362,7 +423,7 @@ void *NuonEnvironment::GetPointerToMemory(const uint32 mpe_idx, const uint32 add
       char textBuf[1024];
       sprintf_s(textBuf, sizeof(textBuf),"MPE%u Illegal Memory Address Operand (MAIN) %8.8X\nMPE0 pcexec: %8.8X\nMPE1 pcexec: %8.8X\nMPE2 pcexec: %8.8X\nMPE3 pcexec: %8.8X\n",
         mpe_idx, address, mpe[0].pcexec, mpe[1].pcexec, mpe[2].pcexec, mpe[3].pcexec);
-      MessageBox(NULL, textBuf, "GetPointerToMemory error", MB_OK);
+      EmulationMessageBox(textBuf, "GetPointerToMemory error");
     }
 #endif
     assert(mpe_idx < 4);
@@ -376,7 +437,7 @@ void *NuonEnvironment::GetPointerToMemory(const uint32 mpe_idx, const uint32 add
       char textBuf[1024];
       sprintf_s(textBuf, sizeof(textBuf), "Illegal Memory Address Operand (SYSTEM) %8.8X\nMPE0 pcexec: %8.8X\nMPE1 pcexec: %8.8X\nMPE2 pcexec: %8.8X\nMPE3 pcexec: %8.8X\n",
         address, mpe[0].pcexec, mpe[1].pcexec, mpe[2].pcexec, mpe[3].pcexec);
-      MessageBox(NULL, textBuf, "GetPointerToMemory error", MB_OK);
+      EmulationMessageBox(textBuf, "GetPointerToMemory error");
     }
 #endif
     return &mainBusDRAM[address & MAIN_BUS_VALID_MEMORY_MASK];
@@ -389,7 +450,7 @@ void *NuonEnvironment::GetPointerToMemory(const uint32 mpe_idx, const uint32 add
       char textBuf[1024];
       sprintf_s(textBuf, sizeof(textBuf), "Illegal Memory Address Operand (ROM_BIOS) %8.8X\nMPE0 pcexec: %8.8X\nMPE1 pcexec: %8.8X\nMPE2 pcexec: %8.8X\nMPE3 pcexec: %8.8X\n",
         address, mpe[0].pcexec, mpe[1].pcexec, mpe[2].pcexec, mpe[3].pcexec);
-      MessageBox(NULL, textBuf, "GetPointerToMemory error", MB_OK);
+      EmulationMessageBox(textBuf, "GetPointerToMemory error");
     }
 #endif
     return &systemBusDRAM[address & SYSTEM_BUS_VALID_MEMORY_MASK];
@@ -413,7 +474,7 @@ void *NuonEnvironment::GetPointerToSystemMemory(const uint32 address, const bool
     {
       char textBuf[1024];
       sprintf_s(textBuf,sizeof(textBuf),"Illegal Memory Address Operand (SYSTEM) %8.8X\n",address);
-      MessageBox(NULL, textBuf, "GetPointerToSystemMemory error", MB_OK);
+      EmulationMessageBox(textBuf, "GetPointerToSystemMemory error");
     }
 #endif
     return &mainBusDRAM[address & MAIN_BUS_VALID_MEMORY_MASK];
@@ -499,14 +560,19 @@ void NuonEnvironment::Init()
   bUseCRTshader = true;
 
   bStartFullscreen = true;
+  bMPEThreads = false;
+  mpeClockMHz = 54;
 
   trigger_render_video = false;
 
   timer_rate[0] = -1;
   timer_rate[1] = -1;
   timer_rate[2] = -1;
+  timer_rate[3] = -1;
 
   schedule_intsrc = 0;
+  bPEPump = false;
+  bPEVideoInterrupt = false;
 
   for(uint32 i = 0; i < 4; i++)
     mpe[i].Init(i, mainBusDRAM, systemBusDRAM, flashEEPROM.GetBasePointer());
@@ -521,6 +587,8 @@ void NuonEnvironment::Init()
   //mpe[3].mpeEndAddress = 0x21FFFFFF;
 
   bProcessorStartStopChange = false;
+  bStopOnEmulationError = false;
+  bEmulationErrorStop = false;
   pendingCommRequests = 0;
 
   memset(&structMainDisplay,0,sizeof(VidDisplay));
@@ -604,6 +672,8 @@ void NuonEnvironment::Init()
   kprintUpdated = false;
 
   cycleCounter = 0;
+
+  MpegHW_Reset();
 
   //Initialize the BIOS
   InitBios();
@@ -982,6 +1052,18 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
   fprintf_s(configFile, "[StartFullscreen]\n");
   fprintf_s(configFile, "%s\n\n", bStartFullscreen ? "Enabled" : "Disabled");
 
+  fprintf_s(configFile, "[MPEThreads]\n");
+  fprintf_s(configFile, "%s\n\n", bMPEThreads ? "Enabled" : "Disabled");
+
+  fprintf_s(configFile, "[MPEClockMHz]\n");
+  fprintf_s(configFile, "%u\n\n", mpeClockMHz);
+
+  if (!presentationEngineFile.empty())
+  {
+    fprintf_s(configFile, "[PresentationEngine]\n");
+    fprintf_s(configFile, "%s\n\n", presentationEngineFile.c_str());
+  }
+
   if (debugLogFileName)
   {
     fprintf_s(configFile, "[DebugLogFile]\n");
@@ -1194,6 +1276,25 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           ReplaceNewline(line, 0, 1024);
           bStartFullscreen = !_stricmp(line,"Enabled");
         }
+        else if(_strnicmp(&line[1],"MPEThreads]",sizeof("MPEThreads]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          bMPEThreads = !_stricmp(line,"Enabled");
+        }
+        else if(_strnicmp(&line[1],"MPEClockMHz]",sizeof("MPEClockMHz]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          const int mhz = atoi(line);
+          mpeClockMHz = (mhz > 0) ? (uint32)mhz : 0;
+        }
+        else if (_strnicmp(&line[1],"PresentationEngine]",sizeof("PresentationEngine]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          presentationEngineFile = line;
+        }
         else if (_strnicmp(&line[1],"DebugLogFile]",sizeof("DebugLogFile]")) == 0)
         {
           tokenType = ReadConfigLine(configFile,line);
@@ -1338,3 +1439,26 @@ bool ControllerButtonMapping::fromString(char* strIn, ControllerButtonMapping* m
 
   return true;
 }
+
+#ifdef ENABLE_EMULATION_MESSAGEBOXES
+extern NuonEnvironment nuonEnv;
+
+void EmulationMessageBox(const char* text, const char* caption)
+{
+  if(!nuonEnv.bStopOnEmulationError)
+  {
+    MessageBox(NULL, text, caption, MB_OK);
+    return;
+  }
+
+  //emulation stops once this message is closed, so further errors raised
+  //before that happens are not shown
+  if(nuonEnv.bEmulationErrorStop)
+    return;
+
+  char msg[1024];
+  snprintf(msg, sizeof(msg), "%s\n\nEmulation has been stopped. Press Run to continue.", text ? text : "");
+  MessageBox(NULL, msg, caption, MB_OK);
+  nuonEnv.bEmulationErrorStop = true;
+}
+#endif
