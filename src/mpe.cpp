@@ -35,6 +35,7 @@
 #include "X86EmitTypes.h"
 #include "Utility.h"
 #include "NuanceMain.h"
+#include "mpeg_hw.h"
 
 #define LOG_MPE_INDEX (1)
 
@@ -2180,6 +2181,9 @@ bool MPE::FetchDecodeExecute()
         
       bCallingMediaCallback = false;
     }
+
+    if(mpegHwBusy && mpeIndex == 2)
+      MpegHW_Tick((uint32)cycleCounter);
 
     if(!skip_to_halt_block && ecuSkipCounter != 0)
     {
