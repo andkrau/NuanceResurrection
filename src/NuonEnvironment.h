@@ -324,7 +324,8 @@ private:
   // consumer = audio callback (drain whatever miniaudio asks for). Decouples Nuon-side period size
   // from miniaudio's callback chunk size, so neither silence padding nor re-reads happen in the steady state
   static constexpr uint32 AUDIO_RING_SLOTS = 4;
-  uint8* audioRing;                      // sized AUDIO_RING_SLOTS * (nuonAudioBufferSize >> 1)
+  static constexpr uint32 AUDIO_RING_MIN_MS = 100;
+  uint8* audioRing;                      // AUDIO_RING_SLOTS * (nuonAudioBufferSize >> 1), at least AUDIO_RING_MIN_MS
   uint32 audioRingSize;                  // total bytes (multiple of period bytes, never zero when ring is alive)
   uint32 audioRingPeriodBytes;           // (nuonAudioBufferSize >> 1) at allocation time
   std::atomic<uint32> audioRingWritePos; // monotonic byte counter, written by main thread, read with acquire by audio thread

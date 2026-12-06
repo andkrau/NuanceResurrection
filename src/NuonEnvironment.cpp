@@ -103,6 +103,21 @@ extern VidDisplay structMainDisplay;
 //Nuon sound samples must be byte-swapped for use by libraries which require
 //little-endian byte ordering (handled in ConvertNuonAudioData)
 
+//Size of the host audio ring: AUDIO_RING_SLOTS periods, and at least AUDIO_RING_MIN_MS of audio.
+//Programs with short periods (the presentation engine plays 5 ms halves) would otherwise have a
+//ring shorter than the host's own scheduling and output periods, and lose audio to underruns and
+//to periods dropped when a burst finds the ring full
+static uint32 AudioRingBytes(const uint32 periodBytes, const uint32 rate, const uint32 minSlots, const uint32 minMs)
+{
+  if(periodBytes == 0)
+    return 0;
+  const uint32 minBytes = (uint32)(((uint64)rate * 4 * minMs) / 1000); // s16 stereo
+  uint32 slots = (minBytes + periodBytes - 1) / periodBytes;
+  if(slots < minSlots)
+    slots = minSlots;
+  return slots * periodBytes;
+}
+
 void NuonEnvironment::InitAudio()
 {
   if(nuonAudioPlaybackRate == 0 || nuonAudioBufferSize == 0) // delay init until SetAudioPlaybackRate and AudioSetChannelMode have been called, so we can configure rate/buffer here (also avoids one resampling step)
@@ -121,7 +136,7 @@ void NuonEnvironment::InitAudio()
     if(audioRing && audioRingPeriodBytes == newPeriodBytes && audioDeviceRate == nuonAudioPlaybackRate)
       return;
     audioRingPeriodBytes = newPeriodBytes;
-    audioRingSize        = AUDIO_RING_SLOTS * audioRingPeriodBytes;
+    audioRingSize        = AudioRingBytes(audioRingPeriodBytes, nuonAudioPlaybackRate, AUDIO_RING_SLOTS, AUDIO_RING_MIN_MS);
     delete[] audioRing;
     audioRing = new uint8[audioRingSize];
     audioRingWritePos.store(0, std::memory_order_relaxed);
@@ -138,7 +153,7 @@ void NuonEnvironment::InitAudio()
 
   // (Re)allocate the SPSC ring sized for the current Nuon period
   audioRingPeriodBytes = nuonAudioBufferSize >> 1;
-  audioRingSize        = AUDIO_RING_SLOTS * audioRingPeriodBytes;
+  audioRingSize        = AudioRingBytes(audioRingPeriodBytes, nuonAudioPlaybackRate, AUDIO_RING_SLOTS, AUDIO_RING_MIN_MS);
   delete[] audioRing;
   audioRing = new uint8[audioRingSize];
   audioRingWritePos.store(0, std::memory_order_relaxed);
