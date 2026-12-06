@@ -2444,8 +2444,12 @@ bool MPE::FetchDecodeExecute()
       bCallingMediaCallback = false;
     }
 
-    if(mpegHwBusy && mpeIndex == 2)
-      MpegHW_Tick((uint32)cycleCounter);
+    if(mpeIndex == 2 && mpegBduInUse)
+    {
+      if(mpegHwBusy)
+        MpegHW_Tick((uint32)cycleCounter);
+      cc = (cc & ~(CC_COPROCESSOR0 | CC_COPROCESSOR1)) | mpegCoprFlags;
+    }
 
     if(!skip_to_halt_block && ecuSkipCounter != 0)
     {

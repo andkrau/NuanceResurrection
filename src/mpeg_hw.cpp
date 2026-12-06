@@ -42,6 +42,8 @@ extern NuonEnvironment nuonEnv;
 #define VDMA_COUNT_MASK (0xFFFFEU)
 
 bool mpegHwBusy = false;
+bool mpegBduInUse = false;
+uint32 mpegCoprFlags = 0;
 
 namespace {
 
@@ -663,6 +665,8 @@ void UpdateFlags()
   if(bdu.startFound)
     cc |= CC_COPROCESSOR1;
   mpe2.cc = cc;
+  mpegCoprFlags = cc & (CC_COPROCESSOR0 | CC_COPROCESSOR1);
+  mpegBduInUse = true;
 }
 
 uint32 VldData()
@@ -723,6 +727,8 @@ void MpegHW_Reset()
   bdu.mcuWrite = 0;
   bdu.bduBusy = bdu.dctBusy = 0;
   mpegHwBusy = false;
+  mpegBduInUse = false;
+  mpegCoprFlags = 0;
 }
 
 void MpegHW_Tick(const uint32 cycles)

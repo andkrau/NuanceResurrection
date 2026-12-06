@@ -36,4 +36,10 @@ uint32 MpegHW_MotionCommand(const uint32 flags, const uint32 base, const uint32 
 extern bool mpegHwBusy;
 void MpegHW_Tick(const uint32 cycles);
 
+// The coprocessor condition flags of MPE2 (cf0, cf1) are live BDU signals. Once the BDU
+// is in use, mpegCoprFlags holds their current value; MPE2 re-applies it to cc after it
+// executes, so a cc restored by an interrupt handler cannot keep a stale value.
+extern bool mpegBduInUse;
+extern uint32 mpegCoprFlags;
+
 #endif
