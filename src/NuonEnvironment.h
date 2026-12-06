@@ -56,7 +56,7 @@ class NuonEnvironment final
 {
 public:
   NuonEnvironment() : dvdBase(nullptr), audioDevice(nullptr), audioDeviceRate(0), audioMuted(false), audioVolume(1.0f),
-    audioRing(nullptr), audioRingSize(0), audioRingPeriodBytes(0), audioRingWritePos(0), audioRingReadPos(0),
+    audioRing(nullptr), audioRingSize(0), audioRingPeriodBytes(0), audioRingWritePos(0), audioRingReadPos(0), audioPrimeBytes(0), audioPrimed(false),
     debugLogFile(0), debugLogFileName(0),
     controllerDefaultMapping{ // Note that the default mapping should always map to keyboard as it will also be used if no other joypad/stick is connected!
         // Original key mappings included with Nuance
@@ -325,11 +325,14 @@ private:
   // from miniaudio's callback chunk size, so neither silence padding nor re-reads happen in the steady state
   static constexpr uint32 AUDIO_RING_SLOTS = 4;
   static constexpr uint32 AUDIO_RING_MIN_MS = 100;
+  static constexpr uint32 AUDIO_PRIME_MS = 50;  // after an underrun, output resumes once this much is buffered
   uint8* audioRing;                      // AUDIO_RING_SLOTS * (nuonAudioBufferSize >> 1), at least AUDIO_RING_MIN_MS
   uint32 audioRingSize;                  // total bytes (multiple of period bytes, never zero when ring is alive)
   uint32 audioRingPeriodBytes;           // (nuonAudioBufferSize >> 1) at allocation time
   std::atomic<uint32> audioRingWritePos; // monotonic byte counter, written by main thread, read with acquire by audio thread
   std::atomic<uint32> audioRingReadPos;  // monotonic byte counter, written by audio thread, read with acquire by main thread
+  uint32 audioPrimeBytes;                // output waits for this much after an underrun (audio thread state below)
+  bool audioPrimed;                      // audio thread only: false until audioPrimeBytes are buffered
 };
 
 #endif
