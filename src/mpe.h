@@ -432,6 +432,12 @@ public:
   uint32 comminfo;
   uint32 commctl;
   uint64 packetClock;   // packets this MPE has executed
+  // DMA timing per bus (0 main, 1 other), in packetClock cycles: when the command in the command
+  // pointer has been read by the DMA controller (pending until then), and when the data of the
+  // last accepted commands has been transferred (active until then)
+  uint64 dmaPendingUntil[2];
+  uint64 dmaActiveEnd[2][8];
+  uint32 dmaActiveNext[2];
   uint64 commxmitClock; // packetClock when the packet in commxmit was sent
   uint32 commxmit[4];
   uint32 commrecv[4];
@@ -452,6 +458,11 @@ public:
   uint32 breakpointAddress;
   uint32 ecuSkipCounter;
   uint64 cycleCounter;
+  uint64 CurrentCycle() const { return packetClock + cycleCounter; } // cycleCounter already holds the current block
+  // DMA timing: queue a command on bus (0 main, 1 other) that reads cmdLongs of command and then
+  // moves dataLongs of data in dataRuns separate bursts; status bits for the bus's control register
+  void DMATimeCommand(uint32 bus, uint32 cmdLongs, uint32 dataLongs, uint32 dataRuns);
+  uint32 DMATimeStatus(uint32 bus) const;
 
   //uint32 overlayIndex;
   uint32 overlayMask;

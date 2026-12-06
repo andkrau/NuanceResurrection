@@ -1187,6 +1187,9 @@ void MPE::Reset()
   postedCommSource = 0;
   packetClock = 0;
   commxmitClock = 0;
+  memset(dmaPendingUntil, 0, sizeof(dmaPendingUntil));
+  memset(dmaActiveEnd, 0, sizeof(dmaActiveEnd));
+  memset(dmaActiveNext, 0, sizeof(dmaActiveNext));
   rc0 = 0;
   rc1 = 0;
   cc = (CC_COUNTER0_ZERO | CC_COUNTER1_ZERO);

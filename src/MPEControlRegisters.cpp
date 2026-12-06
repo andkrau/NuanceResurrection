@@ -141,11 +141,11 @@ uint32 MPE::ReadControlRegister(const uint32 address, const uint32 entrypRegs[48
     case 0x4F:
       return entrypRegs[(address >> 4) - 0x30];
     case 0x50:
-      return odmactl & 0x60U;
+      return (odmactl & 0x60U) | DMATimeStatus(1);
     case 0x51:
       return odmacptr & 0x207FFFF0U;
     case 0x60:
-      return mdmactl & ~((3U << 14) | (1U << 8) | 0xFU);
+      return (mdmactl & ~((3U << 14) | (1U << 8) | 0x1FU)) | DMATimeStatus(0);
     case 0x61:
       return mdmacptr & 0x207FFFF0U;
     case 0x7E:
@@ -531,7 +531,8 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
         //}
 
         DMALinear(*this,dmaflags,baseaddr,intaddr);
-        //transfers complete immediately: the command buffer is free again
+        DMATimeCommand(1, 3, (dmaflags >> 16) & 0xFFU, 1);
+        //the data has moved: the command buffer is free again (the status bits follow DMATimeCommand)
         TriggerInterrupt(INT_ODMADONE | INT_ODMAREADY);
       }
       return;
@@ -620,6 +621,7 @@ do_mdmacmd: // for batch commands
             default:
               break;
           }
+          DMATimeCommand(0, 3, (dmaflags >> 16) & 0xFFU, 1);
           if(dmaflags & (1U << 30)) // batch? -> repeat //!! was data before, but this should lead to potentially endless loops?
           {
             mdmacptr += 16;
@@ -668,6 +670,17 @@ do_mdmacmd: // for batch commands
           uint32 yptr = SwapBytes(dmacmd[3]);
           intaddr = SwapBytes(dmacmd[4]);
           DMABiLinear(*this,dmaflags,baseaddr,xptr,yptr,intaddr);
+          {
+            // bytes per pixel by pixel type (4 bit .. 32 bit + 32 bit Z), one SDRAM burst per row;
+            // a Z compare reads the Z buffer as well
+            static constexpr uint8 eighths[16] = {16, 4, 16, 8, 32, 32, 64, 32, 32, 32, 32, 32, 32, 32, 32, 32};
+            const uint32 xlen = (xptr >> 16) & 0x3FFU, ylen = (yptr >> 16) & 0x3FFU;
+            const uint32 rows = ylen ? ylen : 1;
+            uint32 longs = (xlen * rows * eighths[(dmaflags >> 4) & 0xFU] + 31) / 32;
+            if((dmaflags >> 1) & 0x07U)
+              longs *= 2;
+            DMATimeCommand(0, 5, longs, rows);
+          }
           if(dmaflags & (1U << 30)) // batch? -> repeat
           {
             mdmacptr += 16;

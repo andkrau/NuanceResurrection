@@ -1,5 +1,7 @@
 #include "basetypes.h"
 #include <cstdio>
+#include <cstdlib>
+#include <atomic>
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -619,6 +621,67 @@ void UnimplementedBilinearDMAHandler(MPE& mpe, const uint32 flags, const uint32 
   return;
 }
 
+// DMA timing. Data moves when a command is written (as before); the DMA status bits follow the
+// time the transfer takes on the bus. Each command arbitrates for the bus, the controller reads the
+// command from MPE memory (pending until then), then the data moves at up to one long per clock on
+// the main bus (16-bit other bus: two clocks per long), with an SDRAM access setup per burst, while
+// video refresh takes part of the bus. The bus is shared by all MPEs: a command waits for the ones
+// granted before it. NUANCE_DMATIME=0: transfers complete at once (status always idle).
+// NUANCE_DMACOST=<setup>,<arbitration>,<video %> changes the costs (for calibration).
+// Only when the MPEs are scheduled by their clocks (threads or quantum mode): lockstep mode runs
+// one block per MPE per pass, so their clocks drift far apart and bus times would not compare.
+static bool InitDMATime(uint32 cost[3])
+{
+  const char* const e = getenv("NUANCE_DMATIME");
+  cost[0] = 24; cost[1] = 8; cost[2] = 10; // calibrated: T3K menu at the speed of real hardware
+  if(const char* const c = getenv("NUANCE_DMACOST"))
+    sscanf(c, "%u,%u,%u", &cost[0], &cost[1], &cost[2]);
+  if(cost[2] > 90)
+    cost[2] = 90;
+  return !(e && (atoi(e) == 0));
+}
+static uint32 dmaCost[3];
+static const bool bDMATime = InitDMATime(dmaCost);
+struct alignas(64) DMABusTime { std::atomic<int64> free{0}; };
+static DMABusTime dmaBusFree[2]; // one cache line each
+// a bus time further ahead of an MPE than this is clock skew between MPEs (lockstep mode runs
+// MPEs far apart), not commands queued before it: the MPE then finds the bus free
+constexpr int64 DMA_MAX_QUEUE = 4096;
+
+void MPE::DMATimeCommand(const uint32 bus, const uint32 cmdLongs, const uint32 dataLongs, const uint32 dataRuns)
+{
+  if(!bDMATime || (mpeQuantum <= 1))
+    return;
+  const int64 now = (int64)CurrentCycle();
+  const uint32 perLong = bus ? 2 : 1;
+  const int64 data = ((int64)dataRuns * dmaCost[0] + (int64)dataLongs * perLong) * 100 / (100 - dmaCost[2]);
+  // a command written while the previous one is still pending waits for it
+  const int64 ready = ((now > (int64)dmaPendingUntil[bus]) ? now : (int64)dmaPendingUntil[bus]) + dmaCost[1];
+  int64 start, end;
+  int64 busFree = dmaBusFree[bus].free.load(std::memory_order_relaxed);
+  for(;;)
+  {
+    start = ((busFree > ready) && (busFree - ready < DMA_MAX_QUEUE)) ? busFree : ready;
+    end = start + (int64)cmdLongs * perLong + data;
+    if((busFree >= end) || dmaBusFree[bus].free.compare_exchange_weak(busFree, end, std::memory_order_relaxed))
+      break;
+  }
+  dmaPendingUntil[bus] = (uint64)(start + (int64)cmdLongs * perLong);
+  dmaActiveEnd[bus][dmaActiveNext[bus]] = (uint64)end;
+  dmaActiveNext[bus] = (dmaActiveNext[bus] + 1) & 7;
+}
+
+uint32 MPE::DMATimeStatus(const uint32 bus) const
+{
+  if(!bDMATime || (mpeQuantum <= 1))
+    return 0;
+  const uint64 now = CurrentCycle();
+  uint32 active = 0;
+  for(uint32 i = 0; i < 8; i++)
+    active += (dmaActiveEnd[bus][i] > now);
+  return ((now < dmaPendingUntil[bus]) ? (1U << 4) : 0) | active;
+}
+
 void DMALinear(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 intaddr)
 {
   const bool bRemote = flags & (1U << 28);
@@ -981,7 +1044,7 @@ void DMALinear(MPE &mpe)
   //For the BIOS call, simulate the latency of the call assuming
   //40 cycles of setup time (copying to command buffer, determining
   //which bus to write to, etc) plus one cycle per long transferred
-  nuonEnv.cycleCounter += (40 + ((flags >> 16) & 0xFF)); //Only 1-127 is valid according to docs but field is 8 bits
+  mpe.cycleCounter += (40 + ((flags >> 16) & 0xFF)); //Only 1-127 is valid according to docs but field is 8 bits
 
   DMALinear(mpe,flags,baseaddr,intaddr);
 }
@@ -1704,7 +1767,7 @@ void DMABiLinear(MPE &mpe)
 
   //For the BIOS call, simulate the latency of the call assuming
   //25 cycles of setup time plus 1 cycle per pixel transferred (xlen * ylen)
-  nuonEnv.cycleCounter += (25 + (((xinfo >> 16) & 0x3FFU) * ((yinfo >> 16) & 0x3FFU)));
+  mpe.cycleCounter += (25 + (((xinfo >> 16) & 0x3FFU) * ((yinfo >> 16) & 0x3FFU)));
 
   DMABiLinear(mpe,flags,baseaddr,xinfo,yinfo,intaddr);
 }
