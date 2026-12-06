@@ -51,7 +51,8 @@ struct SavedMPE3
 // When the MPEs run apart (mpeQuantum > 1), PE_Pump runs after every block of any MPE, so PE
 // time follows the packet clock of the slowest running MPE instead, at
 // MPE_CLOCK_PACKETS_PER_SECOND (a DVD clip then decodes as many pictures per PE second as it
-// does in lockstep).
+// does in lockstep). With threads, PE_Pump runs on MPE3's thread, as the HAL calls that program
+// the timers, audio and video channels it serves do.
 constexpr uint64 MPE_PACKETS_PER_SECOND = 20000000;
 constexpr uint64 MPE_CLOCK_PACKETS_PER_SECOND = 30000000;
 constexpr uint32 PE_TIME_STEP_CALLS = 64; // PE_Pump calls per PE time update

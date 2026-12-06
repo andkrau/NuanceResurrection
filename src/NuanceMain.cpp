@@ -1122,6 +1122,11 @@ template<int N> static unsigned __stdcall MPEThreadMain(void*)
   for(;;)
   {
     WorldPoll();
+    // the presentation engine runs on MPE3: its pump (PE time, timers, audio, video line, disc
+    // data) runs on MPE3's thread, on every pass, so that it and the PE's HAL calls, which program
+    // the same timers and channels, never run at the same time
+    if((N == 3) && nuonEnv.bPEPump)
+      PE_Pump();
     const uint64 minClock = MinRunningPacketClockExcept(N);
     if(!(m.mpectl & MPECTRL_MPEGO) || (N == 3 && nuonEnv.MPE3wait_fieldCounter != 0) || nuonEnv.bEmulationErrorStop)
     {

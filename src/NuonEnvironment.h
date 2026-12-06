@@ -193,7 +193,8 @@ public:
 
   inline void TriggerScheduledInterrupts()
   {
-    if(bPEPump)
+    // (with threads PE_Pump runs on MPE3's thread instead, see MPEThreadMain)
+    if(bPEPump && !mpeThreaded)
       PE_Pump();
     // other threads only set bits (ScheduleInterrupt), so a plain read that sees 0 loses nothing
     if(*(volatile LONG*)&schedule_intsrc == 0)
