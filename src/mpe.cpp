@@ -1,9 +1,15 @@
 #include "basetypes.h"
+#include "timer.h"
+#include <thread>
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+#endif
 #include <fcntl.h>
 #include <intrin.h>
 #include <cstdio>
 
 #include "Bios.h"
+#include "comm.h"
 #include "byteswap.h"
 #include "EmitMisc.h"
 #include "EmitECU.h"
@@ -19,12 +25,14 @@
 #include "ExecuteMisc.h"
 #include "InstructionCache.h"
 #include "InstructionDependencies.h"
+#include "mpe_rom.h"
 #include "mpe.h"
 #include "NativeCodeCache.h"
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
 #include "OverlayManager.h"
 #include "PresentationEngine.h"
+#include "pe_loader.h"
 #include "PrintECU.h"
 #include "PrintRCU.h"
 #include "PrintALU.h"
@@ -35,6 +43,7 @@
 #include "X86EmitTypes.h"
 #include "Utility.h"
 #include "NuanceMain.h"
+#include "mpeg_hw.h"
 
 #define LOG_MPE_INDEX (1)
 
@@ -44,14 +53,15 @@
 
 extern NuonEnvironment nuonEnv;
 extern NuonBiosHandler BiosJumpTable[];
+uint32 BiosNopCycles(const uint32 entry);
 extern const char *BiosRoutineNames[];
 extern void NullBiosHandler(MPE& mpe);
 extern void WillNotImplement(MPE& mpe);
 extern void AssemblyBiosHandler(MPE& mpe);
 extern void TickMediaCallbacks(MPE& mpe); // media.cpp: drains the per-MPE delayed-callback FIFO for MediaRead
+#include "media.h"                         // mediaTick: per-MPE step clock and FIFO state
 extern void UnimplementedCacheHandler(MPE& mpe);
 extern void UnimplementedMediaHandler(MPE& mpe);
-extern bool bCallingMediaCallback;
 #ifdef LOG_COMM
 extern FILE *commLogFile;
 #endif
@@ -764,6 +774,270 @@ NativeEmitHandler emitHandlers[] =
 static FILE *logfile = NULL;
 #endif
 
+thread_local int mpeRunningHere = -1;
+uint32 mpeQuantum = 1;
+
+// (worldStopRequest is read after every block by every MPE thread: its cache line holds nothing
+// that is written while they run)
+alignas(64) volatile long worldStopRequest = 0;
+volatile long mpeThreaded = 0;
+alignas(64) volatile long mpeSyncWaiting[4] = {0, 0, 0, 0};
+static volatile long worldLock = 0;
+static volatile long worldParked = 0;
+static volatile long worldParticipants = 1;
+static thread_local int worldDepth = 0;
+
+void CpuRelax()
+{
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+  _mm_pause();
+#endif
+}
+
+static inline long WorldAdd(volatile long* const p, const long delta)
+{
+#ifdef _WIN32
+  return _InterlockedExchangeAdd(p, delta) + delta;
+#else
+  return __atomic_add_fetch(p, delta, __ATOMIC_SEQ_CST);
+#endif
+}
+
+void WorldInitThreads(const long participants)
+{
+  //the calling (main) thread owns the world until its first WorldResume
+  worldParticipants = participants;
+  worldLock = 1;
+  worldStopRequest = 1;
+  worldDepth = 1;
+}
+
+void WorldPark()
+{
+  //parked: counted, and nothing touched until the stop is over. A thread that sees the stop end
+  //uncounts itself first and checks again, so an owner that counted it never sees it run
+  for(;;)
+  {
+    WorldAdd(&worldParked, 1);
+    uint32 spins = 0;
+    while(worldStopRequest)
+    {
+      CpuRelax();
+      if(++spins > 4096)
+        std::this_thread::yield();
+    }
+    WorldAdd(&worldParked, -1);
+    if(!worldStopRequest)
+      return;
+  }
+}
+
+void WorldStop()
+{
+  if(!mpeThreaded)
+    return;
+  if(worldDepth++ > 0)
+    return;
+  while(_InterlockedCompareExchange(&worldLock, 1, 0) != 0)
+  {
+    WorldPoll();
+    CpuRelax();
+  }
+  worldStopRequest = 1;
+  uint32 spins = 0;
+  while(worldParked < worldParticipants - 1)
+  {
+    CpuRelax();
+    if(++spins > 4096)
+      std::this_thread::yield();
+  }
+}
+
+void WorldResume()
+{
+  if(!mpeThreaded)
+    return;
+  if(--worldDepth > 0)
+    return;
+  worldStopRequest = 0;
+  _InterlockedExchange(&worldLock, 0);
+}
+
+bool WorldLend()
+{
+  if(!mpeThreaded || (worldDepth != 1))
+    return false;
+  //no longer counted: stops in the meantime do not wait for this thread (it holds the lock, so
+  //no stop is under way while the count changes)
+  WorldAdd(&worldParticipants, -1);
+  worldDepth = 0;
+  worldStopRequest = 0;
+  _InterlockedExchange(&worldLock, 0);
+  return true;
+}
+
+void WorldTakeBack(const bool bLent)
+{
+  if(!bLent)
+    return;
+  //counted again only while holding the lock (no stop under way), then stop the others as
+  //WorldStop does; uncounted, this thread does not hold up a stop that has the lock now
+  while(_InterlockedCompareExchange(&worldLock, 1, 0) != 0)
+    CpuRelax();
+  WorldAdd(&worldParticipants, 1);
+  worldDepth = 1;
+  worldStopRequest = 1;
+  uint32 spins = 0;
+  while(worldParked < worldParticipants - 1)
+  {
+    CpuRelax();
+    if(++spins > 4096)
+      std::this_thread::yield();
+  }
+}
+
+PublishedMPEState mpePublished[4];
+
+uint32 mpeThrottleRate = 0;
+alignas(64) volatile int64 mpeThrottleOffset = 0;
+
+void ThrottleUpdate()
+{
+  if(!mpeThrottleRate)
+    return;
+  const uint64 minClock = MinRunningPacketClockExcept(-1);
+  if(minClock == ~0ULL)
+    return;
+  const int64 now = (int64)useconds_since_start() * mpeThrottleRate;
+  const int64 maxAhead = (int64)minClock + 2000 * (int64)mpeThrottleRate;
+  if(now + mpeThrottleOffset > maxAhead)
+    mpeThrottleOffset = maxAhead - now;
+}
+
+bool ThrottleAhead(const uint64 clock)
+{
+  return mpeThrottleRate && ((int64)clock > (int64)useconds_since_start() * mpeThrottleRate + mpeThrottleOffset);
+}
+
+uint64 MinRunningPacketClockExcept(const int self)
+{
+  uint64 minClock = ~0ULL;
+  for(int i = 0; i < 4; i++)
+  {
+    if((i == self) || !mpePublished[i].bRunning || mpeSyncWaiting[i])
+      continue;
+    const uint64 clock = mpePublished[i].clock;
+    if(clock < minClock)
+      minClock = clock;
+  }
+  return minClock;
+}
+
+void MPE::StartedFromOutside()
+{
+  if(mpeQuantum > 1 && mpeRunningHere >= 0)
+  {
+    packetClock = nuonEnv.mpe[mpeRunningHere].packetClock;
+    // Threads: the started MPE also starts 4096 packets (beyond the skew) in the starter's past,
+    // so the starter waits until the job is that far along (on hardware the starter, usually MPE3
+    // running from SDRAM, is the slower one; T3K's level start relies on that)
+    if(mpeThreaded)
+    {
+      const uint64 lead = 4096 + mpeQuantum;
+      packetClock = (packetClock > lead) ? packetClock - lead : 0;
+    }
+  }
+}
+
+// Threads, once mpeGo is set: count this MPE as running from now, at the starter's clock, so the
+// starter can't run on more than mpeQuantum packets before this MPE's thread has picked up the
+// start (T3K starts a render job and soon reads a pointer the job writes back)
+void MPE::PublishStartedFromOutside()
+{
+  if(mpeThreaded && mpeRunningHere >= 0)
+  {
+    mpePublished[mpeIndex].clock = packetClock;
+    _InterlockedExchange(&mpePublished[mpeIndex].bRunning, 2);
+  }
+}
+
+// (single host thread: the target runs here, then the writer continues; threads: the writer
+// waits for the target's thread)
+void SyncBeforeRemoteWrite(const uint32 target)
+{
+  const int writer = mpeRunningHere;
+  if(mpeQuantum <= 1 || writer < 0 || (uint32)writer == target || target > 3)
+    return;
+  MPE& t = nuonEnv.mpe[target];
+  if(mpeThreaded)
+  {
+    if(!(t.mpectl & MPECTRL_MPEGO))
+      return;
+    const uint64 start = *(volatile uint64*)&t.packetClock;
+    mpeSyncWaiting[writer] = 1;
+    const uint64 deadline = useconds_since_start() + 2000;
+    uint32 spins = 0;
+    //(a world stop ends the wait rather than parking here: parked mid-block, the writer would finish
+    //its block over whatever the world's owner changed in it)
+    while((t.mpectl & MPECTRL_MPEGO) && (*(volatile uint64*)&t.packetClock < start + mpeQuantum) &&
+          !mpeSyncWaiting[target] && !nuonEnv.bEmulationErrorStop)
+    {
+      if(worldStopRequest)
+        break;
+      CpuRelax();
+      if((++spins & 1023) == 0 && useconds_since_start() > deadline)
+        break;
+    }
+    mpeSyncWaiting[writer] = 0;
+    return;
+  }
+  uint64 ran = 0;
+  while(ran < mpeQuantum && (t.mpectl & MPECTRL_MPEGO) && !nuonEnv.bEmulationErrorStop)
+  {
+    if(!t.FetchDecodeExecute())
+      break;
+    ran += t.cycleCounter ? t.cycleCounter : 1;
+  }
+  mpeRunningHere = writer;
+}
+
+static inline void PostedLock(long* const lock)
+{
+  while(_InterlockedCompareExchange(lock, 1, 0) != 0)
+    while(*(volatile long*)lock)
+      ;
+}
+
+static inline void PostedUnlock(long* const lock)
+{
+  _InterlockedExchange(lock, 0);
+}
+
+void MPE::FoldPostedSlow()
+{
+  if(*(volatile long*)&postedWork)
+  {
+    const long work = _InterlockedExchange(&postedWork, 0);
+    if(work & POSTED_INVALIDATE_REGION)
+    {
+      PostedLock(&postedLock);
+      const uint32 start = postedInvalidateStart;
+      const uint32 end = postedInvalidateEnd;
+      postedInvalidateStart = 0xFFFFFFFFU;
+      postedInvalidateEnd = 0;
+      PostedUnlock(&postedLock);
+      MergeInvalidateRegion(start, end);
+    }
+    if(work & POSTED_INVALIDATE_CACHES)
+      bInvalidateInstructionCaches = true;
+    if(work & POSTED_COMM_PACKET)
+      CommTakePosted(*this);
+  }
+  const uint32 which = (uint32)_InterlockedExchange(&postedIntsrc, 0);
+  if(which)
+    RaiseInterrupt(which);
+}
+
 void MPE::Init(const uint32 index, uint8* mainBusPtr, uint8* systemBusPtr, uint8* flashEEPROMPtr)
 {
   numInterpreterCacheFlushes = 0;
@@ -848,6 +1122,8 @@ MPE::~MPE()
 void MPE::InitMPELocalMemory()
 {
   init_nuon_mem(dtrom, MPE_LOCAL_MEMORY_SIZE);
+  if(mpeIndex == 0)
+    InitMPE0DataROM(dtrom);
 }
 
 void MPE::Reset()
@@ -881,6 +1157,12 @@ void MPE::Reset()
   intctl = 0;
   //reset all interrupt sources
   intsrc = 0;
+  postedIntsrc = 0;
+  bCallingMediaCallback = false;
+  postedWork = 0;
+  postedLock = 0;
+  postedInvalidateStart = 0xFFFFFFFFU;
+  postedInvalidateEnd = 0;
   //reset interrupt enable registers
   inten1 = 0;
   //set level 2 selector to software
@@ -900,6 +1182,14 @@ void MPE::Reset()
   acshift = 0;
   svshift = 0;
   commctl = 0;
+  postedCommFull = 0;
+  postedCommInfo = 0;
+  postedCommSource = 0;
+  packetClock = 0;
+  commxmitClock = 0;
+  memset(dmaPendingUntil, 0, sizeof(dmaPendingUntil));
+  memset(dmaActiveEnd, 0, sizeof(dmaActiveEnd));
+  memset(dmaActiveNext, 0, sizeof(dmaActiveNext));
   rc0 = 0;
   rc1 = 0;
   cc = (CC_COUNTER0_ZERO | CC_COUNTER1_ZERO);
@@ -1838,10 +2128,27 @@ void LogMemoryLocation(FILE *outFile, const char * const varname, const uint32 a
   fprintf(outFile,"%s = $%8.8lx\n",varname,value);
 }
 
+// Marks local memory as rewritten, so code cached from it is dropped before it runs again: at
+// once from this MPE's own code, otherwise posted for the start of its next block
 void MPE::UpdateInvalidateRegion(const uint32 start, const uint32 length)
 {
   const uint32 end = (start + length - 1);
 
+  if(mpeRunningHere == (int)mpeIndex)
+  {
+    MergeInvalidateRegion(start, end);
+    return;
+  }
+
+  PostedLock(&postedLock);
+  if(start < postedInvalidateStart) postedInvalidateStart = start;
+  if(end > postedInvalidateEnd) postedInvalidateEnd = end;
+  PostedUnlock(&postedLock);
+  _InterlockedOr(&postedWork, POSTED_INVALIDATE_REGION);
+}
+
+void MPE::MergeInvalidateRegion(const uint32 start, const uint32 end)
+{
   if(start < invalidateRegionStart) invalidateRegionStart = start;
   if(end > invalidateRegionEnd) invalidateRegionEnd = end;
 
@@ -1849,11 +2156,17 @@ void MPE::UpdateInvalidateRegion(const uint32 start, const uint32 length)
   if(end > interpreterInvalidateRegionEnd) interpreterInvalidateRegionEnd = end;
 }
 
-bool MPE::FetchDecodeExecute()
+// copy: -1, or the index of the MPE that this copy of the code always runs on
+__forceinline bool MPE::FetchDecodeExecuteBody(const int copy)
 {
+  const uint32 mpeIdx = (copy >= 0) ? (uint32)copy : mpeIndex; // = mpeIndex
+  mpeRunningHere = (int)mpeIdx;
   cycleCounter = 0;
   if(mpectl & MPECTRL_MPEGO)
   {
+    // interrupts and code invalidations posted from outside since the last block
+    FoldPosted();
+
     //StartPerformanceTimer();
 
     //uint32 blockExecuteCount = 100;
@@ -1918,11 +2231,11 @@ bool MPE::FetchDecodeExecute()
     /* require compilation every time new overlay code was loaded into an MPE even when ping-ponging between two sets of overlay code. */
     /* The code cache entries would also require invalidation each time this happened. */
 
-    if((pcexec < (MPE_IRAM_BASE + MPE::overlayLengths[mpeIndex])) && (pcexec >= MPE_IRAM_BASE))
+    if((pcexec < (MPE_IRAM_BASE + MPE::overlayLengths[mpeIdx])) && (pcexec >= MPE_IRAM_BASE))
     {
 #if 0
       //invalidated region is within local MPE IRAM address space
-      if((MPE_IRAM_BASE <= invalidateRegionEnd) && ((MPE_IRAM_BASE + MPE::overlayLengths[mpeIndex] - 1) >= invalidateRegionStart)) //!! very conservative, BUT not 100% clear to me if this is needed, e.g. in case only a part of the IRAM region was updated
+      if((MPE_IRAM_BASE <= invalidateRegionEnd) && ((MPE_IRAM_BASE + MPE::overlayLengths[mpeIdx] - 1) >= invalidateRegionStart)) //!! very conservative, BUT not 100% clear to me if this is needed, e.g. in case only a part of the IRAM region was updated
 #else
       //pcexec is within invalidated region
       if((pcexec <= invalidateRegionEnd) && (pcexec >= invalidateRegionStart))
@@ -1944,13 +2257,13 @@ bool MPE::FetchDecodeExecute()
           //The overlay manager assigned a previously used overlay ID so invalidate the code cache entries
           //associated with the overlay address range
           numNativeCodeCacheFlushes++;
-          nativeCodeCache.FlushRegion(MPE_IRAM_BASE | overlayMask, (MPE_IRAM_BASE + MPE::overlayLengths[mpeIndex] - 1) | overlayMask); // always invalidate whole MPE IRAM region, as previously cached code must be erased
+          nativeCodeCache.FlushRegion(MPE_IRAM_BASE | overlayMask, (MPE_IRAM_BASE + MPE::overlayLengths[mpeIdx] - 1) | overlayMask); // always invalidate whole MPE IRAM region, as previously cached code must be erased
         }
 
         // if not only IRAM was affected, handle the leftover invalid regions
         // numNativeCodeCacheFlushes++;
         nativeCodeCache.FlushRegion(invalidateRegionStart, MPE_IRAM_BASE - 1);
-        nativeCodeCache.FlushRegion(MPE_IRAM_BASE + MPE::overlayLengths[mpeIndex], invalidateRegionEnd);
+        nativeCodeCache.FlushRegion(MPE_IRAM_BASE + MPE::overlayLengths[mpeIdx], invalidateRegionEnd);
 
         //Reset/Invalidate the IRAM invalidation indicators
         invalidateRegionStart = 0xFFFFFFFFU;
@@ -1968,7 +2281,7 @@ bool MPE::FetchDecodeExecute()
       {
         bInvalidateInstructionCaches = false;
         InvalidateICache();
-        if((mpeIndex == 0) || (mpeIndex == 3))
+        if((mpeIdx == 0) || (mpeIdx == 3))
         {
           numNativeCodeCacheFlushes++;
           nativeCodeCache.FlushRegion(MAIN_BUS_BASE, MAIN_BUS_BASE + MAIN_BUS_SIZE - 1);
@@ -2007,6 +2320,15 @@ bool MPE::FetchDecodeExecute()
     {
       if (!only_find_icache_entry)
       {
+        // The native code cache had no block for this address, so a compiled flag is stale: the block
+        // was flushed (e.g. its overlay slot was reused) or was compiled for another overlay. Clear it,
+        // so the packet can be compiled again once it reaches the threshold
+        if(pInstructionCacheEntry->packetInfo & PACKETINFO_COMPILED)
+        {
+          pInstructionCacheEntry->packetInfo &= ~PACKETINFO_COMPILED;
+          pInstructionCacheEntry->frequencyCount = 1;
+        }
+
         if(!(pInstructionCacheEntry->packetInfo & (PACKETINFO_COMPILED | PACKETINFO_NEVERCOMPILE)) && (pInstructionCacheEntry->frequencyCount >= COMPILE_THRESHOLD))
         {
           if(nativeCodeCache.IsBeyondThreshold())
@@ -2157,28 +2479,75 @@ bool MPE::FetchDecodeExecute()
       else if(/*pcexec >= ROM_BIOS_BASE &&*/ pcexec < ROM_PE_BASE)
       {
         cycleCounter++;
-        //Execute BIOS function: force to one of 256 entries
-        BiosJumpTable[(pcexec >> 1) & 0xFF](*this);
-
-        if(!bCallingMediaCallback)
+        //Execute BIOS function: force to one of 256 entries (with threads, alone; skipped if this
+        //MPE was halted or sent elsewhere while it waited for the others to stop)
+        const uint32 biosPc = pcexec;
+        if(const uint32 nopCycles = BiosNopCycles((pcexec >> 1) & 0xFF))
         {
-          //Perform an implicit RTS, nop
+          //nothing to do (games call these in their main loops): no need to stop the others, but
+          //the call takes time on hardware
+          cycleCounter += nopCycles - 1;
           pcexec = rz;
+        }
+        else
+        {
+          WorldStop();
+          if((pcexec == biosPc) && (mpectl & MPECTRL_MPEGO))
+          {
+            BiosJumpTable[(pcexec >> 1) & 0xFF](*this);
+
+            if(!bCallingMediaCallback)
+            {
+              //Perform an implicit RTS, nop
+              pcexec = rz;
+            }
+          }
+          WorldResume();
         }
       }
       else
       {
         //Execute PE function
         cycleCounter++;
-        CallPEHandler(*this, pcexec);
-        if(!bCallingMediaCallback)
+        const uint32 pePc = pcexec;
+        if(PE_CallHalNoStop(*this, pePc))
         {
           //Perform an implicit RTS, nop
           pcexec = rz;
         }
+        else
+        {
+          WorldStop();
+          if((pcexec == pePc) && (mpectl & MPECTRL_MPEGO))
+          {
+            CallPEHandler(*this, pcexec);
+            if(!bCallingMediaCallback)
+            {
+              //Perform an implicit RTS, nop
+              pcexec = rz;
+            }
+          }
+          WorldResume();
+        }
       }
         
       bCallingMediaCallback = false;
+    }
+
+    if(mpeIdx == 2 && mpegBduInUse)
+    {
+      if(mpegHwBusy)
+      {
+        //the BDU/MCU timers only need the cycles when an event is due
+        mpegHwCycles += (uint32)cycleCounter;
+        if(mpegHwCycles >= mpegHwDue)
+        {
+          const uint32 cycles = mpegHwCycles;
+          mpegHwCycles = 0;
+          MpegHW_Tick(cycles);
+        }
+      }
+      cc = (cc & ~(CC_COPROCESSOR0 | CC_COPROCESSOR1)) | mpegCoprFlags;
     }
 
     if(!skip_to_halt_block && ecuSkipCounter != 0)
@@ -2226,8 +2595,13 @@ bool MPE::FetchDecodeExecute()
     // and leave s_asyncCbActive stuck forever, hanging the app/game.
     // Skip while the MPE is halted or has an exception pending, as there's
     // no user code to interrupt in those states
+    packetClock += cycleCounter;
     if(!(excephalten & excepsrc) && (mpectl & MPECTRL_MPEGO))
-      TickMediaCallbacks(*this);
+    {
+      mediaTick[mpeIdx].counter++;
+      if(mediaTick[mpeIdx].callbacksQueued)
+        TickMediaCallbacks(*this);
+    }
 
     if (pcexec == breakpointAddress)
       StopEmulation(mpeIndex);
@@ -2240,10 +2614,28 @@ bool MPE::FetchDecodeExecute()
     return true;
   }
 
+  // halted: interrupts raised from outside may wake an MPE that waits for one (it runs from the next call)
+  FoldPosted();
+
   //StopPerformanceTimer();
   //timeDelta = GetTimeDeltaMs();
   return false;
 }
+
+bool MPE::FetchDecodeExecute()
+{
+  return FetchDecodeExecuteBody(-1);
+}
+
+// only to be called on mpe[copy]
+template<int copy> bool MPE::FetchDecodeExecuteCopy()
+{
+  return FetchDecodeExecuteBody(copy);
+}
+template bool MPE::FetchDecodeExecuteCopy<0>();
+template bool MPE::FetchDecodeExecuteCopy<1>();
+template bool MPE::FetchDecodeExecuteCopy<2>();
+template bool MPE::FetchDecodeExecuteCopy<3>();
 
 uint8 MPE::DecodeSingleInstruction(const uint8 *const iPtr, InstructionCacheEntry *const entry, uint32 * const immExt, bool &bTerminating)
 {

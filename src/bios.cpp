@@ -17,6 +17,7 @@
 #include "mpe_alloc.h"
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
+#include "pe_loader.h"
 #include "PresentationEngine.h"
 #include "timer.h"
 #include "video.h"
@@ -191,7 +192,7 @@ void UnimplementedFileHandler(MPE &mpe)
 void UnimplementedMediaHandler(MPE &mpe)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL,"This BIOS Handler does nothing","Unimplemented Media Routine",MB_OK);
+  EmulationMessageBox("This BIOS Handler does nothing","Unimplemented Media Routine");
 #endif
 }
 
@@ -203,7 +204,7 @@ void UnimplementedCacheHandler(MPE &mpe)
 void UnimplementedCommHandler(MPE &mpe)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL,"This BIOS Handler does nothing","Unimplemented Comm Routine",MB_OK);
+  EmulationMessageBox("This BIOS Handler does nothing","Unimplemented Comm Routine");
 #endif
 }
 
@@ -216,6 +217,30 @@ void NullBiosHandler(MPE &mpe)
 
 void AssemblyBiosHandler(MPE &mpe)
 {
+}
+
+extern NuonBiosHandler BiosJumpTable[256];
+
+uint32 BiosNopCycles(const uint32 entry)
+{
+  const NuonBiosHandler h = BiosJumpTable[entry & 0xFFU];
+  if(h == UnimplementedCacheHandler)
+    return 200;
+  if((h == NullBiosHandler) || (h == AssemblyBiosHandler))
+    return 16;
+  return 0;
+}
+
+//Return from the presentation engine (LoadPE/SecureForPE). The presentation engine uses every
+//MPE and replaces the BIOS state, so on return none of the MPEs is still allocated to the
+//application and no comm receive handler is installed: restore the state the BIOS starts with.
+//(_PlayClip in libmovie calls this, then allocates its MPEs and installs its handlers again;
+//installing a handler that is still listed would remove it instead.)
+void BiosResume(MPE &mpe)
+{
+  ResetMPEFlags(mpe);
+  *((uint32 *)nuonEnv.GetPointerToMemory(mpe.mpeIndex,NUM_INSTALLED_COMMRECV_HANDLERS_ADDRESS)) = 0;
+  PE_Unload();
 }
 
 void WillNotImplement(MPE &mpe)
@@ -438,7 +463,7 @@ WillNotImplement, //_MemAdd (42)
 MemAlloc, //_MemAlloc (43)
 MemFree, //_MemFree (44)
 MemLocalScratch, //_MemLocalScratch (45)
-NullBiosHandler, //_MemLoadCoffX (46)
+MemLoadCoff, //_MemLoadCoffX (46)
 NullBiosHandler, //_DownloadCoff (47)
 NullBiosHandler, //_StreamLoadCoff (48)
 DMALinear, //_DMALinear (49)
@@ -491,11 +516,11 @@ MediaIoctl, //_MediaIoctl (95)
 SpinWait, //_spinwait (96)
 UnimplementedCacheHandler, //_CacheConfigX (97)
 NullBiosHandler, //_LoadGame (98)
-NullBiosHandler, //_LoadPE (99)
+PE_Load, //_LoadPE (99)
 DMAWait, //_Dma_wait (100)
 DMADo, //_Dma_do (101)
 PatchJumptable, //_PatchJumptable (102)
-NullBiosHandler, //_BiosResume (103)
+BiosResume, //_BiosResume (103)
 MPEStop, //_MPEStop (104)
 MPERun, //_MPERun (105)
 AssemblyBiosHandler, //_MPEWait (106)
@@ -664,6 +689,7 @@ void InitBios(MPE &mpe)
   TimerInit(0,1000*1000/200);      // triggers sys0 int at 200Hz (according to BIOS doc)
   TimerInit(1,0);
   TimerInit(2,1000*1000/VIDEO_HZ); // triggers video int at ~50 or 60Hz
+  TimerInit(3,0);                  // system timer 2 off until a program calls TimerInit(2, rate)
 }
 
 

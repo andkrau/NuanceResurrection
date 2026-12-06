@@ -5,6 +5,7 @@
 #include "mpe.h"
 #include "NuonMemoryMap.h"
 #include "NuonEnvironment.h"
+#include "mpeg_hw.h"
 
 extern NuonEnvironment nuonEnv;
 #ifdef LOG_COMM
@@ -48,7 +49,7 @@ uint32 MPE::ReadControlRegister(const uint32 address, const uint32 entrypRegs[48
     case 0xC:
       return intvec2;
     case 0xD:
-      return intsrc;
+      return PendingIntsrc();
     case 0xE:
       //intclr: always reads as zero
       return 0;
@@ -140,11 +141,11 @@ uint32 MPE::ReadControlRegister(const uint32 address, const uint32 entrypRegs[48
     case 0x4F:
       return entrypRegs[(address >> 4) - 0x30];
     case 0x50:
-      return odmactl & 0x60U;
+      return (odmactl & 0x60U) | DMATimeStatus(1);
     case 0x51:
       return odmacptr & 0x207FFFF0U;
     case 0x60:
-      return mdmactl & ~((3U << 14) | (1U << 8) | 0xFU);
+      return (mdmactl & ~((3U << 14) | (1U << 8) | 0x1FU)) | DMATimeStatus(0);
     case 0x61:
       return mdmacptr & 0x207FFFF0U;
     case 0x7E:
@@ -160,11 +161,13 @@ uint32 MPE::ReadControlRegister(const uint32 address, const uint32 entrypRegs[48
     }
     case 0x81:
     {
-      if((address & 0x0FU)==0x0CU)
-        //commrecv3: reading this register clears recv buffer full bit in commctl
-        commctl &= ~COMM_RECV_BUFFER_FULL_BIT;
       //scalar commrecv register
-      return commrecv[(address & 0x0FU)>>2];
+      const uint32 value = commrecv[(address & 0x0FU)>>2];
+      if((address & 0x0FU)==0x0CU)
+        //commrecv3: reading this register clears recv buffer full bit in commctl (after the read:
+        //the bus may refill the buffer as soon as the bit is clear)
+        CommAtomicUpdate(&commctl, COMM_RECV_BUFFER_FULL_BIT, 0);
+      return value;
     }
     case 0xFF:
     {
@@ -199,6 +202,11 @@ uint32 MPE::ReadControlRegister(const uint32 address, const uint32 entrypRegs[48
       //vdmaptrb (MPE1 only)
       return vdmaptrb & 0x007FFFF0U;
     default:
+      if((address >= 0x1200) && (address < 0x1400))
+      {
+        //vld and bdu control registers (MPE2 only)
+        return (mpeIndex == 2) ? MpegHW_ReadBDU(address) : 0;
+      }
       //no special handling: return control register contents verbatim
       return *(&mpectl + (address >> 4));
   }
@@ -254,6 +262,11 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
 
       if(!prevGoState && (mpectl & MPECTRL_MPEGO))
       {
+        if(mpeRunningHere != (int)mpeIndex)
+        {
+          StartedFromOutside();
+          PublishStartedFromOutside();
+        }
         if(((mpectl & MPECTRL_MPECYCLETYPE) >> 24) == 9)
         {
           pcexec = pcfetch;
@@ -328,7 +341,14 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
       {
         intsrc &= ~data;
       }*/
-      intsrc &= ~data;
+      //(from this MPE's own code, as in compiled code: only the bits raised before this block. An
+      //interrupt posted since, such as the next comm packet arriving, is a new one)
+      if(mpeRunningHere == (int)mpeIndex)
+        intsrc &= ~data;
+      else
+        ClearInterrupts(data);
+      AssertDMAReady();
+      if(mpeIndex == 1) MpegHW_AssertVdmaReady();
       return;
     case 0xF:
       //intctl
@@ -338,10 +358,14 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
     case 0x10:
       //inten1
       inten1 = data & (~((3U << 2) | (3U << 10) | (3U << 14)));
+      AssertDMAReady();
+      if(mpeIndex == 1) MpegHW_AssertVdmaReady();
       return;
     case 0x11:
       //inten1set: sets corresponding bits of inten1
       inten1 |= data;
+      AssertDMAReady();
+      if(mpeIndex == 1) MpegHW_AssertVdmaReady();
       return;
     case 0x12:
       //inten1clr: clears corresponding bits of inten1
@@ -507,6 +531,9 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
         //}
 
         DMALinear(*this,dmaflags,baseaddr,intaddr);
+        DMATimeCommand(1, 3, (dmaflags >> 16) & 0xFFU, 1);
+        //the data has moved: the command buffer is free again (the status bits follow DMATimeCommand)
+        TriggerInterrupt(INT_ODMADONE | INT_ODMAREADY);
       }
       return;
     case 0x60:
@@ -581,18 +608,20 @@ do_mdmacmd: // for batch commands
       switch((dmaflags >> 14) & 0x03U)
       {
         case 0:
-          //linear DMA
+          //linear DMA. An external address outside the mapped regions transfers nothing, but
+          //the command still completes, so a program waiting for it does not hang.
           switch(baseaddr >> 28)
           {
             case 0x2:
             case 0x4:
             case 0x8:
             case 0xF:
+              DMALinear(*this,dmaflags,baseaddr,intaddr);
               break;
             default:
-              return;
+              break;
           }
-          DMALinear(*this,dmaflags,baseaddr,intaddr);
+          DMATimeCommand(0, 3, (dmaflags >> 16) & 0xFFU, 1);
           if(dmaflags & (1U << 30)) // batch? -> repeat //!! was data before, but this should lead to potentially endless loops?
           {
             mdmacptr += 16;
@@ -630,6 +659,8 @@ do_mdmacmd: // for batch commands
 
               mdmactl |= (done_cnt_wr << 24);
             }
+            //transfers complete immediately: the command buffer is free again
+            TriggerInterrupt(INT_MDMADONE | INT_MDMAREADY);
           }
           return;
         case 3:
@@ -639,6 +670,17 @@ do_mdmacmd: // for batch commands
           uint32 yptr = SwapBytes(dmacmd[3]);
           intaddr = SwapBytes(dmacmd[4]);
           DMABiLinear(*this,dmaflags,baseaddr,xptr,yptr,intaddr);
+          {
+            // bytes per pixel by pixel type (4 bit .. 32 bit + 32 bit Z), one SDRAM burst per row;
+            // a Z compare reads the Z buffer as well
+            static constexpr uint8 eighths[16] = {16, 4, 16, 8, 32, 32, 64, 32, 32, 32, 32, 32, 32, 32, 32, 32};
+            const uint32 xlen = (xptr >> 16) & 0x3FFU, ylen = (yptr >> 16) & 0x3FFU;
+            const uint32 rows = ylen ? ylen : 1;
+            uint32 longs = (xlen * rows * eighths[(dmaflags >> 4) & 0xFU] + 31) / 32;
+            if((dmaflags >> 1) & 0x07U)
+              longs *= 2;
+            DMATimeCommand(0, 5, longs, rows);
+          }
           if(dmaflags & (1U << 30)) // batch? -> repeat
           {
             mdmacptr += 16;
@@ -676,7 +718,21 @@ do_mdmacmd: // for batch commands
 
               mdmactl |= (done_cnt_wr << 24);
             }
+            //transfers complete immediately: the command buffer is free again
+            TriggerInterrupt(INT_MDMADONE | INT_MDMAREADY);
           }
+          return;
+        }
+        case 2:
+        {
+          //motion predictor DMA for the MPEG motion compensation unit
+          const uint32 ints = MpegHW_MotionCommand(dmaflags, baseaddr, intaddr, SwapBytes(dmacmd[3]));
+          if(dmaflags & (1U << 30)) // batch? -> repeat
+          {
+            mdmacptr += 16;
+            goto do_mdmacmd;
+          }
+          TriggerInterrupt(ints);
           return;
         }
         default:
@@ -687,25 +743,23 @@ do_mdmacmd: // for batch commands
     }
     case 0x7E:
       //comminfo: only lower 8 bits are writable // matches with doc
-      comminfo &= (~0xFFU);
-      comminfo |= (data & 0xFFU);
+      CommAtomicUpdate(&comminfo, 0xFFU, data & 0xFFU);
       return;
     case 0x7F:
       //commctl:
-      commctl &= ~((1U << 30) | (0x30FFU)); // matches with doc now //!! was 0x3FFFU, though only here!
-      commctl |= (data & ((1U << 30) | 0x30FFU));
+      CommAtomicUpdate(&commctl, (1U << 30) | 0x30FFU, data & ((1U << 30) | 0x30FFU)); // matches with doc now //!! was 0x3FFFU, though only here!
       return;
     case 0x80:
     {
-      if((address & 0x0FU)==0x0CU)
-      {
-        //commxmit3: also triggers comm bus xmit request
-        commctl &= ~(COMM_XMIT_FAILED_BIT);
-        commctl |= COMM_XMIT_BUFFER_FULL_BIT;
-        nuonEnv.pendingCommRequests++;
-      }
       //commxmit: scalar write
       commxmit[(address & 0x0FU)>>2] = data;
+      if((address & 0x0FU)==0x0CU)
+      {
+        //commxmit3: also triggers comm bus xmit request (once the data is in place)
+        commxmitClock = packetClock;
+        CommAtomicUpdate(&commctl, COMM_XMIT_FAILED_BIT, COMM_XMIT_BUFFER_FULL_BIT);
+        CommAtomicAdd(&nuonEnv.pendingCommRequests, 1);
+      }
       return;
     }
     case 0x81:
@@ -735,21 +789,28 @@ do_mdmacmd: // for batch commands
     break;
     case 0x110:
       //vdmactla (MPE1 only): bit 24 a_active + bits 19-0 a_count (must be even)
-      vdmactla = data & ((1U << 24) | 0xFFFFEU);
+      MpegHW_WriteVdmaRegister(*this, vdmactla, data & ((1U << 24) | 0xFFFFEU), address);
       return;
     case 0x111:
       //vdmactlb (MPE1 only): bit 24 b_active + bits 19-0 b_count (must be even)
-      vdmactlb = data & ((1U << 24) | 0xFFFFEU);
+      MpegHW_WriteVdmaRegister(*this, vdmactlb, data & ((1U << 24) | 0xFFFFEU), address);
       return;
     case 0x112:
       //vdmaptra (MPE1 only): bits 22-4 vector address in MPE memory
-      vdmaptra = data & 0x007FFFF0U;
+      MpegHW_WriteVdmaRegister(*this, vdmaptra, data & 0x007FFFF0U, address);
       return;
     case 0x113:
       //vdmaptrb (MPE1 only): bits 22-4 vector address in MPE memory
-      vdmaptrb = data & 0x007FFFF0U;
+      MpegHW_WriteVdmaRegister(*this, vdmaptrb, data & 0x007FFFF0U, address);
       return;
     default:
+      if((address >= 0x1200) && (address < 0x1400))
+      {
+        //vld and bdu control registers (MPE2 only)
+        if(mpeIndex == 2)
+          MpegHW_WriteBDU(address, data);
+        return;
+      }
       //no special handling: write control register contents verbatim
       *(&mpectl + (address >> 4)) = data;
       return;

@@ -7,6 +7,11 @@ commxmit3 = $2050080C
 _TimeElapsed = $80000070
 bios_stack_low = $807FDC80
 bios_stack_high = $807FFC80
+;C stack (r31) for user code called from interrupt context (level1/level2 handlers, media
+;callbacks), so that it does not write below the interrupted code's r31 (where compiled
+;code may keep saved registers). media.cpp uses the same range
+bios_istack_low = $807FBC80
+bios_istack_high = $807FDC80
 
 NUMRECVHANDLERS = 68
 
@@ -28,7 +33,7 @@ compatibility_mode:
 jmp riff_commsend, nop
 jmp riff_commsendinfo, nop
 jmp riff_commrecvinfo, nop
-jmp riff_commrecvinfoquery, nop
+jmp riff_commq_recvinfoquery, nop
 jmp riff_commsendrecv, nop
 jmp riff_commsendrecvinfo, nop
 ;6
@@ -184,9 +189,9 @@ jmp riff_nullroutine, nop
 ;81
 jmp riff_commsenddirect, nop
 ;82
-jmp riff_comm_recv, nop
+jmp riff_commq_comm_recv, nop
 ;83
-jmp riff_comm_query, nop
+jmp riff_commq_comm_query, nop
 ;84
 jmp riff_nullroutine, nop
 ;85
@@ -248,10 +253,12 @@ nop
 
 .section commrecv_vars
 .origin $800009D0
+; byte offsets into commrecv_queue1 (commrecv_queue2 follows it and is part of the
+; same ring): 128 entries of 32 bytes (packet, sender id, comminfo, 2 unused longs)
 comm_queue1_head:
-.dc.s commrecv_queue1 
+.dc.s 0
 comm_queue1_tail:
-.dc.s commrecv_queue1
+.dc.s 0
 comm_queue2_head:
 .dc.s commrecv_queue2 
 comm_queue2_tail:
@@ -1185,7 +1192,7 @@ mv_s r0, r28
 mv_s r1, r30
 
 wait_for_comm_recv_packet:
-jsr riff_commrecvinfoquery,nop
+jsr riff_commq_recvinfoquery,nop
 cmp #-1, r0
 bra ne, got_comm_recv_info_packet, nop
 mv_s r28, r0
@@ -1213,7 +1220,7 @@ push v7, rz
 st_s #((1 << 24)|1), configa
 mv_s r0, r28
 mv_s r1, r30
-jsr riff_commrecvinfoquery,nop
+jsr riff_commq_recvinfoquery,nop
 cmp #-1, r0
 mv_s r28, r0
 mv_s r30, r1
@@ -1580,12 +1587,159 @@ rts nop
 ;* Level1 ISR
 ;**********************************************************************
 riff_level1handler:
+jmp riff_level1handler_body, nop
+;pad so that riff_level2handler stays at INTVEC2_HANDLER_ADDRESS (Bios.h)
+.ds.b 254
+
+
+;**********************************************************************
+;* Level2 ISR
+;**********************************************************************
+riff_level2handler:
+push v5
+push v7
+push v4
+push v3
+push v2
+push v1
+push v0
+;r13 = saved_rc0
+ld_s rc0, r13
+;r14 = saved_rc1
+ld_s rc1, r14
+push r29, cc, rzi2, rz
+;r12 = saved_sp
+ld_s sp, r12
+nop
+
+cmp #bios_stack_low, r12
+bra ge, `check_for_commrecv, nop
+
+st_s #bios_stack_high, sp
+
+`check_for_commrecv:
+;the commrecv handlers called below may be C code: switch r31 to the BIOS interrupt stack,
+;unless it is already on it (r31 is saved and restored with v7)
+mv_s #bios_istack_high, r0
+cmp #bios_istack_low, r31
+bra ls, set_isr_stack2, nop
+cmp r0, r31
+bra ls, isr_stack_ok2, nop
+set_isr_stack2:
+mv_s r0, r31
+isr_stack_ok2:
+;wait for a pending comm transmit to finish, then save commctl and comminfo: a recv
+;handler may send packets, and the interrupted code may be part way through a send
+;(comminfo and commctl written, packet not yet sent)
+`l2_wait_xmit_clear1:
+ld_s commctl, r0
+nop
+btst #15, r0
+bra ne, `l2_wait_xmit_clear1, nop
+
+;r20 = saved_commctl | (xmit_failed << 5), in case a pending comm transfer was interrupted and failed
+ld_s commctl, r20
+bits #0, >>#14, r0
+;r21 = saved_comminfo
+ld_s comminfo, r21
+or r0, >>#-5, r20
+
+;avoid cache bug
+mv_s #commsendrecv_target, r2
+ld_s commctl, r0
+;r1 = comminfo
+ld_s comminfo, r1
+{
+ld_s (r2),r2
+btst #31, r0
+}
+bra eq, comm_error, nop
+
+{
+;clear recvbufferfull interrupt
+st_s #(1 << 4), intclr
+;r0 = recvID
+bits #7, >>#16, r0
+}
+
+;r1 = comminfo
+bits #7, >>#16, r1
+
+{
+ld_v commrecv, v1
+;Compare commctl.recvID to commsendrecv_target
+cmp r0, r2
+}
+;If commctl.recvID equals commsendrecv_target, branch to matched_commsendrecv_target_id
+bra eq, matched_commsendrecv_target_id, nop
+
+mv_s #riff_recvhandlercount, r18
+;r18 = riff_numrecvhandlers
+ld_s (r18),r18
+nop
+lsl #2, r18, r19
+;add #(riff_recvhandlers - 4), r19
+mv_s #(riff_recvhandlers), r19
+ld_s (r19), r16
+;test riff_numrecvhandlers against zero
+or r18, r18
+;branch to calldefaultrecvhandler if riff_recvhandlercount is zero
+bra eq, calldefaultrecvhandler, nop
+
+recvhandler_loop:
+
+;call next recv handler
+jsr (r16), nop
+
+add #4, r19
+cmp #-1, r0
+
+{
+;if handler returned -1, packet was processed, so skip to epilogue, count = count - 1
+bra eq, level2_epilogue, nop
+sub #1, r18
+}
+{
+;if more recv handlers, branch back to recvhandler_loop
+bra ne, recvhandler_loop, nop
+ld_s (r19), r16
+}
+
+calldefaultrecvhandler:
+jsr t, riff_commq_put, nop
+
+level2_epilogue:
+;wait for any comm transmit started by a recv handler, then restore commctl and comminfo
+`l2_wait_xmit_clear2:
+ld_s commctl, r0
+nop
+btst #15, r0
+bra ne, `l2_wait_xmit_clear2, nop
+st_s r20, commctl
+st_s r21, comminfo
+
+st_s r12, sp
+st_s r13, rc0
+st_s r14, rc1
+pop r29, cc, rzi2, rz
+pop v0
+pop v1
+pop v2
+pop v3
+pop v4
+pop v7
+pop v5
+rti t, (rzi2), nop
+
+;level1 handler body (entered from riff_level1handler)
+riff_level1handler_body:
 push v0
 push v1
 push v2
 push v3
 push v4
 push v5
+push v7
 push r29, cc, rzi1, rz
 
 save_regs:
@@ -1625,6 +1779,15 @@ bra ge, increment_int_nesting, nop
 st_s #bios_stack_high, sp
 
 increment_int_nesting:
+;switch r31 to the BIOS interrupt stack, unless it is already on it (nested interrupt)
+mv_s #bios_istack_high, r0
+cmp #bios_istack_low, r31
+bra ls, set_isr_stack, nop
+cmp r0, r31
+bra ls, isr_stack_ok, nop
+set_isr_stack:
+mv_s r0, r31
+isr_stack_ok:
 mv_s #intnesting, r0
 ld_s (r0), r1
 nop
@@ -1723,6 +1886,7 @@ st_s r22, sp
 
 level1handler_epilogue:
 pop r29, cc, rzi1, rz
+pop v7
 pop v5
 pop v4
 pop v3
@@ -1730,108 +1894,6 @@ pop v2
 pop v1
 pop v0
 rti t, (rzi1), nop
-
-;**********************************************************************
-;* Level2 ISR
-;**********************************************************************
-riff_level2handler:
-push v7
-push v4
-push v3
-push v2
-push v1
-push v0
-;r13 = saved_rc0
-ld_s rc0, r13
-;r14 = saved_rc1
-ld_s rc1, r14
-push r29, cc, rzi2, rz
-;r12 = saved_sp
-ld_s sp, r12
-nop
-
-cmp #bios_stack_low, r12
-bra ge, `check_for_commrecv, nop
-
-st_s #bios_stack_high, sp
-
-`check_for_commrecv:
-;avoid cache bug
-mv_s #commsendrecv_target, r2
-ld_s commctl, r0
-;r1 = comminfo
-ld_s comminfo, r1
-{
-ld_s (r2),r2
-btst #31, r0
-}
-bra eq, comm_error, nop
-
-{
-;clear recvbufferfull interrupt
-st_s #(1 << 4), intclr
-;r0 = recvID
-bits #7, >>#16, r0
-}
-
-;r1 = comminfo
-bits #7, >>#16, r1
-
-{
-ld_v commrecv, v1
-;Compare commctl.recvID to commsendrecv_target
-cmp r0, r2
-}
-;If commctl.recvID equals commsendrecv_target, branch to matched_commsendrecv_target_id
-bra eq, matched_commsendrecv_target_id, nop
-
-mv_s #riff_recvhandlercount, r18
-;r18 = riff_numrecvhandlers
-ld_s (r18),r18
-nop
-lsl #2, r18, r19
-;add #(riff_recvhandlers - 4), r19
-mv_s #(riff_recvhandlers), r19
-ld_s (r19), r16
-;test riff_numrecvhandlers against zero
-or r18, r18
-;branch to calldefaultrecvhandler if riff_recvhandlercount is zero
-bra eq, calldefaultrecvhandler, nop
-
-recvhandler_loop:
-
-;call next recv handler
-jsr (r16), nop
-
-add #4, r19
-cmp #-1, r0
-
-{
-;if handler returned -1, packet was processed, so skip to epilogue, count = count - 1
-bra eq, level2_epilogue, nop
-sub #1, r18
-}
-{
-;if more recv handlers, branch back to recvhandler_loop
-bra ne, recvhandler_loop, nop
-ld_s (r19), r16
-}
-
-calldefaultrecvhandler:
-jsr t, riff_defaultrecvhandler, nop
-
-level2_epilogue:
-st_s r12, sp
-st_s r13, rc0
-st_s r14, rc1
-pop r29, cc, rzi2, rz
-pop v0
-pop v1
-pop v2
-pop v3
-pop v4
-pop v7
-rti t, (rzi2), nop
 
 matched_commsendrecv_target_id:
 mv_s #commsendrecv_packet, r2
@@ -1850,6 +1912,137 @@ nop
 bra level2_epilogue, nop
 
 riff_nullroutine:
+rts nop
+
+;**********************************************************************
+;* Comm bus packet queue: the last handler in the commrecv chain queues the
+;* packet for CommRecvInfo/CommRecvInfoQuery (bios.pdf 4.x), so packets that
+;* arrive before the program reads the previous one are not lost.
+;* Single producer (level 2 ISR) / single consumer: the ISR writes only the
+;* tail, readers write only the head. Kept at the end of the section so the
+;* fixed entry points above do not move; the old single-slot routines are unused.
+;**********************************************************************
+
+COMMQ_MASK = $FFF
+
+;r0 = sender id, r1 = comminfo, v1 = packet. Called from the level 2 ISR,
+;which has saved v0-v4 and v7.
+riff_commq_put:
+mv_s #comm_queue1_tail, r3
+ld_s (r3), r8
+nop
+mv_s #comm_queue1_head, r2
+ld_s (r2), r9
+nop
+add #32, r8, r10
+and #COMMQ_MASK, r10
+cmp r9, r10
+bra eq, `commq_full, nop
+mv_s #commrecv_queue1, r11
+add r8, r11
+st_v v1, (r11)
+add #16, r11
+st_s r0, (r11)
+add #4, r11
+st_s r1, (r11)
+st_s r10, (r3)
+mv_s #bios_commrecv_packet_available, r3
+mv_s #1, r2
+st_s r2, (r3)
+mv_s #-1, r0
+rts nop
+`commq_full:
+mv_s #bios_commrecv_packet_dropped, r3
+ld_s (r3), r2
+nop
+add #1, r2
+st_s r2, (r3)
+mv_s #-1, r0
+rts nop
+
+;CommRecvInfoQuery: r0 = pInfo, r1 = pPacket. Returns the sender id, or -1.
+riff_commq_recvinfoquery:
+push v2
+mv_s #comm_queue1_head, r8
+ld_s (r8), r9
+nop
+mv_s #comm_queue1_tail, r10
+ld_s (r10), r10
+nop
+cmp r9, r10
+bra ne, `commq_query_got, nop
+pop v2
+nop
+mv_s #-1, r0
+rts nop
+`commq_query_got:
+mv_s #commrecv_queue1, r10
+add r9, r10
+ld_v (r10), v1
+add #20, r10, r11
+ld_s (r11), r11
+nop
+st_s r11, (r0)
+add #16, r10, r11
+ld_s (r11), r0
+st_s r4, (r1)
+add #4, r1
+st_s r5, (r1)
+add #4, r1
+st_s r6, (r1)
+add #4, r1
+st_s r7, (r1)
+add #32, r9
+and #COMMQ_MASK, r9
+st_s r9, (r8)
+pop v2
+nop
+rts nop
+
+;_comm_recv: waits for a packet; returns v0 = packet, r4 = sender id, r5 = comminfo
+riff_commq_comm_recv:
+push v2
+`commq_recv_wait:
+mv_s #comm_queue1_head, r8
+ld_s (r8), r9
+nop
+mv_s #comm_queue1_tail, r10
+ld_s (r10), r10
+nop
+cmp r9, r10
+bra ne, `commq_recv_got, nop
+;syscall: WaitForCommPacket
+st_s #(1 << 24)|1, configa
+bra `commq_recv_wait, nop
+`commq_recv_got:
+mv_s #commrecv_queue1, r10
+add r9, r10
+ld_v (r10), v0
+add #16, r10, r11
+ld_s (r11), r4
+add #20, r10, r11
+ld_s (r11), r5
+add #32, r9
+and #COMMQ_MASK, r9
+st_s r9, (r8)
+pop v2
+nop
+rts nop
+
+;_comm_query: returns 0 if a packet is waiting, -1 if not
+riff_commq_comm_query:
+mv_s #comm_queue1_head, r0
+ld_s (r0), r0
+nop
+mv_s #comm_queue1_tail, r1
+ld_s (r1), r1
+nop
+cmp r0, r1
+bra eq, `commq_none, nop
+mv_s #0, r0
+rts nop
+`commq_none:
+mv_s #-1, r0
 rts nop
 ;**********************************************************************
 ;* BiosGetInfo

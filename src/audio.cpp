@@ -22,6 +22,11 @@ void AudioReset(MPE &mpe)
   nuonEnv.RestartAudio();
   nuonEnv.pNuonAudioBuffer = nullptr;
   nuonEnv.MuteAudio(true);
+  // A reset disarms the audio interrupts. Without this, a program that sets the same channel
+  // mode again after the reset may arm the same interrupt that was last delivered; that is
+  // not seen as a new request, so no period is played and no interrupt ever arrives.
+  nuonEnv.nuonAudioChannelMode &= ~(ENABLE_WRAP_INT | ENABLE_HALF_INT);
+  nuonEnv.oldNuonAudioChannelMode = nuonEnv.nuonAudioChannelMode;
 }
 
 void AudioQuerySampleRates(MPE &mpe)

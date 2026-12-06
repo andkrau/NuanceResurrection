@@ -277,7 +277,7 @@ void FileIoctl(MPE &mpe)
   //uint32 errnum = mpe.regs[3];
 
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL,"This handler does nothing","Unimplemented File Call: FileIoctl",MB_OK);
+  EmulationMessageBox("This handler does nothing","Unimplemented File Call: FileIoctl");
 #endif
 }
 
@@ -386,7 +386,7 @@ void FileStat(MPE &mpe)
 
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
   const char * const pPath = (char *)nuonEnv.GetPointerToMemory(mpe.mpeIndex, path);
-  MessageBox(NULL,pPath,"Unimplemented File Call: FileStat",MB_OK);
+  EmulationMessageBox(pPath,"Unimplemented File Call: FileStat");
 #endif
 
   mpe.regs[0] = 0;
@@ -399,7 +399,7 @@ void FileIsatty(MPE &mpe)
 
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
   const char * const pPath = (char *)nuonEnv.GetPointerToMemory(mpe.mpeIndex, path);
-  MessageBox(NULL,pPath,"Unimplemented File Call: FileIsatty",MB_OK);
+  EmulationMessageBox(pPath,"Unimplemented File Call: FileIsatty");
 #endif
 }
 
@@ -433,7 +433,7 @@ void FileLink(MPE &mpe)
   //uint32 errnum = mpe.regs[2];
 
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL,"This handler does nothing","Unimplemented File Call: FileLink",MB_OK);
+  EmulationMessageBox("This handler does nothing","Unimplemented File Call: FileLink");
 #endif
 }
 
@@ -445,7 +445,7 @@ void FileLstat(MPE &mpe)
 
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
   const char * const pFilename = (char *)nuonEnv.GetPointerToMemory(mpe.mpeIndex, file_name);
-  MessageBox(NULL,pFilename,"Unimplemented File Call: FileLstat",MB_OK);
+  EmulationMessageBox(pFilename,"Unimplemented File Call: FileLstat");
 #endif
 }
 
@@ -456,6 +456,6 @@ void FileUnlink(MPE &mpe)
 
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
   const char * const pPathname = (char *)nuonEnv.GetPointerToMemory(mpe.mpeIndex, pathname);
-  MessageBox(NULL,pPathname,"Unimplemented File Call: FileUnlink",MB_OK);
+  EmulationMessageBox(pPathname,"Unimplemented File Call: FileUnlink");
 #endif
 }

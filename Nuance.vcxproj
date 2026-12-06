@@ -255,6 +255,7 @@
     <ClCompile Include="src\audio.cpp">
     </ClCompile>
     <ClCompile Include="src\bdma_type12.cpp" />
+    <ClCompile Include="src\bdma_type6.cpp" />
     <ClCompile Include="src\bdma_type5.cpp">
     </ClCompile>
     <ClCompile Include="src\bdma_type8.cpp">
@@ -318,8 +319,10 @@
     </ClCompile>
     <ClCompile Include="src\MPEControlRegisters.cpp">
     </ClCompile>
+    <ClCompile Include="src\mpeg_hw.cpp" />
     <ClCompile Include="src\mpe_alloc.cpp">
     </ClCompile>
+    <ClCompile Include="src\mpe_rom.cpp" />
     <ClCompile Include="src\nativecodecache.cpp">
     </ClCompile>
     <ClCompile Include="src\NuanceMain.cpp">
@@ -335,6 +338,7 @@
     <ClCompile Include="src\PageMap.cpp" />
     <ClCompile Include="src\PatchManager.cpp" />
     <ClCompile Include="src\PerformanceTimer.cpp" />
+    <ClCompile Include="src\pe_loader.cpp" />
     <ClCompile Include="src\PresentationEngine.cpp" />
     <ClCompile Include="src\PrintALU.cpp">
     </ClCompile>
@@ -370,6 +374,7 @@
     <ClInclude Include="src\audio.h" />
     <ClInclude Include="src\basetypes.h" />
     <ClInclude Include="src\bdma_type12.h" />
+    <ClInclude Include="src\bdma_type6.h" />
     <ClInclude Include="src\bdma_type5.h" />
     <ClInclude Include="src\bdma_type8.h" />
     <ClInclude Include="src\bdma_type9.h" />
@@ -417,7 +422,9 @@
     <ClInclude Include="src\memory.h" />
     <ClInclude Include="src\MemoryManager.h" />
     <ClInclude Include="src\mpe.h" />
+    <ClInclude Include="src\mpeg_hw.h" />
     <ClInclude Include="src\mpe_alloc.h" />
+    <ClInclude Include="src\mpe_rom.h" />
     <ClInclude Include="src\nativecodecache.h" />
     <ClInclude Include="src\NuanceRes.h" />
     <ClInclude Include="src\NuonEnvironment.h" />
@@ -428,6 +435,7 @@
     <ClInclude Include="src\PageMap.h" />
     <ClInclude Include="src\PatchManager.h" />
     <ClInclude Include="src\PerformanceTimer.h" />
+    <ClInclude Include="src\pe_loader.h" />
     <ClInclude Include="src\PresentationEngine.h" />
     <ClInclude Include="src\PrintALU.h" />
     <ClInclude Include="src\PrintECU.h" />

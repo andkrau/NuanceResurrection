@@ -190,6 +190,13 @@ inline long _InterlockedExchange(volatile long* target, long value) {
 inline long _InterlockedOr(volatile long* target, long value) {
     return __atomic_fetch_or(target, value, __ATOMIC_SEQ_CST);
 }
+inline long _InterlockedAnd(volatile long* target, long value) {
+    return __atomic_fetch_and(target, value, __ATOMIC_SEQ_CST);
+}
+inline long _InterlockedCompareExchange(volatile long* target, long exchange, long comparand) {
+    __atomic_compare_exchange_n(target, &comparand, exchange, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return comparand;
+}
 
 // MSVC calling conventions
 #define __fastcall __attribute__((fastcall))

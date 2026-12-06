@@ -72,7 +72,7 @@ bool NativeCodeCache::ReleaseBuffer(NativeCodeCacheEntryPoint entryPoint, uint32
   if (!VirtualProtect(entryPoint, newUsedBytes, PAGE_EXECUTE_READ, &oldProtect) || oldProtect != PAGE_READWRITE) //!! pages are f.e. 64k wide, so this does not work
   {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-    MessageBox(NULL, "VirtualProtect failed", "VirtualProtect failed", MB_OK);
+    EmulationMessageBox("VirtualProtect failed", "VirtualProtect failed");
 #endif
   }*/
   // entryPoint is a function pointer and the shim takes void*
@@ -97,7 +97,7 @@ void NativeCodeCache::Flush()
   if (!VirtualProtect(pEmitLoc, numBytes, PAGE_READWRITE, &oldProtect)) //!! pages are f.e. 64k wide, so this does not work
   {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-    MessageBox(NULL, "VirtualProtect failed", "VirtualProtect failed", MB_OK);
+    EmulationMessageBox("VirtualProtect failed", "VirtualProtect failed");
 #endif
   }*/
   FlushInstructionCache(GetCurrentProcess(), pEmitLoc, numBytes); //!! should not be necessary, as each code block is flushed independently below in ReleaseBuffer(), but do it in case that ReleaseBuffer() is not the only thing called after emitting code
@@ -442,6 +442,10 @@ void NativeCodeCache::X86Emit_Group1IM(const int32 imm, const x86MemPtr ptrType,
   if (asmjitAs) {
     auto& a = *asmjitAs;
     auto m = NuanceJit::buildMemPtr(a, base, index, scale, disp, ptrType);
+    if (asmjitLockNext) {
+      asmjitLockNext = false;
+      a.lock();
+    }
     switch(groupIndex) {
         case 0: a.add(m, imm); break;
         case 1: a.or_(m, imm); break;
@@ -2656,7 +2660,12 @@ void NativeCodeCache::X86Emit_OUTR(const x86Reg regDest)
 
 void NativeCodeCache::X86Emit_LOCK()
 {
-  assert(false); // no ASMJIT path
+  #ifdef USE_ASMJIT
+  if (asmjitAs) {
+    asmjitLockNext = true; // taken by X86Emit_Group1IM
+    return;
+  }
+  #endif
   *pEmitLoc++ = 0xF0;
 }
 

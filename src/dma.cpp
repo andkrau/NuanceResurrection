@@ -1,9 +1,13 @@
 #include "basetypes.h"
+#include <cstdio>
+#include <cstdlib>
+#include <atomic>
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #endif
 #include "bdma_type5.h"
+#include "bdma_type6.h"
 #include "bdma_type8.h"
 #include "bdma_type12.h"
 #include "byteswap.h"
@@ -258,56 +262,56 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
 //Pixel Type 6: 32-bit with 32-bit Z
 //Write
   //Horizontal, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
 //Read
   //Horizontal, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type6,
 //Pixel Type 7: Allows Z write only of pixel type 6
 //Write
   //Horizontal, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type7,
 //Read
   //Horizontal, A = 0, B = 0
   UnimplementedBilinearDMAHandler,
@@ -364,19 +368,19 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Write_0,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
 //Read
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Read_0,
@@ -399,19 +403,19 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Write_0,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
 //Read
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Read_0,
@@ -434,19 +438,19 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Write_0,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
 //Read
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Read_0,
@@ -504,19 +508,19 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Write_0,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
 //Read
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Read_0,
@@ -539,19 +543,19 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Write_0,
   //Horizontal, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 0
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Horizontal, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 0, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
   //Vertical, A = 1, B = 1
-  UnimplementedBilinearDMAHandler,
+  BDMA_Type5_Write_Dir,
 //Read
   //Horizontal, A = 0, B = 0
   BDMA_Type5_Read_0,
@@ -609,9 +613,73 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
 void UnimplementedBilinearDMAHandler(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "UnimplementedBilinearDMAHandler", "Error", MB_OK);
+  char msg[256];
+  snprintf(msg, sizeof(msg), "UnimplementedBilinearDMAHandler\nMPE%u pc $%8.8X\nflags $%8.8X (pixel type %u, %s)\nbase $%8.8X xinfo $%8.8X yinfo $%8.8X intaddr $%8.8X",
+    mpe.mpeIndex, mpe.pcexec, flags, (flags >> 4) & 0xFu, (flags & (1u << 13)) ? "read" : "write", baseaddr, xinfo, yinfo, intaddr);
+  EmulationMessageBox(msg, "Error");
 #endif
   return;
+}
+
+// DMA timing. Data moves when a command is written (as before); the DMA status bits follow the
+// time the transfer takes on the bus. Each command arbitrates for the bus, the controller reads the
+// command from MPE memory (pending until then), then the data moves at up to one long per clock on
+// the main bus (16-bit other bus: two clocks per long), with an SDRAM access setup per burst, while
+// video refresh takes part of the bus. The bus is shared by all MPEs: a command waits for the ones
+// granted before it. NUANCE_DMATIME=0: transfers complete at once (status always idle).
+// NUANCE_DMACOST=<setup>,<arbitration>,<video %> changes the costs (for calibration).
+// Only when the MPEs are scheduled by their clocks (threads or quantum mode): lockstep mode runs
+// one block per MPE per pass, so their clocks drift far apart and bus times would not compare.
+static bool InitDMATime(uint32 cost[3])
+{
+  const char* const e = getenv("NUANCE_DMATIME");
+  cost[0] = 24; cost[1] = 8; cost[2] = 10; // calibrated: T3K menu at the speed of real hardware
+  if(const char* const c = getenv("NUANCE_DMACOST"))
+    sscanf(c, "%u,%u,%u", &cost[0], &cost[1], &cost[2]);
+  if(cost[2] > 90)
+    cost[2] = 90;
+  return !(e && (atoi(e) == 0));
+}
+static uint32 dmaCost[3];
+static const bool bDMATime = InitDMATime(dmaCost);
+struct alignas(64) DMABusTime { std::atomic<int64> free{0}; };
+static DMABusTime dmaBusFree[2]; // one cache line each
+// a bus time further ahead of an MPE than this is clock skew between MPEs (lockstep mode runs
+// MPEs far apart), not commands queued before it: the MPE then finds the bus free
+constexpr int64 DMA_MAX_QUEUE = 4096;
+
+void MPE::DMATimeCommand(const uint32 bus, const uint32 cmdLongs, const uint32 dataLongs, const uint32 dataRuns)
+{
+  if(!bDMATime || (mpeQuantum <= 1))
+    return;
+  const int64 now = (int64)CurrentCycle();
+  const uint32 perLong = bus ? 2 : 1;
+  const int64 data = ((int64)dataRuns * dmaCost[0] + (int64)dataLongs * perLong) * 100 / (100 - dmaCost[2]);
+  // a command written while the previous one is still pending waits for it
+  const int64 ready = ((now > (int64)dmaPendingUntil[bus]) ? now : (int64)dmaPendingUntil[bus]) + dmaCost[1];
+  int64 start, end;
+  int64 busFree = dmaBusFree[bus].free.load(std::memory_order_relaxed);
+  for(;;)
+  {
+    start = ((busFree > ready) && (busFree - ready < DMA_MAX_QUEUE)) ? busFree : ready;
+    end = start + (int64)cmdLongs * perLong + data;
+    if((busFree >= end) || dmaBusFree[bus].free.compare_exchange_weak(busFree, end, std::memory_order_relaxed))
+      break;
+  }
+  dmaPendingUntil[bus] = (uint64)(start + (int64)cmdLongs * perLong);
+  dmaActiveEnd[bus][dmaActiveNext[bus]] = (uint64)end;
+  dmaActiveNext[bus] = (dmaActiveNext[bus] + 1) & 7;
+}
+
+uint32 MPE::DMATimeStatus(const uint32 bus) const
+{
+  if(!bDMATime || (mpeQuantum <= 1))
+    return 0;
+  const uint64 now = CurrentCycle();
+  uint32 active = 0;
+  for(uint32 i = 0; i < 8; i++)
+    active += (dmaActiveEnd[bus][i] > now);
+  return ((now < dmaPendingUntil[bus]) ? (1U << 4) : 0) | active;
 }
 
 void DMALinear(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 intaddr)
@@ -627,10 +695,15 @@ void DMALinear(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32
   {
     if((baseaddr & 0xF0700000) != MPE_CTRL_BASE) // this is the standard case here for the vast majority of linear DMAs and the only path that continues with the different copy cases below
     {
-      baseMemory = nuonEnv.GetPointerToMemory((baseaddr >> 23) & 0x1Fu, (baseaddr & 0xFFFFFFFC));
+      //an external address in MPE memory selects the MPE with bits 23-27 (e.g. $21900C80 is
+      //address $20100C80 of MPE 3), so pass only the address within that MPE
+      const uint32 memaddr = (baseaddr < MAIN_BUS_BASE) ? (baseaddr & 0x207FFFFCU) : (baseaddr & 0xFFFFFFFCU);
+      baseMemory = nuonEnv.GetPointerToMemory((baseaddr >> 23) & 0x1Fu, memaddr);
     }
     else // handle control register read/write and exit
     {
+      //(with threads: alone, as it may change another MPE's control registers)
+      struct WorldScope { WorldScope() { WorldStop(); } ~WorldScope() { WorldResume(); } } worldScope;
       if (bRemote)
         assert(((intaddr >> 23) & 0x1Fu) < 4);
       MPE& m = bRemote ? nuonEnv.mpe[(intaddr >> 23) & 0x1Fu] : mpe;
@@ -796,6 +869,7 @@ void DMALinear(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32
 
     if(bRemote)
     {
+      SyncBeforeRemoteWrite((intaddr >> 23) & 0x1Fu);
       //internal address is system address (but still in MPE memory)
       pDest = nuonEnv.GetPointerToMemory((intaddr >> 23) & 0x1Fu, (intaddr & 0x207FFFFC));
       if(bFlushCache)
@@ -970,7 +1044,7 @@ void DMALinear(MPE &mpe)
   //For the BIOS call, simulate the latency of the call assuming
   //40 cycles of setup time (copying to command buffer, determining
   //which bus to write to, etc) plus one cycle per long transferred
-  nuonEnv.cycleCounter += (40 + ((flags >> 16) & 0xFF)); //Only 1-127 is valid according to docs but field is 8 bits
+  mpe.cycleCounter += (40 + ((flags >> 16) & 0xFF)); //Only 1-127 is valid according to docs but field is 8 bits
 
   DMALinear(mpe,flags,baseaddr,intaddr);
 }
@@ -1045,7 +1119,7 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
   {
     case 0:
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-      MessageBox(NULL,"whichRoutine>>4 not found","DMABiLinear Error",MB_OK);
+      EmulationMessageBox("whichRoutine>>4 not found","DMABiLinear Error");
 #endif
       //whichRoutine = 0;
       return;
@@ -1086,6 +1160,7 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
       }
       break;
     case 6:
+    case 7:
       BilinearDMAHandlers[whichRoutine](mpe,flags,baseaddr,xinfo,yinfo,intaddr);
       return;
       break;
@@ -1114,7 +1189,7 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
       break;
     default:
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-      MessageBox(NULL,"whichRoutine>>4 not found","DMABiLinear Error",MB_OK);
+      EmulationMessageBox("whichRoutine>>4 not found","DMABiLinear Error");
 #endif
       //whichRoutine = 0;
       return;
@@ -1127,7 +1202,7 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
   if(bChain)
   {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-    MessageBox(NULL,"Chained DMA not supported","DMABiLinear Error",MB_OK);
+    EmulationMessageBox("Chained DMA not supported","DMABiLinear Error");
 #endif
     return;
   }
@@ -1338,7 +1413,7 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
   {
     char msgBuf[512];
     sprintf_s(msgBuf, sizeof(msgBuf), "sdramBase is out of range on MPE%u: 0x%lx\n",mpe.mpeIndex,sdramBase);
-    MessageBox(NULL,msgBuf,"DMABiLinear error",MB_OK);
+    EmulationMessageBox(msgBuf,"DMABiLinear error");
   }
   //else
   //{
@@ -1692,7 +1767,7 @@ void DMABiLinear(MPE &mpe)
 
   //For the BIOS call, simulate the latency of the call assuming
   //25 cycles of setup time plus 1 cycle per pixel transferred (xlen * ylen)
-  nuonEnv.cycleCounter += (25 + (((xinfo >> 16) & 0x3FFU) * ((yinfo >> 16) & 0x3FFU)));
+  mpe.cycleCounter += (25 + (((xinfo >> 16) & 0x3FFU) * ((yinfo >> 16) & 0x3FFU)));
 
   DMABiLinear(mpe,flags,baseaddr,xinfo,yinfo,intaddr);
 }
@@ -1747,7 +1822,7 @@ void DMADo(MPE &mpe)
       }
       default:
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-        MessageBox(NULL, "(dmaflags >> 14) & 0x03U not found", "DMADo Error", MB_OK);
+        EmulationMessageBox("(dmaflags >> 14) & 0x03U not found", "DMADo Error");
 #endif
         return;
     }

@@ -2527,7 +2527,9 @@ void EmitControlRegisterLoad(EmitterVariables * const vars, const uint32 address
       vars->mpe->nativeCodeCache.X86Emit_MOVMR(destReg, ((uintptr_t)&(vars->mpe->commrecv[idx])));
       if (idx == 3)
       {
-        // Reading commrecv3 clears COMM_RECV_BUFFER_FULL_BIT in commctl
+        // Reading commrecv3 clears COMM_RECV_BUFFER_FULL_BIT in commctl (locked: the comm bus
+        // updates commctl too)
+        vars->mpe->nativeCodeCache.X86Emit_LOCK();
         vars->mpe->nativeCodeCache.X86Emit_ANDIM(~COMM_RECV_BUFFER_FULL_BIT, x86MemPtr::x86MemPtr_dword, ((uintptr_t)&(vars->mpe->commctl)));
       }
       break;

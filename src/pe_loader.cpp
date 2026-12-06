@@ -1,0 +1,951 @@
+#include "basetypes.h"
+#include <cstdio>
+#include <cstring>
+#include "pe_loader.h"
+#include "Bios.h"
+#include "byteswap.h"
+#include "comm.h"
+#include "mpe.h"
+#include "NuonEnvironment.h"
+#include "NuonMemoryMap.h"
+#include "PresentationEngine.h"
+#include "audio.h"
+#include "timer.h"
+#include "video.h"
+
+extern NuonEnvironment nuonEnv;
+
+namespace {
+
+bool bLoaded = false;
+
+// System RAM the PE image writes outside of its own memory (0x804E0000 up): the PE API jump table
+// and the HAL jump table
+constexpr uint32 PE_TABLE_START = DVD_JUMPTABLE_START;
+constexpr uint32 PE_TABLE_SIZE = 0x2400U;
+constexpr uint32 HAL_TABLE_SIZE = HAL_ENTRIES << 3;
+uint8 savedPETable[PE_TABLE_SIZE];
+uint8 savedHALTable[HAL_TABLE_SIZE];
+
+// MPE3 local memory the PE start-up code replaces (its data, interrupt code and stack)
+constexpr uint32 MPE3_IRAM_START = MPE_IRAM_BASE;
+constexpr uint32 MPE3_IRAM_SIZE = 0x1000U;
+constexpr uint32 MPE3_DTRAM_START = MPE_DTRAM_BASE + 0x800U;
+constexpr uint32 MPE3_DTRAM_SIZE = 0x800U;
+uint8 savedIRAM[MPE3_IRAM_SIZE];
+uint8 savedDTRAM[MPE3_DTRAM_SIZE];
+
+// MPE3 interrupt setup the PE start-up code replaces
+struct SavedMPE3
+{
+  uint32 intvec1, intvec2, intctl, inten1, inten2sel, sp;
+} savedMPE3;
+
+// PE time (usec): the clock behind the PE's timers, its video line counter, the audio output
+// and the drive. The PE expects its decoders to keep pace with these clocks and stalls when
+// they do not, so PE time follows emulated progress: each PE_Pump call is one packet on every
+// MPE, and PE time never runs ahead of host time. When the emulation is slower than the
+// hardware, the presentation plays slower, in step with its decoding.
+// The emulated decoders need more packets per second of video than the 54 MHz hardware has
+// cycles: a DVD clip deadlocks at 12 million packets per PE second and plays at 18 million.
+// When the MPEs run apart (mpeQuantum > 1), PE_Pump runs after every block of any MPE, so PE
+// time follows the packet clock of the slowest running MPE instead, at
+// MPE_CLOCK_PACKETS_PER_SECOND (a DVD clip then decodes as many pictures per PE second as it
+// does in lockstep). With threads, PE_Pump runs on MPE3's thread, as the HAL calls that program
+// the timers, audio and video channels it serves do.
+constexpr uint64 MPE_PACKETS_PER_SECOND = 20000000;
+constexpr uint64 MPE_CLOCK_PACKETS_PER_SECOND = 30000000;
+constexpr uint32 PE_TIME_STEP_CALLS = 64; // PE_Pump calls per PE time update
+uint64 peTime;
+uint64 peHostTime;     // host time (usec) of the last PE time update
+// Host time not used by PE time yet, up to PE_SLACK_USEC: with threads the slowest MPE's clock
+// advances in bursts, and a burst may use host time left over by the updates before it
+constexpr uint64 PE_SLACK_USEC = 20000;
+uint64 peSlack;
+uint64 pePacketUnits;  // packets * 1000000 not yet counted in peTime
+uint64 pePacketClock;  // packet clock counted in peTime so far (mpeQuantum > 1)
+uint32 pumpCalls;
+
+// the time all running MPEs have reached, in packets (if none runs: the latest clock)
+uint64 MinRunningPacketClock()
+{
+  uint64 minClock = ~0ULL;
+  uint64 maxClock = 0;
+  for(uint32 i = 0; i < 4; i++)
+  {
+    const uint64 clock = nuonEnv.mpe[i].packetClock;
+    if((nuonEnv.mpe[i].mpectl & MPECTRL_MPEGO) && (clock < minClock))
+      minClock = clock;
+    if(clock > maxClock)
+      maxClock = clock;
+  }
+  return (minClock != ~0ULL) ? minClock : maxClock;
+}
+
+uint64 PETime()
+{
+  return peTime;
+}
+
+void ResetPETime()
+{
+  peTime = 0;
+  peHostTime = useconds_since_start();
+  peSlack = 0;
+  pePacketUnits = 0;
+  pePacketClock = MinRunningPacketClock();
+  pumpCalls = 0;
+}
+
+void AdvancePETime()
+{
+  const uint64 host = useconds_since_start();
+  const uint64 hostElapsed = host - peHostTime;
+  peHostTime = host;
+  uint64 rate = MPE_PACKETS_PER_SECOND;
+  if(mpeQuantum > 1)
+  {
+    const uint64 clock = MinRunningPacketClock();
+    if(clock > pePacketClock)
+    {
+      pePacketUnits += (clock - pePacketClock) * 1000000;
+      pePacketClock = clock;
+    }
+    rate = MPE_CLOCK_PACKETS_PER_SECOND;
+  }
+  else
+    pePacketUnits += (uint64)PE_TIME_STEP_CALLS * 1000000;
+  uint64 emulated = pePacketUnits / rate;
+  pePacketUnits %= rate;
+  const uint64 available = hostElapsed + peSlack;
+  if(emulated > available)
+  {
+    emulated = available;
+    pePacketUnits = 0;
+  }
+  peSlack = available - emulated;
+  if(peSlack > PE_SLACK_USEC)
+    peSlack = PE_SLACK_USEC;
+  peTime += emulated;
+}
+
+// System timers as programmed by the PE over the miscellaneous IO interface. The timers count
+// the 54 MHz system clock divided by (timerPre + 1).
+constexpr uint64 SYSTEM_CLOCKS_PER_USEC = 54;
+uint32 timerPre;
+int32 savedTimerRate[2];
+struct SystemTimer
+{
+  bool bRunning;
+  uint64 clocks;  // system clocks per interrupt
+  uint64 start;   // PE time at which the timer was started
+  uint64 due;     // interrupts due by the last PE time update
+  uint64 raised;  // interrupts raised since the timer was started
+} timer[2];
+constexpr uint32 timerInterrupt[2] = { INT_SYSTIMER0, INT_SYSTIMER1 };
+
+// HAL table the PE hands over with HAL $6148; its third word points to the PE's clock
+uint32 halTable;
+
+// Audio output interface ($43), driven by the PE's audio code: a circular DMA buffer in
+// main bus DRAM, with interrupts when the fetch pointer passes the middle and wraps. The
+// buffer is played at 48 kHz (the PE's rate); the main left and right channels go to the
+// host as 16-bit stereo.
+constexpr uint32 AUDIO_SS_CTRL = 0x00;
+constexpr uint32 AUDIO_SS_LEFT_ALIGN = 1U << 28;
+constexpr uint32 AUDIO_DMA_BASE = 0x28;
+constexpr uint32 AUDIO_DMA_CTRL = 0x2C;
+constexpr uint32 AUDIO_DMA_POINTER = 0x30;
+constexpr uint32 AUDIO_RATE = 48000;
+uint32 audioDMABase;
+uint32 audioDMACtrl;
+bool bAudio;            // DMA enabled with the half and wrap interrupts
+uint32 audioFrameBytes; // bytes per sample in the DMA buffer
+uint32 audioRightOffset;
+uint32 audioSSCtrl;      // synchronous serial control: data alignment of 32-bit samples
+uint32 audioHalfFrames; // samples per half buffer
+uint64 audioStart;      // PE time at which DMA was enabled
+uint64 audioDue;        // half buffers played by the last PE time update
+uint64 audioRaised;     // half buffer interrupts raised since DMA was enabled
+uint8* audioPeriod;     // one half buffer as 16-bit stereo
+
+// Video display generator ($41) vertical interrupt line (vidVint). The PE moves it on in each
+// video interrupt to get several interrupts per field. The line counter runs from PE time
+// at the NTSC line rate, 1 to 525.
+constexpr uint32 VDG_VID_VINT = 0x12C;
+constexpr uint32 VIDEO_LINES = 525;
+constexpr uint64 VIDEO_LINES_PER_SECOND_X1000 = 525ull * 29970ull; // lines per 1000 seconds
+uint32 vidVint;
+uint64 videoStart;     // PE time of line count 0
+uint64 videoLine;      // lines counted by the last PE time update
+uint64 videoLastLine;  // last line checked against vidVint
+constexpr uint64 VIDEO_LATE_LINES = 64;
+bool bVidVintNew;      // vidVint written since the last video interrupt
+
+// Main video channel. The PE sets up the VDG with mode 2 register writes (long word 0 bit 30 set,
+// register in bits 24-29, data in bits 0-23 of each long word): vidCtrl1 (main display enable,
+// display mode), pixPlen (4 x pixels per line), pixVstart/pixVend (lines per field). It gives
+// the frame buffer address to the DMA controller in a way the hardware documentation does not
+// describe, so the frame shown is read from the PE's display state instead: the address of the
+// luma map at PE_DISPLAY_FRAME, in the PE image whose code reads it from there (checked at
+// PE_DISPLAY_FRAME_CODE). The chroma map follows the luma map.
+constexpr uint32 VDG_MODE2 = 0x40000000;
+constexpr uint32 VDG2_CTRL1 = 0x01;
+constexpr uint32 VDG2_PIX_VSTART = 0x13;
+constexpr uint32 VDG2_PIX_VEND = 0x14;
+constexpr uint32 VDG2_PIX_PLEN = 0x1A;
+constexpr uint32 VDG_PIX_VSTART = 0x0AC;
+constexpr uint32 VDG_PIX_VEND = 0x0B0;
+constexpr uint32 VDG_PIX_PLEN = 0x104;
+constexpr uint32 VDG_CTRL1_MAIN_ENABLE = 0x80;
+constexpr uint32 VDG_MODE_MPEG_PROGRESSIVE = 16; // modes 16, 17: progressive source
+constexpr uint32 VDG_MODE_MPEG_INTERLACED = 18;  // modes 18, 19: interlaced source
+constexpr uint32 PE_DISPLAY_FRAME = 0x8060B244;
+constexpr uint32 PE_DISPLAY_FRAME_CODE = 0x805AB2EA;
+constexpr uint8 PE_DISPLAY_FRAME_CODE_BYTES[8] = { 0x8C, 0x03, 0x05, 0x92, 0xDD, 0x64, 0x9B, 0xAA }; // mv_s #PE_DISPLAY_FRAME,r11
+uint32 vdgCtrl1;
+uint32 vdgPixVstart;
+uint32 vdgPixVend;
+uint32 vdgPixPlen;
+bool bDisplayFrameKnown; // the PE image is the one PE_DISPLAY_FRAME belongs to
+bool bDisplayTaken;      // the PE has enabled the main display: it drives the display from then on
+uint64 displayField;     // field of the last display update
+
+// Nuance audio state while the PE is loaded
+struct SavedAudio
+{
+  uint32 rate, bufferSize, channelMode, oldChannelMode;
+  uint8* buffer;
+} savedAudio;
+
+// Coded Data Interface. Commands from an MPE carry a code in the transmit status (comminfo):
+// $80 query the configuration, $90 write the configuration (long word 0), $A0 write register
+// (long word 0 bit 31 set, register in bits 0-15, value in long word 1).
+constexpr uint32 COMM_ID_CDI = 0x4A;
+constexpr uint32 CDI_QUERY = 0x80;
+constexpr uint32 CDI_CONFIG = 0x90;
+constexpr uint32 CDI_REGISTER = 0xA0;
+constexpr uint32 CDI_STATUS_TOP_BYTE = 0x20; // first long word of a sector
+uint32 cdiConfig;
+uint32 cdiRegister[16];
+
+uint32 CDIDestination()
+{
+  return (cdiConfig >> 5) & 0x7FU;
+}
+
+// Drive: reads 2048 byte sectors of the disc file into the CDI as DVD data sectors of 2064
+// bytes: ID (sector information byte, 24 bit sector number), IED (2), CPR_MAI (6), the 2048
+// data bytes, EDC (4). The receiver checks the sector numbers against the ones it was asked to
+// present, which count from the sector GET_PHYSICAL returned.
+constexpr uint32 SECTOR_SIZE = 2048;
+constexpr uint32 SECTOR_HEADER_SIZE = 12;
+constexpr uint32 RAW_SECTOR_SIZE = SECTOR_HEADER_SIZE + SECTOR_SIZE + 4;
+constexpr uint64 DRIVE_BYTES_PER_SECOND = 2 * 1385000; // twice DVD speed
+std::string discFile;
+FILE* disc;
+bool bReading;
+uint32 readSector;     // sector being sent
+uint32 readOffset;     // bytes of it already sent
+uint8 sector[RAW_SECTOR_SIZE];
+uint64 readStart;      // PE time at which reading started
+uint64 readDue;        // packets due by the last PE time update
+uint64 readSent;       // packets sent since reading started
+
+void StopReading()
+{
+  bReading = false;
+}
+
+void StartReading(const uint32 lba)
+{
+  if(!disc && !discFile.empty())
+    disc = fopen(discFile.c_str(), "rb");
+  bReading = (disc != nullptr);
+  readSector = lba;
+  readOffset = 0;
+  readStart = PETime();
+  readDue = 0;
+  readSent = 0;
+}
+
+bool ReadSector()
+{
+  if(readSector < PE_DISC_FILE_SECTOR)
+    memset(&sector[SECTOR_HEADER_SIZE], 0, SECTOR_SIZE); // before the file: no MPEG data
+  else
+  {
+    if(fseek(disc, (long)(readSector - PE_DISC_FILE_SECTOR) * (long)SECTOR_SIZE, SEEK_SET) != 0)
+      return false;
+    if(fread(&sector[SECTOR_HEADER_SIZE], 1, SECTOR_SIZE, disc) != SECTOR_SIZE)
+      return false;
+  }
+  const uint32 id = readSector & 0xFFFFFFU;
+  memset(sector, 0, SECTOR_HEADER_SIZE);
+  sector[1] = (uint8)(id >> 16);
+  sector[2] = (uint8)(id >> 8);
+  sector[3] = (uint8)id;
+  memset(&sector[SECTOR_HEADER_SIZE + SECTOR_SIZE], 0, 4);
+  return true;
+}
+
+// one packet of disc data to the CDI destination MPE when its receive buffer is free
+void PumpDisc(const bool bRefresh)
+{
+  if(bRefresh)
+    readDue = ((PETime() - readStart) * DRIVE_BYTES_PER_SECOND) / (1000000 * 16) * RAW_SECTOR_SIZE / SECTOR_SIZE;
+  if(readSent >= readDue)
+    return;
+
+  const uint32 target = CDIDestination();
+  if(target > 3)
+    return;
+  if((nuonEnv.mpe[target].commctl & (COMM_DISABLED_BITS | COMM_RECV_BUFFER_FULL_BIT)) || nuonEnv.mpe[target].postedCommFull)
+    return;
+
+  if(readOffset == 0 && !ReadSector())
+  {
+    //end of the disc file
+    StopReading();
+    return;
+  }
+
+  const uint8* const p = &sector[readOffset];
+  uint32 words[4];
+  for(uint32 i = 0; i < 4; i++)
+    words[i] = ((uint32)p[i * 4] << 24) | ((uint32)p[i * 4 + 1] << 16) | ((uint32)p[i * 4 + 2] << 8) | (uint32)p[i * 4 + 3];
+  if(!CommDeliver(target, COMM_ID_CDI, words, readOffset == 0 ? CDI_STATUS_TOP_BYTE : 0, COMM_DISABLED_BITS | COMM_RECV_BUFFER_FULL_BIT))
+    return;
+
+  readSent++;
+  readOffset += 16;
+  if(readOffset == RAW_SECTOR_SIZE)
+  {
+    readOffset = 0;
+    readSector++;
+  }
+}
+
+uint8* SystemRAM(const uint32 address)
+{
+  return &nuonEnv.systemBusDRAM[address & SYSTEM_BUS_VALID_MEMORY_MASK];
+}
+
+uint8* MPE3Local(const uint32 address)
+{
+  return (uint8*)nuonEnv.GetPointerToMemory(3, address, false);
+}
+
+uint32 Read32(const uint32 address)
+{
+  //system bus, other bus or MPE3 local memory
+  return SwapBytes(*(const uint32*)nuonEnv.GetPointerToMemory(3, address & ~3U, false));
+}
+
+void SetAudioDMA(const uint32 ctrl)
+{
+  audioDMACtrl = ctrl;
+  const uint32 bufferBytes = nuonEnv.GetBufferSize(ctrl);
+  const uint32 ints = ENABLE_WRAP_INT | ENABLE_HALF_INT;
+  if(!(ctrl & ENABLE_AUDIO_DMA) || !bufferBytes || ((ctrl & ints) != ints))
+  {
+    bAudio = false;
+    return;
+  }
+  if(bAudio)
+    return;
+
+  //bytes per sample and offset of the right channel by mode (bits 13 and 4-3)
+  switch(((ctrl >> 11) & 4U) | ((ctrl >> 3) & 3U))
+  {
+    case 0: audioFrameBytes = 4; audioRightOffset = 2; break;  //two 16 bit
+    case 1: audioFrameBytes = 8; audioRightOffset = 2; break;  //four 16 bit
+    case 2: audioFrameBytes = 8; audioRightOffset = 4; break;  //two 32 bit
+    case 3: audioFrameBytes = 16; audioRightOffset = 2; break; //eight 16 bit
+    case 7: audioFrameBytes = 16; audioRightOffset = 4; break; //four 32 bit
+    default: audioFrameBytes = 32; audioRightOffset = 4; break; //eight 32 bit
+  }
+  audioHalfFrames = (bufferBytes / audioFrameBytes) >> 1;
+
+  //host output: 16-bit stereo periods of one half buffer each
+  delete[] audioPeriod;
+  audioPeriod = new uint8[audioHalfFrames * 4];
+  nuonEnv.nuonAudioPlaybackRate = AUDIO_RATE;
+  nuonEnv.nuonAudioBufferSize = audioHalfFrames * 8;
+  nuonEnv.RestartAudio();
+  nuonEnv.MuteAudio(false);
+
+  audioStart = PETime();
+  audioDue = 0;
+  audioRaised = 0;
+  bAudio = true;
+}
+
+void PumpAudio(const bool bRefresh)
+{
+  if(bRefresh)
+    audioDue = ((PETime() - audioStart) * AUDIO_RATE) / ((uint64)audioHalfFrames * 1000000);
+
+  if(audioRaised >= audioDue)
+    return;
+
+  //more than a second behind: drop the backlog
+  if((audioDue - audioRaised) * audioHalfFrames > AUDIO_RATE)
+    audioRaised = audioDue - 1;
+
+  //the previous interrupt has not been taken yet by an MPE that enables it
+  for(uint32 i = 0; i < 4; i++)
+    if(nuonEnv.mpe[i].PendingIntsrc() & nuonEnv.mpe[i].inten1 & INT_AUDIO)
+      return;
+
+  //the half just played goes to the host
+  const uint8* src = (const uint8*)nuonEnv.GetPointerToMemory(0, audioDMABase, false) + ((audioRaised & 1) ? audioHalfFrames * audioFrameBytes : 0);
+  uint8* dst = audioPeriod;
+  //32-bit samples that the serial interface sends right aligned carry 24 bits in bits 23-0
+  const uint32 msb = ((audioRightOffset == 4) && !(audioSSCtrl & AUDIO_SS_LEFT_ALIGN)) ? 1 : 0;
+  for(uint32 i = 0; i < audioHalfFrames; i++, src += audioFrameBytes, dst += 4)
+  {
+    dst[0] = src[msb];
+    dst[1] = src[msb + 1];
+    dst[2] = src[audioRightOffset + msb];
+    dst[3] = src[audioRightOffset + msb + 1];
+  }
+  //no room in the host ring yet: the same half goes out at the next pump (the PE waits for its
+  //interrupt meanwhile) instead of being dropped
+  if(!nuonEnv.PushAudioPeriod(audioPeriod))
+    return;
+
+  audioRaised++;
+  for(uint32 i = 0; i < 4; i++)
+    nuonEnv.mpe[i].TriggerInterrupt(INT_AUDIO);
+}
+
+void SetVideoInterruptLine(const uint32 line)
+{
+  vidVint = line;
+  bVidVintNew = true;
+  if(!nuonEnv.bPEVideoInterrupt)
+  {
+    videoStart = PETime();
+    videoLine = 0;
+    videoLastLine = 0;
+    nuonEnv.bPEVideoInterrupt = true;
+  }
+}
+
+void SetVDGRegister(const uint32 reg, const uint32 data, const bool bMode2)
+{
+  if(bMode2 && (reg == VDG2_CTRL1))
+    vdgCtrl1 = data;
+  else if(bMode2 ? (reg == VDG2_PIX_VSTART) : (reg == VDG_PIX_VSTART))
+    vdgPixVstart = data;
+  else if(bMode2 ? (reg == VDG2_PIX_VEND) : (reg == VDG_PIX_VEND))
+    vdgPixVend = data;
+  else if(bMode2 ? (reg == VDG2_PIX_PLEN) : (reg == VDG_PIX_PLEN))
+    vdgPixPlen = data;
+}
+
+//once per field: the main channel shows the frame the PE displays
+void UpdateDisplay()
+{
+  const uint32 mode = vdgCtrl1 & 0x1FU;
+  const bool bEnabled = (vdgCtrl1 & VDG_CTRL1_MAIN_ENABLE) != 0;
+  if(!bEnabled && !bDisplayTaken)
+    return;
+  bDisplayTaken = true;
+
+  const uint32 width = vdgPixPlen >> 2;
+  const uint32 height = (vdgPixVend > vdgPixVstart) ? ((vdgPixVend - vdgPixVstart) << 1) : 0;
+  uint32 frame = 0;
+  if(bEnabled && bDisplayFrameKnown && (mode >= VDG_MODE_MPEG_PROGRESSIVE) && (mode <= VDG_MODE_MPEG_INTERLACED + 1) &&
+     width && height && (width <= ALLOCATED_TEXTURE_WIDTH) && (height <= ALLOCATED_TEXTURE_HEIGHT))
+  {
+    frame = Read32(PE_DISPLAY_FRAME);
+    if((frame < MAIN_BUS_BASE) || ((frame - MAIN_BUS_BASE) + ((width * height * 3) >> 1) > MAIN_BUS_SIZE))
+      frame = 0;
+  }
+  VidShowPresentationFrame(frame, width, height, mode >= VDG_MODE_MPEG_INTERLACED);
+}
+
+void PumpVideo(const bool bRefresh)
+{
+  if(bRefresh)
+    videoLine = ((PETime() - videoStart) * VIDEO_LINES_PER_SECOND_X1000) / 1000000000ull;
+
+  if(videoLine <= videoLastLine)
+    return;
+
+  //more than a second behind: drop the backlog
+  if(videoLine - videoLastLine > VIDEO_LINES * 60)
+    videoLastLine = videoLine - 1;
+
+  //first line after the last one checked whose counter (line % 525 + 1) is vidVint. The
+  //handler programs the next line while the counter runs on from PE time; a line it
+  //programs late (already passed by up to VIDEO_LATE_LINES) is taken as reached now
+  //rather than in the next frame, as the emulated MPE cannot always answer within a line.
+  const uint64 first = videoLastLine + 1;
+  const uint64 target = (vidVint >= 1 && vidVint <= VIDEO_LINES) ? (vidVint - 1) : 0;
+  const uint64 wait = (target + VIDEO_LINES - (first % VIDEO_LINES)) % VIDEO_LINES;
+  uint64 hit = first + wait;
+  if(bVidVintNew && (wait >= VIDEO_LINES - VIDEO_LATE_LINES))
+    hit = videoLastLine;
+  else if(hit > videoLine)
+  {
+    videoLastLine = videoLine;
+    return;
+  }
+
+  //the interrupt is taken as raised on that line: a new line programmed in the
+  //interrupt handler is compared from there on
+  videoLastLine = hit;
+  bVidVintNew = false;
+  for(uint32 i = 0; i < 4; i++)
+    nuonEnv.mpe[i].TriggerInterrupt(INT_VIDTIMER);
+}
+
+void SetTimer(const uint32 which, const uint32 count)
+{
+  SystemTimer& t = timer[which];
+  if(count & 0xFFFFFU)
+  {
+    t.clocks = (uint64)(timerPre + 1) * (uint64)((count & 0xFFFFFU) + 1);
+    t.start = PETime();
+    t.due = 0;
+    t.raised = 0;
+    t.bRunning = true;
+  }
+  else
+    t.bRunning = false;
+  //the main loop's host time timer is off while the PE runs it
+  nuonEnv.timer_rate[which] = 0;
+}
+
+void PumpTimer(const uint32 which, const bool bRefresh)
+{
+  SystemTimer& t = timer[which];
+  if(bRefresh)
+    t.due = ((PETime() - t.start) * SYSTEM_CLOCKS_PER_USEC) / t.clocks;
+
+  if(t.raised >= t.due)
+    return;
+
+  //more than a second behind: drop the backlog
+  if((t.due - t.raised) * t.clocks > SYSTEM_CLOCKS_PER_USEC * 1000000)
+    t.raised = t.due - 1;
+
+  //the previous interrupt has not been taken yet (timer 0: by MPE3, which runs the PE's
+  //clock; timer 1: by an MPE that enables it)
+  const uint32 bit = timerInterrupt[which];
+  if(which == 0)
+  {
+    if(nuonEnv.mpe[3].PendingIntsrc() & bit)
+      return;
+  }
+  else
+  {
+    for(uint32 i = 0; i < 4; i++)
+      if(nuonEnv.mpe[i].PendingIntsrc() & nuonEnv.mpe[i].inten1 & bit)
+        return;
+  }
+
+  t.raised++;
+  for(uint32 i = 0; i < 4; i++)
+    nuonEnv.mpe[i].TriggerInterrupt(bit);
+}
+
+void InvalidateCode()
+{
+  for(uint32 i = 0; i < 4; i++)
+    nuonEnv.mpe[i].RequestInvalidateCaches();
+}
+
+void Reply(const uint32 target, const uint32 source, const uint32 w0, const uint32 w1, const uint32 info = 0)
+{
+  const uint32 words[4] = {w0, w1, 0, 0};
+  CommDeliver(target, source, words, info, COMM_RECV_BUFFER_FULL_BIT);
+}
+
+} // namespace
+
+void PE_RefreshDisplay()
+{
+  if(bLoaded && nuonEnv.bPEVideoInterrupt)
+    UpdateDisplay();
+}
+
+bool PE_IsLoaded()
+{
+  return bLoaded;
+}
+
+void PE_Load(MPE &mpe)
+{
+  (void)mpe;
+  const std::string& file = nuonEnv.presentationEngineFile;
+  if(bLoaded || file.empty())
+    return;
+
+  MPE& mpe3 = nuonEnv.mpe[3];
+
+  memcpy(savedPETable, SystemRAM(PE_TABLE_START), PE_TABLE_SIZE);
+  memcpy(savedHALTable, SystemRAM(HAL_JUMPTABLE_START), HAL_TABLE_SIZE);
+  memcpy(savedIRAM, MPE3Local(MPE3_IRAM_START), MPE3_IRAM_SIZE);
+  memcpy(savedDTRAM, MPE3Local(MPE3_DTRAM_START), MPE3_DTRAM_SIZE);
+  savedMPE3 = { mpe3.intvec1, mpe3.intvec2, mpe3.intctl, mpe3.inten1, mpe3.inten2sel, mpe3.sp };
+  savedTimerRate[0] = nuonEnv.timer_rate[0];
+  savedTimerRate[1] = nuonEnv.timer_rate[1];
+  timerPre = 0;
+  timer[0].bRunning = false;
+  timer[1].bRunning = false;
+  ResetPETime();
+  halTable = 0;
+  audioDMABase = 0;
+  audioDMACtrl = 0;
+  audioSSCtrl = 0;
+  bAudio = false;
+  vidVint = 0;
+  vdgCtrl1 = 0;
+  vdgPixVstart = 0;
+  vdgPixVend = 0;
+  vdgPixPlen = 0;
+  bDisplayTaken = false;
+  displayField = ~0ull;
+  cdiConfig = 0;
+  memset(cdiRegister, 0, sizeof(cdiRegister));
+  StopReading();
+
+  //The image's placeholder sections for the firmware's own tables (BIOS, HAL) are not loaded;
+  //its PE API jump table replaces the stub table
+  if(!mpe3.LoadCoffFile(file.c_str(), false))
+  {
+    memcpy(SystemRAM(PE_TABLE_START), savedPETable, PE_TABLE_SIZE);
+    return;
+  }
+
+  for(uint32 i = 0; i < HAL_ENTRIES; i++)
+    PatchJumptable(HAL_JUMPTABLE_START + (i << 3), ROM_HAL_BASE + (i << 3));
+
+  //the program's audio buffer is not played while the PE is loaded
+  savedAudio = { nuonEnv.nuonAudioPlaybackRate, nuonEnv.nuonAudioBufferSize, nuonEnv.nuonAudioChannelMode,
+                 nuonEnv.oldNuonAudioChannelMode, nuonEnv.pNuonAudioBuffer };
+  nuonEnv.pNuonAudioBuffer = nullptr;
+
+  bDisplayFrameKnown = (memcmp(SystemRAM(PE_DISPLAY_FRAME_CODE), PE_DISPLAY_FRAME_CODE_BYTES, sizeof(PE_DISPLAY_FRAME_CODE_BYTES)) == 0);
+
+  InvalidateCode();
+  bLoaded = true;
+  nuonEnv.bPEPump = true;
+}
+
+void PE_Unload()
+{
+  if(!bLoaded)
+    return;
+
+  //The PE runs its own code on MPE0-2: stop it. The program restarts the media MPE
+  //(MediaInitMPE) and its own MPEs afterwards.
+  for(uint32 i = 0; i < 3; i++)
+    nuonEnv.mpe[i].Halt();
+
+  //Leave their comm interfaces as a reset would. A packet that the drive, the BDU or another MPE
+  //delivered just before the unload would otherwise be taken as the first command by the program
+  //that the game starts on that MPE next (Freefall: drive data in MPE1's receive buffer, read as a
+  //DMA request by the game's MPE1 DMA server)
+  CommBusLock();
+  for(uint32 i = 0; i < 3; i++)
+  {
+    MPE& m = nuonEnv.mpe[i];
+    const uint32 old = CommAtomicUpdate(&m.commctl, COMM_RECV_BUFFER_FULL_BIT | COMM_SOURCE_ID_BITS | COMM_XMIT_BUFFER_FULL_BIT | COMM_XMIT_FAILED_BIT, 0);
+    if((old & COMM_XMIT_BUFFER_FULL_BIT) && nuonEnv.pendingCommRequests)
+      CommAtomicAdd(&nuonEnv.pendingCommRequests, -1);
+    m.postedCommFull = 0;
+    _InterlockedAnd(&m.postedWork, ~POSTED_COMM_PACKET);
+    m.ClearInterrupts(INT_COMMRECV | INT_COMMXMIT);
+  }
+  CommBusUnlock();
+
+  memcpy(SystemRAM(PE_TABLE_START), savedPETable, PE_TABLE_SIZE);
+  memcpy(SystemRAM(HAL_JUMPTABLE_START), savedHALTable, HAL_TABLE_SIZE);
+  memcpy(MPE3Local(MPE3_IRAM_START), savedIRAM, MPE3_IRAM_SIZE);
+  memcpy(MPE3Local(MPE3_DTRAM_START), savedDTRAM, MPE3_DTRAM_SIZE);
+
+  MPE& mpe3 = nuonEnv.mpe[3];
+  mpe3.intvec1 = savedMPE3.intvec1;
+  mpe3.intvec2 = savedMPE3.intvec2;
+  mpe3.intctl = savedMPE3.intctl;
+  mpe3.inten1 = savedMPE3.inten1;
+  mpe3.inten2sel = savedMPE3.inten2sel;
+  mpe3.sp = savedMPE3.sp;
+
+  timer[0].bRunning = false;
+  timer[1].bRunning = false;
+  nuonEnv.bPEPump = false;
+  StopReading();
+  if(disc)
+  {
+    fclose(disc);
+    disc = nullptr;
+  }
+  nuonEnv.timer_rate[0] = savedTimerRate[0];
+  nuonEnv.timer_rate[1] = savedTimerRate[1];
+
+  bAudio = false;
+  nuonEnv.bPEVideoInterrupt = false;
+  VidEndPresentation();
+  const bool bRestartAudio = (nuonEnv.nuonAudioPlaybackRate != savedAudio.rate) || (nuonEnv.nuonAudioBufferSize != savedAudio.bufferSize);
+  nuonEnv.nuonAudioPlaybackRate = savedAudio.rate;
+  nuonEnv.nuonAudioBufferSize = savedAudio.bufferSize;
+  nuonEnv.nuonAudioChannelMode = savedAudio.channelMode;
+  nuonEnv.oldNuonAudioChannelMode = savedAudio.oldChannelMode;
+  nuonEnv.pNuonAudioBuffer = savedAudio.buffer;
+  if(bRestartAudio)
+    nuonEnv.RestartAudio();
+
+  InvalidateCode();
+  bLoaded = false;
+}
+
+void PE_Reset()
+{
+  if(!bLoaded)
+    return;
+
+  memcpy(SystemRAM(PE_TABLE_START), savedPETable, PE_TABLE_SIZE);
+  memcpy(SystemRAM(HAL_JUMPTABLE_START), savedHALTable, HAL_TABLE_SIZE);
+  timer[0].bRunning = false;
+  timer[1].bRunning = false;
+  nuonEnv.timer_rate[0] = savedTimerRate[0];
+  nuonEnv.timer_rate[1] = savedTimerRate[1];
+  nuonEnv.bPEPump = false;
+  nuonEnv.bPEVideoInterrupt = false;
+  StopReading();
+  if(disc)
+  {
+    fclose(disc);
+    disc = nullptr;
+  }
+  bAudio = false;
+  VidEndPresentation();
+  InvalidateCode();
+  bLoaded = false;
+}
+
+void PE_SetDiscFile(const std::string& file)
+{
+  if(file == discFile)
+    return;
+  discFile = file;
+  if(disc)
+  {
+    fclose(disc);
+    disc = nullptr;
+  }
+}
+
+void PE_Pump()
+{
+  //advance PE time and refresh the due counts every PE_TIME_STEP_CALLS calls
+  const bool bRefresh = ((++pumpCalls % PE_TIME_STEP_CALLS) == 0);
+  if(bRefresh)
+    AdvancePETime();
+
+  if(bReading)
+    PumpDisc(bRefresh);
+
+  if(bAudio)
+    PumpAudio(bRefresh);
+
+  if(nuonEnv.bPEVideoInterrupt)
+  {
+    PumpVideo(bRefresh);
+    const uint64 field = (videoLine << 1) / VIDEO_LINES;
+    if(bRefresh && (field != displayField))
+    {
+      displayField = field;
+      UpdateDisplay();
+    }
+  }
+
+  for(uint32 i = 0; i < 2; i++)
+    if(timer[i].bRunning)
+      PumpTimer(i, bRefresh);
+}
+
+bool PE_CallHalNoStop(MPE &mpe, const uint32 address)
+{
+  if(!PE_IsHalAddress(address))
+    return false;
+  switch(address - ROM_HAL_BASE)
+  {
+    case 0x148: //HAL table
+    case 0x318: //drive command
+    case 0x328: //drive stop / pause
+    case 0x330:
+      return false;
+    default:
+      PE_CallHal(mpe, address);
+      return true;
+  }
+}
+
+void PE_CallHal(MPE &mpe, const uint32 address)
+{
+  const uint32 offset = (address - ROM_HAL_BASE);
+  switch(offset)
+  {
+    case 0x118:
+      //current time: the clock the HAL table points to
+      mpe.regs[0] = halTable ? Read32(Read32(halTable + 8)) : 0;
+      return;
+    case 0x148:
+      //HAL table from the PE
+      halTable = mpe.regs[0];
+      mpe.regs[0] = 0;
+      return;
+    case 0x318:
+      //drive command: r1 sector, r2 flags. Bit 0 sends the data through the CDI, $1000 leaves
+      //the CDI alone. The command completes at once ($6350 returns 0).
+      if((mpe.regs[2] & 0x1000U) == 0)
+      {
+        if(mpe.regs[2] & 1U)
+          StartReading(mpe.regs[1]);
+        else
+          StopReading();
+      }
+      mpe.regs[0] = 0;
+      return;
+    case 0x328:
+    case 0x330:
+      //drive stop / pause
+      StopReading();
+      mpe.regs[0] = 0;
+      return;
+    case 0x378:
+      //drive status: 0 is disc loaded and ready
+      mpe.regs[0] = 0;
+      return;
+    default:
+      //report success
+      mpe.regs[0] = 0;
+      return;
+  }
+}
+
+bool PE_CommDevice(const uint32 source, const uint32 target, const uint32 packet[4])
+{
+  if(!bLoaded)
+    return false;
+
+  if(target == 0x45)
+  {
+    //miscellaneous IO interface: bit 31 clear is a register read, which is answered with
+    //the register address in bits 16-31 (read status 0) and the data
+    const uint32 reg = packet[0] & 0xFFFFU;
+    if(!(packet[0] >> 31))
+      Reply(source, 0x45, reg << 16, 0);
+    else if(reg == 0)
+      timerPre = packet[1] & 0xFFU;
+    else if(reg <= 2)
+      SetTimer(reg - 1, packet[1]);
+    return true;
+  }
+
+  if(target == COMM_ID_VDG)
+  {
+    //video display generator. Mode 1: register writes (bit 31) in long words 0/1 and 2/3.
+    //Mode 2: four register writes. The vertical interrupt line and the main channel set-up
+    //are taken here, everything goes on to the display emulation.
+    if(!(packet[0] >> 31) && (packet[0] & VDG_MODE2))
+    {
+      for(uint32 i = 0; i < 4; i++)
+        SetVDGRegister((packet[i] >> 24) & 0x3FU, packet[i] & 0xFFFFFFU, true);
+      return false;
+    }
+    for(uint32 i = 0; i < 4; i += 2)
+      if(packet[i] >> 31)
+      {
+        if((packet[i] & 0xFFFFU) == VDG_VID_VINT)
+          SetVideoInterruptLine(packet[i + 1]);
+        else
+          SetVDGRegister(packet[i] & 0xFFFFU, packet[i + 1], false);
+      }
+    return false;
+  }
+
+  if(target == COMM_ID_AUDIO)
+  {
+    //audio output interface: bit 31 clear is a register read, answered like the
+    //miscellaneous IO interface; the DMA fetch pointer follows the played half buffers
+    const uint32 reg = packet[0] & 0xFFFFU;
+    if(!(packet[0] >> 31))
+      Reply(source, COMM_ID_AUDIO, reg << 16, (reg == AUDIO_DMA_POINTER && bAudio) ? (uint32)((audioRaised & 1) * audioHalfFrames * audioFrameBytes) : 0);
+    else if(reg == AUDIO_SS_CTRL)
+      audioSSCtrl = packet[1];
+    else if(reg == AUDIO_DMA_BASE)
+      audioDMABase = packet[1];
+    else if(reg == AUDIO_DMA_CTRL)
+      SetAudioDMA(packet[1]);
+    return true;
+  }
+
+  if(target == COMM_ID_CDI)
+  {
+    const uint32 code = nuonEnv.mpe[source].comminfo & 0xF0U;
+    if(code == CDI_QUERY)
+      Reply(source, COMM_ID_CDI, cdiConfig, 0, CDI_QUERY);
+    else if(code == CDI_CONFIG)
+    {
+      cdiConfig = packet[0];
+      //soft reset drops the data in flight
+      if(cdiConfig & 1U)
+        readOffset = 0;
+    }
+    else if(code == CDI_REGISTER && (packet[0] >> 31))
+      cdiRegister[packet[0] & 0xFU] = packet[1];
+    return true;
+  }
+
+  if(target == 0x47)
+  {
+    //DMA controller: up to four commands; the MCU semaphore commands and every command with
+    //bit 31 set are answered with one packet
+    static uint8 semaphores[256];
+    static uint8 semaphoreRegister;
+    for(uint32 i = 0; i < 4; i++)
+    {
+      const uint32 command = packet[i];
+      const uint32 adx = (command >> 16) & 0xFFU;
+      const uint8 mask = (uint8)(command & 0xFFU);
+      uint32 result;
+      switch(command >> 25)
+      {
+        case 0x78: //mcuTS
+          result = semaphores[adx] & mask;
+          semaphores[adx] |= mask;
+          break;
+        case 0x79: //mcuTC
+          result = semaphores[adx] & mask;
+          semaphores[adx] &= ~mask;
+          break;
+        case 0x7A: //mcuTSreg
+          result = semaphoreRegister & mask;
+          semaphoreRegister |= mask;
+          break;
+        case 0x7B: //mcuTCreg
+          result = semaphoreRegister & mask;
+          semaphoreRegister &= ~mask;
+          break;
+        default:
+          if(!(command >> 31))
+            continue;
+          result = 0;
+          break;
+      }
+      Reply(source, 0x47, result, 0);
+      break;
+    }
+    return true;
+  }
+
+  return false;
+}

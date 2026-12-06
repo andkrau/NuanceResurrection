@@ -30,6 +30,9 @@
 //#define LOG_BIOS_CALLS
 
 #include "basetypes.h"
+#ifdef _WIN32
+#include <intrin.h>
+#endif
 #include "InstructionCache.h"
 #include "NativeCodeCache.h"
 #include "NuonMemoryMap.h"
@@ -38,6 +41,71 @@
 #include "SuperBlock.h"
 
 struct EmitterVariables;
+
+// index of the MPE whose code is running on this thread (set at the start of each block, -1
+// before any MPE has run on it)
+extern thread_local int mpeRunningHere;
+
+// Threads (mpeThreaded): each MPE runs on its own host thread, at most mpeQuantum packets ahead of
+// the slowest running MPE; the main thread serves the comm bus, timers and the presentation engine.
+// What may not run beside the MPEs (BIOS and PE calls, writes to another MPE's control registers,
+// the UI) stops the world: every other thread parks at its next block boundary, or wherever it
+// waits, until WorldResume. Calls nest on the same thread
+extern volatile long mpeThreaded;
+extern volatile long worldStopRequest;
+void WorldStop();
+void WorldResume();
+void WorldPark();
+inline void WorldPoll()
+{
+  if(worldStopRequest)
+    WorldPark();
+}
+// the world is stopped by the main thread until the MPE threads are started
+void WorldInitThreads(const long participants);
+// The main thread, while it holds the world (once, not nested), lets the MPEs run while it does
+// something that touches no emulator state (presenting a frame); WorldTakeBack stops them again
+bool WorldLend();
+void WorldTakeBack(const bool bLent);
+// Each MPE thread publishes its packet clock and whether it runs, once per few blocks, in a cache
+// line of its own (the MPE's own fields change every block: other threads reading them would
+// cost the owner a cache miss per block)
+struct alignas(64) PublishedMPEState
+{
+  volatile uint64 clock;
+  volatile long bRunning; // 1: its thread runs it, 2: started from outside, its thread not there yet
+};
+extern PublishedMPEState mpePublished[4];
+// packets all running MPEs other than self have reached, as published (~0 if none runs)
+uint64 MinRunningPacketClockExcept(const int self);
+
+// Threads: speed limit. The MPE threads run no faster than mpeThrottleRate packets per host
+// microsecond (the MPE clock in MHz; 0 = as fast as the host allows): an MPE waits while its
+// packet clock is past mpeThrottleRate * host usec + mpeThrottleOffset. ThrottleUpdate (main
+// thread) lowers the offset so the slowest running MPE never has more than 2 ms in hand, so MPEs
+// that waited or a host stall don't make them run ahead afterwards.
+extern uint32 mpeThrottleRate;
+extern volatile int64 mpeThrottleOffset;
+void ThrottleUpdate();
+bool ThrottleAhead(const uint64 clock);
+// an MPE waiting in SyncBeforeRemoteWrite does not hold back the others
+extern volatile long mpeSyncWaiting[4];
+void CpuRelax();
+
+// Packets each MPE may run ahead of the others (1: all MPEs run one block in turn). Above 1, the
+// rules that keep MPEs which run apart in step apply: see StartedFromOutside, SyncBeforeRemoteWrite
+// and the comm bus (a packet reaches a running MPE only once its packetClock has reached the
+// sender's at the time of sending)
+extern uint32 mpeQuantum;
+
+// Before code outside MPE target writes into its local memory: a running target first runs on until
+// it halts (at most mpeQuantum packets), as it would have on hardware before the writer got there
+void SyncBeforeRemoteWrite(const uint32 target);
+
+// postedWork bits
+#define POSTED_INVALIDATE_REGION (1L << 0)
+#define POSTED_INVALIDATE_CACHES (1L << 1)
+#define POSTED_COMM_PACKET (1L << 2)
 
 #define INDEX_REG 35
 
@@ -315,6 +383,26 @@ public:
       };
   };
 
+  // Interrupts raised from outside this MPE (other MPEs, the comm bus, timers, the PE and MPEG
+  // hardware emulation) are posted here and folded into intsrc at the start of this MPE's next
+  // block, so the code that raises them never writes intsrc while the MPE is in the middle of one.
+  // (a plain word with interlocked updates, kept next to mpectl, which is read at the same point)
+  // (not declared volatile: that would make MSVC copy the whole MPE for a discarded `(void)mpe`)
+  long postedIntsrc;
+  // Other work posted from outside this MPE, done at the same point: POSTED_* bits, the code
+  // region to invalidate (guarded by postedLock)
+  long postedWork;
+  // with threads, a comm packet for this MPE waits here until its next block, where it reaches the
+  // receive buffer together with its interrupt (as between blocks in the single thread modes).
+  // postedCommFull: taken, the bus treats the receive buffer as full (all under the bus lock)
+  uint32 postedCommWords[4];
+  uint32 postedCommInfo;
+  uint32 postedCommSource;
+  uint32 postedCommFull;
+  long postedLock;
+  uint32 postedInvalidateStart;
+  uint32 postedInvalidateEnd;
+
   uint32 mpectl;
   uint32 excepsrc;
   uint32 excepclr;
@@ -343,6 +431,14 @@ public:
   uint32 mdmacptr;
   uint32 comminfo;
   uint32 commctl;
+  uint64 packetClock;   // packets this MPE has executed
+  // DMA timing per bus (0 main, 1 other), in packetClock cycles: when the command in the command
+  // pointer has been read by the DMA controller (pending until then), and when the data of the
+  // last accepted commands has been transferred (active until then)
+  uint64 dmaPendingUntil[2];
+  uint64 dmaActiveEnd[2][8];
+  uint32 dmaActiveNext[2];
+  uint64 commxmitClock; // packetClock when the packet in commxmit was sent
   uint32 commxmit[4];
   uint32 commrecv[4];
   uint32 configa; // constant
@@ -362,6 +458,11 @@ public:
   uint32 breakpointAddress;
   uint32 ecuSkipCounter;
   uint64 cycleCounter;
+  uint64 CurrentCycle() const { return packetClock + cycleCounter; } // cycleCounter already holds the current block
+  // DMA timing: queue a command on bus (0 main, 1 other) that reads cmdLongs of command and then
+  // moves dataLongs of data in dataRuns separate bursts; status bits for the bus's control register
+  void DMATimeCommand(uint32 bus, uint32 cmdLongs, uint32 dataLongs, uint32 dataRuns);
+  uint32 DMATimeStatus(uint32 bus) const;
 
   //uint32 overlayIndex;
   uint32 overlayMask;
@@ -374,6 +475,7 @@ public:
   bool bInvalidateInterpreterCache;
   bool bInvalidateInstructionCaches;
   bool bInterpretedBranchTaken;
+  bool bCallingMediaCallback; // a BIOS handler redirected pcexec to a media callback: no implicit rts
   bool nuances_use_tempreg_union; // steers which pointer to 48 MPE Regs is used, either reg_union or tempreg_union, which is then passed to the Nuances
 
   uint32 numInterpreterCacheFlushes;
@@ -412,7 +514,11 @@ public:
   void GetInstructionTripletDependencies(uint32& comboScalarDep, uint32& comboMiscDep, const InstructionCacheEntry &srcEntry, const uint32 slot1, const uint32 slot2, const uint32 slot3);
   void ScheduleInstructionTriplet(InstructionCacheEntry &destEntry, const uint32 baseSlot, const InstructionCacheEntry &srcEntry, const uint32 slot1, const uint32 slot2, const uint32 slot3);
   void ScheduleInstructionQuartet(InstructionCacheEntry &destEntry, const uint32 baseSlot, const InstructionCacheEntry &srcEntry);
+  __forceinline bool FetchDecodeExecuteBody(const int copy);
   bool FetchDecodeExecute();
+  // The same as FetchDecodeExecute, in one copy of the code per MPE: the main loop calls the copy of
+  // each MPE, so the host's branch predictors learn each MPE's branches and block calls on their own
+  template<int copy> bool FetchDecodeExecuteCopy();
   void ExecuteSingleStep();
 
   void ExecuteNuances(const InstructionCacheEntry& entry)
@@ -545,13 +651,73 @@ public:
 
   inline void Go()
   {
+    const bool bFromOutside = !(mpectl & MPECTRL_MPEGO) && (mpeRunningHere != (int)mpeIndex);
+    if(bFromOutside)
+      StartedFromOutside();
     mpectl |= MPECTRL_MPEGO;
+    if(bFromOutside)
+      PublishStartedFromOutside();
   }
 
+  // started by another MPE: it starts at the starter's time
+  void StartedFromOutside();
+  void PublishStartedFromOutside();
+
+  // Raises interrupt bits on this MPE: at once if the caller is this MPE's own code, otherwise
+  // posted (see postedIntsrc)
   inline void TriggerInterrupt(const uint32 which)
+  {
+    if(mpeRunningHere == (int)mpeIndex)
+      RaiseInterrupt(which);
+    else
+      _InterlockedOr(&postedIntsrc, (long)which);
+  }
+
+  inline void RaiseInterrupt(const uint32 which)
   {
     intsrc |= which;
     Syscall_InterruptTriggered(*this);
+  }
+
+  // the check is inline, the fold itself (rare) is not
+  __forceinline void FoldPosted()
+  {
+    if(*(volatile long*)&postedIntsrc | *(volatile long*)&postedWork)
+      FoldPostedSlow();
+  }
+  void FoldPostedSlow();
+
+  // Drops every cached instruction of this MPE (code in main/system RAM may have changed): at
+  // once from this MPE's own code, otherwise at the start of its next block
+  inline void RequestInvalidateCaches()
+  {
+    if(mpeRunningHere == (int)mpeIndex)
+      bInvalidateInstructionCaches = true;
+    else
+      _InterlockedOr(&postedWork, POSTED_INVALIDATE_CACHES);
+  }
+
+  // intsrc as it will be once posted interrupts are folded in, for code outside this MPE
+  inline uint32 PendingIntsrc() const
+  {
+    return intsrc | (uint32)*(volatile long*)&postedIntsrc;
+  }
+
+  // clears interrupt bits, posted ones included (for code outside this MPE)
+  inline void ClearInterrupts(const uint32 which)
+  {
+    if((uint32)*(volatile long*)&postedIntsrc & which) // the locked operation only when needed
+      _InterlockedAnd(&postedIntsrc, (long)~which);
+    intsrc &= ~which;
+  }
+
+  // DMA transfers complete immediately, so the main bus and other bus DMA can always take
+  // a new command: keep their ready interrupts (level triggered) asserted while enabled
+  inline void AssertDMAReady()
+  {
+    const uint32 ready = inten1 & (INT_MDMAREADY | INT_ODMAREADY);
+    if(ready & ~intsrc)
+      TriggerInterrupt(ready & ~intsrc);
   }
 
   inline void *GetPointerToMemory() const
@@ -565,6 +731,7 @@ public:
   }
 
   void UpdateInvalidateRegion(const uint32 start, const uint32 length);
+  void MergeInvalidateRegion(const uint32 start, const uint32 end);
 
   void PrintInstructionCachePacket(char *buffer, size_t bufSize, const uint32 address);
   void PrintInstructionCachePacket(char *buffer, size_t bufSize, const InstructionCacheEntry &entry);
@@ -572,6 +739,7 @@ public:
   void Reset();
 
   bool LoadCoffFile(const char * const filename, bool bSetEntryPoint = true, int handle = -1);
+  uint32 LoadCoffImage(const uint32 coffbase);
   bool LoadNuonRomFile(const char * const filename);
 };
 

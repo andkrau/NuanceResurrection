@@ -223,6 +223,7 @@ int main(int argc, char* argv[])
         static uint64 last_time1 = useconds_since_start();
         static uint64 last_time2 = useconds_since_start();
         static uint64 last_time3 = useconds_since_start();
+        static uint64 last_time4 = useconds_since_start();
         const uint64 new_time = useconds_since_start();
 
         if (nuonEnv.timer_rate[0] > 0) {
@@ -238,6 +239,16 @@ int main(int argc, char* argv[])
             last_time1 = new_time;
           }
         } else last_time1 = new_time;
+
+        // sysTimer2 (User)
+        if (nuonEnv.timer_rate[3] > 0) {
+          if (new_time >= last_time4 + (uint64)nuonEnv.timer_rate[3]) {
+            nuonEnv.ScheduleInterrupt(INT_SYSTIMER2);
+            last_time4 += (uint64)nuonEnv.timer_rate[3];
+            if (new_time - last_time4 > 50000)
+              last_time4 = new_time;
+          }
+        } else last_time4 = new_time;
 
         if (nuonEnv.timer_rate[2] > 0) {
           if (new_time >= last_time2 + (uint64)nuonEnv.timer_rate[2]) {
@@ -257,7 +268,7 @@ int main(int argc, char* argv[])
           if (nuonEnv.pNuonAudioBuffer &&
               (new_time >= last_time3 + (uint64)nuonEnv.timer_rate[2]) &&
               ((nuonEnv.nuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT)) != (nuonEnv.oldNuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT))) &&
-              ((((nuonEnv.mpe[0].intsrc & nuonEnv.mpe[0].inten1) | (nuonEnv.mpe[1].intsrc & nuonEnv.mpe[1].inten1) | (nuonEnv.mpe[2].intsrc & nuonEnv.mpe[2].inten1) | (nuonEnv.mpe[3].intsrc & nuonEnv.mpe[3].inten1)) & INT_AUDIO) == 0)) {
+              ((((nuonEnv.mpe[0].PendingIntsrc() & nuonEnv.mpe[0].inten1) | (nuonEnv.mpe[1].PendingIntsrc() & nuonEnv.mpe[1].inten1) | (nuonEnv.mpe[2].PendingIntsrc() & nuonEnv.mpe[2].inten1) | (nuonEnv.mpe[3].PendingIntsrc() & nuonEnv.mpe[3].inten1)) & INT_AUDIO) == 0)) {
             if (nuonEnv.TryPushAudioPeriod())
               last_time3 = new_time;
           }
