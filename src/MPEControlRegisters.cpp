@@ -329,6 +329,7 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
         intsrc &= ~data;
       }*/
       intsrc &= ~data;
+      AssertDMAReady();
       return;
     case 0xF:
       //intctl
@@ -338,10 +339,12 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
     case 0x10:
       //inten1
       inten1 = data & (~((3U << 2) | (3U << 10) | (3U << 14)));
+      AssertDMAReady();
       return;
     case 0x11:
       //inten1set: sets corresponding bits of inten1
       inten1 |= data;
+      AssertDMAReady();
       return;
     case 0x12:
       //inten1clr: clears corresponding bits of inten1
@@ -507,6 +510,8 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
         //}
 
         DMALinear(*this,dmaflags,baseaddr,intaddr);
+        //transfers complete immediately: the command buffer is free again
+        TriggerInterrupt(INT_ODMADONE | INT_ODMAREADY);
       }
       return;
     case 0x60:
@@ -630,6 +635,8 @@ do_mdmacmd: // for batch commands
 
               mdmactl |= (done_cnt_wr << 24);
             }
+            //transfers complete immediately: the command buffer is free again
+            TriggerInterrupt(INT_MDMADONE | INT_MDMAREADY);
           }
           return;
         case 3:
@@ -676,6 +683,8 @@ do_mdmacmd: // for batch commands
 
               mdmactl |= (done_cnt_wr << 24);
             }
+            //transfers complete immediately: the command buffer is free again
+            TriggerInterrupt(INT_MDMADONE | INT_MDMAREADY);
           }
           return;
         }
