@@ -607,7 +607,8 @@ void InitBios(MPE &mpe)
 
     if(i == 3)
     {
-      nuonEnv.mpe[i].WriteControlRegister(0x110U, 0);
+      //inten1set: the BIOS's comm receive queue interrupt
+      nuonEnv.mpe[i].WriteControlRegister(0x110U, BIOS_COMMRECV_QUEUE_INTERRUPT);
       //Commrecv needs to be enabled immediately as level2 because some programs use CommRecv and and CommRecvQuery to obtain comm packets
       //rather than installing a user comm ISR
       nuonEnv.mpe[i].WriteControlRegister(0x130U, kIntrCommRecv);

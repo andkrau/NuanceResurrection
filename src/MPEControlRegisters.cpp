@@ -338,7 +338,8 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
       return;
     case 0x10:
       //inten1
-      inten1 = data & (~((3U << 2) | (3U << 10) | (3U << 14)));
+      //bit 3 can be set: the VM Labs BIOS uses it as a software interrupt and restores inten1 with it set
+      inten1 = data & (~((1U << 2) | (3U << 10) | (3U << 14)));
       AssertDMAReady();
       return;
     case 0x11:

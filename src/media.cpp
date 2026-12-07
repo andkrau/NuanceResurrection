@@ -76,8 +76,8 @@ uint32 media_mpe = 0;
 #define MEDIA_CB_SHIM_ADDRESS (ROM_BIOS_BASE + (MEDIA_CB_SHIM_INDEX << 1))
 
 // BIOS interrupt stack (bios_istack_low/high in bios.s), used to run async media callbacks
-#define MEDIA_CB_ISTACK_LOW  (0x807FBC80U)
-#define MEDIA_CB_ISTACK_HIGH (0x807FDC80U)
+#define MEDIA_CB_ISTACK_LOW  BIOS_ISR_STACK_LOW
+#define MEDIA_CB_ISTACK_HIGH BIOS_ISR_STACK_TOP
 
 // Synchronous (legacy) shim state
 static uint32 s_cbSavedRz = 0;
@@ -198,6 +198,16 @@ void TickMediaCallbacks(MPE &mpe)
 
     if(top.callback != 0)
     {
+      // On hardware a level 1 ISR calls the callback, so it waits while the MPE would not take one: during a
+      // level 1 or level 2 ISR (imaskHw1, imaskHw2), or while the program masks level 1 interrupts (imaskSw1).
+      // Otherwise the callback could interrupt an ISR running on the interrupt stack, and overwrite its frames
+      if(mpe.intctl & ((1U << 5) | (1U << 3) | (1U << 1)))
+      {
+        top.destAddr = 0; // the data is in place: not again on the next tick
+        top.data.clear();
+        return;
+      }
+
       // Interrupt user code for the callback. Snapshot the entire register file (incl. rz) plus pcexec and sp
       // so the shim can restore the user state untouched after the callback rts's
       memcpy(s_asyncSavedRegUnion, mpe.reg_union, sizeof(s_asyncSavedRegUnion));
@@ -212,7 +222,8 @@ void TickMediaCallbacks(MPE &mpe)
 
       // Run the callback on the BIOS interrupt stack, like the BIOS ISR that dispatches it on hardware:
       // compiled code may keep saved registers below r31, which a callback frame on the
-      // interrupted stack would overwrite. If r31 is already on that stack (nested), go below it with a margin
+      // interrupted stack would overwrite. No ISR is running (see above), so r31 is on that stack only
+      // if the program itself put it there: then go below it with a margin
       if(mpe.regs[31] > MEDIA_CB_ISTACK_LOW && mpe.regs[31] <= MEDIA_CB_ISTACK_HIGH)
         mpe.regs[31] = (mpe.regs[31] - 512U) & ~15U;
       else

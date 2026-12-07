@@ -512,14 +512,25 @@ cycle emulation speed).
 In theory, this also matches the intended SDK philosophy that apps/games should
 be forwards compatible for newer/faster processors.
 
+As with the VM Labs BIOS, the BIOS's level 1 interrupt handler (bios.s) runs the
+program's interrupt handlers, comm receive handlers and async media callbacks on its
+own stack, `$807AB4D0`-`$807ABCD0`, so that they don't write over data the interrupted
+code keeps below its stack pointer. Media callbacks wait while an interrupt handler
+is running, as they would on hardware, where a level 1 interrupt handler calls them.
+
 ### Comm Bus support
 
 The communications bus is fully supported for communications between MPEs.
 Similar to DMA implementation, the real world latency of the Comm Bus is not
 emulated and it is possible for a target MPE to receive a sent packet in the
-same cycle in which it was sent.  If no commrecv handlers take care of a received
-packet, the packet is placed into a one entry queue for future retrieval.  If the
-queue is full then the packet is dropped.
+same cycle in which it was sent.
+
+On MPE3 the BIOS's level 2 comm interrupt handler only queues each received packet
+(up to 63) and raises level 1 interrupt 3. The level 1 handler for interrupt 3 then
+passes the packets to the commrecv handlers, three per interrupt, as the VM Labs BIOS
+does. If no commrecv handler takes a packet, it goes into a second queue (up to 127
+packets) for `CommRecvInfo`, `CommRecvInfoQuery`, `_comm_recv` and `_comm_query`.
+Packets that arrive while a queue is full are dropped.
 
 Most hardware comm bus targets are unimplemented.  Only the VDP clut and audio
 configuration register read and write commands are supported.
@@ -683,6 +694,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Add `make bios` to rebuild bios.cof, minibios.cof and minibiosX.cof from their sources with the VM Labs SDK (see Building the BIOS)
 - BIOS: the comm receive handler queues packets for `CommRecvInfo`, `CommRecvInfoQuery`, `_comm_recv` and `_comm_query` instead of keeping only the latest one (Iron Soldier 3 no longer hangs at the end of a movie)
 - BIOS: the comm receive interrupt handler saves and restores `commctl` and `comminfo`, as the level 1 handler does (fixes a hang in Iron Soldier 3's levels)
+- BIOS: as the VM Labs BIOS does, the level 2 comm interrupt handler only queues packets, and a level 1 interrupt calls the comm receive handlers (the level 1 handler saves `commctl` and `comminfo` around them); the interrupt stack moves to the VM Labs BIOS's address, the program's interrupt handlers run with `acshift` 0, and async media callbacks wait while an interrupt handler runs
 
 **05/30/2026 version 0.6.7:**
 - FINALLY, T3K can be played with no hangs on music transitions, and with proper music looping!
