@@ -667,6 +667,18 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Properly report the analog stick axes: now reports -128..127 instead of -1/0/+1
 - Add `StartFullscreen`, `LockAspect4x3`, `WindowSize`, `WindowPosition` and `RememberWindow` options to nuance.cfg
 - Add `ANALOG_X` and `ANALOG_Y` to the `Controller1Mappings` in nuance.cfg, also configurable in the UI
+- Fix The Next Tetris' audio skipping and crashes: the memory manager now records a block allocated above all existing ones (MemFree could not find it), and the program's interrupt handlers, comm receive handlers and async media callbacks now run on their own stack, so they no longer overwrite registers that compiled code keeps below r31
+- Implement the BIOS call `_MemLoadCoffX` (load a COFF image from memory); Iron Soldier 3 boot-looped without it
+- Async media reads now progress while the program waits in `VidSync` (loading screens that poll this way no longer crawl)
+- DMA started through `odmacptr`/`mdmacptr` now raises the DMA done and ready interrupts
+- Fix the bilinear pixel width table (type 11 was missing, so types 12 and 13 used the wrong stride)
+- `_AudioReset` disarms the audio interrupts, so a program that arms the same interrupt again afterwards gets its audio periods again (Iron Soldier 3's sound could stop between movies)
+- Bilinear DMA: implement pixel types 6 and 7 (32 bit pixels with 32 bit Z, and their Z field alone), and 16+16Z writes in every direction
+- `BiosResume` restores the boot-time MPE allocation and clears the comm receive handlers (Freefall 3050 halted after its clips)
+- Linear DMA: an other-bus external address in another MPE's memory is now accepted, and main bus DMA to an unmapped address completes without a transfer
+- Keep the data stored to the MPE instruction tag RAM, so loads from it return it
+- Windows x64: the Visual Studio project now builds the asmjit dynamic compiler (x64 builds interpreted every packet)
+- Generate the AC-3 tables of the MPE 0 data ROM, which AC-3 decoders read
 - Clang/GCC builds now enforce SSSE3
 - Add `make bios` to rebuild bios.cof, minibios.cof and minibiosX.cof from their sources with the VM Labs SDK (see Building the BIOS)
 
