@@ -274,6 +274,11 @@ public:
 
   bool bStartFullscreen; // go fullscreen when a program is loaded from the command line
 
+  // Quadrature spinner (CTRLR_QUADSPINNER1) on controller 1, driven by the host mouse X axis
+  bool bSpinner;
+  float spinnerScale;  // spinner steps per mouse count
+  bool bSpinnerInvert; // swap clockwise and counter-clockwise
+
   FILE *debugLogFile;
 
   char** kprintRingBuffer;
