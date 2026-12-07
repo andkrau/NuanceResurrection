@@ -314,6 +314,11 @@ The configuration entries applicable to dynamic compilation are:
   (otherwise (Disabled), for T3K please use the recommendation in GameCompatibility.txt instead)
   (one can also choose `T3K` for the minimal subset needed to make T3Ks level select hang go away)
 
+- **`[Arm64NativeCode]`** `Enabled`/`Disabled`/`Auto`: Arm64 builds only. Compiles blocks to native Arm64 code; without it,
+  Arm64 builds interpret every packet, whatever `[DynamicCompiler]` says. `Auto` enables it on Apple silicon Macs and
+  Android, where it has been tested. `NUANCE_ARM64_JIT=1` or `=0` in the environment overrides it, recommended: `Auto`
+  (see Installation (macOS) and [docs/arm64-jit-plan.md](docs/arm64-jit-plan.md))
+
 ## Flash ROM Support
 
 Nuance provides emulation support for the Atmel AT49BV162A/163A flash EEPROM chips.  These
@@ -622,6 +627,21 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 
 **version 0.6.8:**
 - Various libretro related enhancements/fixes (audio buffering, black screen fix, arm build support (which results in Android, macOS, tvOS builds))
+- Add macOS (Apple silicon) support as a libretro core, see Installation (macOS)
+- Add an Arm64 dynamic compiler, used by Arm64 builds when `[Arm64NativeCode]` in nuance.cfg allows it (`Auto`: on for Apple silicon and Android); Tempest 3000 now runs at the original hardware's speed on an M4 Pro
+- libretro: with the Arm64 compiler, run the emulation on its own thread and hold each MPE to the speed of the real one
+- libretro: add core options for scanlines, a frame rate cap, the controller (d-pad, analog stick, spinner sensitivity, weight and direction), Tempest 3000's high scores and skipping its 'controller configuration has changed' screen
+- libretro: keep the flash memory (game saves) per game in the frontend's save directory, as `<game>.nuonsave`
+- libretro: a second game loaded in the same process now starts cleanly, and the display starts clean for each game
+- libretro: export the game's frame count for frontends that show a frame rate
+- libretro: unpack disc images into TMPDIR when it is set (Android has no /tmp)
+- Add `MaxFrameRate` option to nuance.cfg: a cap on how fast a game draws (use 30 for Tempest 3000, which plays faster when it draws faster)
+- Read ahead on disc reads, so a game no longer stalls while it streams music
+- CHD images made with chdman createcd load too
+- Fix scanlines on OpenGL ES, and a black picture after switching scanlines during a game
+- Main-bus RAM now starts as black pixels instead of magenta (Tempest 3000 showed magenta frames when a game started)
+- Fix a breakpoint address of 0 stopping the emulator whenever an MPE reached address 0
+- Fix Nuance.sln not finding the embedded shader files (C1083 on video_generic.vs)
 - Optimize BDMA8 16<->32bit conversions
 - Fix bug in JIT version of BUTT instruction
 - Fix bug in JIT versions of MUL_SV... with >>svshift
