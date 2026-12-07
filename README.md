@@ -64,7 +64,20 @@ make -j$(nproc)
 The bios.cof, minibios.cof, minibiosX.cof, nuance.cfg and GLSL shader files are
 automatically copied to the build directory by CMake.
 
-### BIOS
+## Project structure
+
+```
+NuanceResurrection/
+  src/           - All C/C++ source and header files
+  external/      - Bundled libraries (GLEW, miniaudio, MurmurHash3)
+  compat/        - Windows API compatibility headers for Linux builds
+..thirdparty/    - Everything needed for .CHD support
+  CMakeLists.txt - Build system
+  *.cof, *.cfg   - BIOS and configuration files
+  *.vs, *.fs     - GLSL shader files
+```
+
+## Building the BIOS
 
 bios.cof, minibios.cof and minibiosX.cof are assembled from bios.s, minibios.s and
 minibiosX.s with the VM Labs SDK's llama assembler, and are kept in the repository so
@@ -78,19 +91,6 @@ make bios
 
 src/Bios.h has the addresses of some bios.cof routines (vmnm bios.cof lists them); update
 them if a change moves those routines.
-
-## Project structure
-
-```
-NuanceResurrection/
-  src/           - All C/C++ source and header files
-  external/      - Bundled libraries (GLEW, miniaudio, MurmurHash3)
-  compat/        - Windows API compatibility headers for Linux builds
-..thirdparty/    - Everything needed for .CHD support
-  CMakeLists.txt - Build system
-  *.cof, *.cfg   - BIOS and configuration files
-  *.vs, *.fs     - GLSL shader files
-```
 
 ## Usage (Linux)
 
@@ -598,7 +598,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Add `StartFullscreen`, `LockAspect4x3`, `WindowSize`, `WindowPosition` and `RememberWindow` options to nuance.cfg
 - Add `ANALOG_X` and `ANALOG_Y` to the `Controller1Mappings` in nuance.cfg, also configurable in the UI
 - Clang/GCC builds now enforce SSSE3
-- Add `make bios` to rebuild bios.cof, minibios.cof and minibiosX.cof from their sources with the VM Labs SDK (see BIOS)
+- Add `make bios` to rebuild bios.cof, minibios.cof and minibiosX.cof from their sources with the VM Labs SDK (see Building the BIOS)
 
 **05/30/2026 version 0.6.7:**
 - FINALLY, T3K can be played with no hangs on music transitions, and with proper music looping!
