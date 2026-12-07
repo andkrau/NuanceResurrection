@@ -19,6 +19,7 @@
 #include "ExecuteMisc.h"
 #include "InstructionCache.h"
 #include "InstructionDependencies.h"
+#include "mpe_rom.h"
 #include "mpe.h"
 #include "NativeCodeCache.h"
 #include "NuonEnvironment.h"
@@ -848,6 +849,8 @@ MPE::~MPE()
 void MPE::InitMPELocalMemory()
 {
   init_nuon_mem(dtrom, MPE_LOCAL_MEMORY_SIZE);
+  if(mpeIndex == 0)
+    InitMPE0DataROM(dtrom);
 }
 
 void MPE::Reset()
