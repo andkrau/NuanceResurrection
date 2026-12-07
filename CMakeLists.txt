@@ -157,6 +157,7 @@ set(NUANCE_SOURCES
     src/archive.cpp
     src/audio.cpp
     src/bdma_type12.cpp
+    src/bdma_type6.cpp
     src/bdma_type5.cpp
     src/bdma_type8.cpp
     src/bdma_type9.cpp
