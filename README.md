@@ -670,6 +670,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Clang/GCC builds now enforce SSSE3
 - Add `make bios` to rebuild bios.cof, minibios.cof and minibiosX.cof from their sources with the VM Labs SDK (see Building the BIOS)
 - BIOS: the comm receive handler queues packets for `CommRecvInfo`, `CommRecvInfoQuery`, `_comm_recv` and `_comm_query` instead of keeping only the latest one (Iron Soldier 3 no longer hangs at the end of a movie)
+- BIOS: the comm receive interrupt handler saves and restores `commctl` and `comminfo`, as the level 1 handler does (fixes a hang in Iron Soldier 3's levels)
 
 **05/30/2026 version 0.6.7:**
 - FINALLY, T3K can be played with no hangs on music transitions, and with proper music looping!
