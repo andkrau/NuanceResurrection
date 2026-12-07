@@ -578,6 +578,7 @@ public:
   void Reset();
 
   bool LoadCoffFile(const char * const filename, bool bSetEntryPoint = true, int handle = -1);
+  uint32 LoadCoffImage(const uint32 coffbase);
   bool LoadNuonRomFile(const char * const filename);
 };
 
