@@ -1,6 +1,6 @@
 # Nuance 0.6.8
 
-A NUON (VM Labs) emulator for Windows and Linux.
+A NUON (VM Labs) emulator for Windows and Linux, and for macOS as a libretro core.
 
 Copyright 2002 - 2007 Mike Perry and 2020 - 2026 all the open source contributors (see separate license.txt)
 
@@ -63,6 +63,55 @@ make -j$(nproc)
 
 The bios.cof, minibios.cof, minibiosX.cof, nuance.cfg and GLSL shader files are
 automatically copied to the build directory by CMake.
+
+## Installation (macOS)
+
+There is no standalone macOS app: the non-Windows standalone build needs X11/GLX.
+On macOS, Nuance runs as a libretro core inside RetroArch. Tested on Apple Silicon
+(macOS 27, RetroArch 1.22.2).
+
+```bash
+git submodule update --init --recursive
+cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_LIBRETRO=ON -B build-libretro
+cmake --build build-libretro --parallel
+
+RA=~/Library/Application\ Support/RetroArch
+cp build-libretro/nuance_libretro.dylib "$RA/cores/"
+cp dist/nuance_libretro.info "$RA/info/"
+mkdir -p ~/Documents/RetroArch/system/nuance
+cp bios.cof minibios.cof minibiosX.cof nuance.cfg ~/Documents/RetroArch/system/nuance/
+
+# The core needs RetroArch's compatibility-profile "gl" driver. With the default
+# driver RetroArch picks a core-profile context and the core fails to start.
+mkdir -p "$RA/config/Nuance"
+echo 'video_driver = "gl"' > "$RA/config/Nuance/Nuance.cfg"
+```
+
+Use a universal RetroArch build (Homebrew: `brew install --cask retroarch-metal`);
+the plain `retroarch` cask is Intel-only. Then Load Core -> "VM Labs - NUON (Nuance)"
+and Load Content.
+
+On Apple silicon the core has its own Arm64 dynamic compiler (see
+[docs/arm64-jit-plan.md](docs/arm64-jit-plan.md)), and it is on by default:
+`[Arm64NativeCode]` in `nuance.cfg` is `Auto`. With it Tempest 3000 runs at the
+speed of the original hardware on an M4 Pro; interpreted, it manages about
+5 fps. The core checks at start-up that it is allowed to run generated code
+(RetroArch is) and falls back to the interpreter if not. With the compiler on,
+the emulation runs on its own thread, and each processor is held to the speed
+of the real one.
+
+Options that matter here:
+
+- `[Arm64NativeCode]`: `Enabled`, `Disabled` or `Auto`. `NUANCE_ARM64_JIT=0`
+  in the environment switches the compiler off for one run.
+- `[MaxFrameRate]`: a cap on how fast a game draws, for example `30`. Tempest
+  3000 does not wait for the display and plays faster when it draws faster,
+  so 30 is the setting to use for it. `Disabled` by default.
+- `NUANCE_PERF=1` logs emulation speed, stalls and what the compiler could
+  not compile; `NUANCE_LOG_FILE=<path>` writes the core's log to a file.
+
+On other Arm64 hosts the compiler is built in but untested and off unless
+asked for.
 
 ## Project structure
 
@@ -264,6 +313,11 @@ The configuration entries applicable to dynamic compilation are:
 - **`[MPE3PacketHack]`** `Enabled`/`Disabled`: toggles a dynamic compiler hack that avoids e.g. a hang in T3K, recommended: `Enabled`
   (otherwise (Disabled), for T3K please use the recommendation in GameCompatibility.txt instead)
   (one can also choose `T3K` for the minimal subset needed to make T3Ks level select hang go away)
+
+- **`[Arm64NativeCode]`** `Enabled`/`Disabled`/`Auto`: Arm64 builds only. Compiles blocks to native Arm64 code; without it,
+  Arm64 builds interpret every packet, whatever `[DynamicCompiler]` says. `Auto` enables it on Apple silicon Macs and
+  Android, where it has been tested. `NUANCE_ARM64_JIT=1` or `=0` in the environment overrides it, recommended: `Auto`
+  (see Installation (macOS) and [docs/arm64-jit-plan.md](docs/arm64-jit-plan.md))
 
 ## Flash ROM Support
 
@@ -573,6 +627,21 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 
 **version 0.6.8:**
 - Various libretro related enhancements/fixes (audio buffering, black screen fix, arm build support (which results in Android, macOS, tvOS builds))
+- Add macOS (Apple silicon) support as a libretro core, see Installation (macOS)
+- Add an Arm64 dynamic compiler, used by Arm64 builds when `[Arm64NativeCode]` in nuance.cfg allows it (`Auto`: on for Apple silicon and Android); Tempest 3000 now runs at the original hardware's speed on an M4 Pro
+- libretro: with the Arm64 compiler, run the emulation on its own thread and hold each MPE to the speed of the real one
+- libretro: add core options for scanlines, a frame rate cap, the controller (d-pad, analog stick, spinner sensitivity, weight and direction), Tempest 3000's high scores and skipping its 'controller configuration has changed' screen
+- libretro: keep the flash memory (game saves) per game in the frontend's save directory, as `<game>.nuonsave`
+- libretro: a second game loaded in the same process now starts cleanly, and the display starts clean for each game
+- libretro: export the game's frame count for frontends that show a frame rate
+- libretro: unpack disc images into TMPDIR when it is set (Android has no /tmp)
+- Add `MaxFrameRate` option to nuance.cfg: a cap on how fast a game draws (use 30 for Tempest 3000, which plays faster when it draws faster)
+- Read ahead on disc reads, so a game no longer stalls while it streams music
+- CHD images made with chdman createcd load too
+- Fix scanlines on OpenGL ES, and a black picture after switching scanlines during a game
+- Main-bus RAM now starts as black pixels instead of magenta (Tempest 3000 showed magenta frames when a game started)
+- Fix a breakpoint address of 0 stopping the emulator whenever an MPE reached address 0
+- Fix Nuance.sln not finding the embedded shader files (C1083 on video_generic.vs)
 - Optimize BDMA8 16<->32bit conversions
 - Fix bug in JIT version of BUTT instruction
 - Fix bug in JIT versions of MUL_SV... with >>svshift
