@@ -586,18 +586,19 @@ do_mdmacmd: // for batch commands
       switch((dmaflags >> 14) & 0x03U)
       {
         case 0:
-          //linear DMA
+          //linear DMA. An external address outside the mapped regions transfers nothing, but
+          //the command still completes, so a program waiting for it does not hang.
           switch(baseaddr >> 28)
           {
             case 0x2:
             case 0x4:
             case 0x8:
             case 0xF:
+              DMALinear(*this,dmaflags,baseaddr,intaddr);
               break;
             default:
-              return;
+              break;
           }
-          DMALinear(*this,dmaflags,baseaddr,intaddr);
           if(dmaflags & (1U << 30)) // batch? -> repeat //!! was data before, but this should lead to potentially endless loops?
           {
             mdmacptr += 16;
