@@ -120,10 +120,11 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
       <Optimization>Disabled</Optimization>
       <InlineFunctionExpansion>Default</InlineFunctionExpansion>
       <FavorSizeOrSpeed>Neither</FavorSizeOrSpeed>
-      <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;GLEW_NO_GLU;GLEW_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>USE_ASMJIT;ASMJIT_STATIC;ASMJIT_NO_AARCH64;WIN32;_DEBUG;_WINDOWS;GLEW_NO_GLU;GLEW_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <BasicRuntimeChecks>Default</BasicRuntimeChecks>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <BufferSecurityCheck>false</BufferSecurityCheck>
@@ -134,7 +135,7 @@
       </AssemblerOutput>
       <WarningLevel>Level3</WarningLevel>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
-      <AdditionalIncludeDirectories>$(ProjectDir);external;external\glew-2.3.1\include;third_party\libchdr\include;third_party\libchdr\deps\miniz-3.1.1;third_party\libchdr\deps\lzma-25.01\include;third_party\libchdr\deps\zstd-1.5.7</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);external\asmjit;external;external\glew-2.3.1\include;third_party\libchdr\include;third_party\libchdr\deps\miniz-3.1.1;third_party\libchdr\deps\lzma-25.01\include;third_party\libchdr\deps\zstd-1.5.7</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <AdditionalDependencies>external\glew-2.3.1\lib\Release\x64\glew32s.lib;user32.lib;winmm.lib;ole32.lib;shell32.lib;opengl32.lib;dxguid.lib;dinput8.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -191,13 +192,14 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
       <Optimization>MaxSpeed</Optimization>
       <InlineFunctionExpansion>AnySuitable</InlineFunctionExpansion>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
       <OmitFramePointers>true</OmitFramePointers>
       <WholeProgramOptimization>true</WholeProgramOptimization>
-      <PreprocessorDefinitions>WIN32;_WINDOWS;_CRT_SECURE_NO_WARNINGS;NDEBUG;GLEW_NO_GLU;GLEW_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>USE_ASMJIT;ASMJIT_STATIC;ASMJIT_NO_AARCH64;WIN32;_WINDOWS;_CRT_SECURE_NO_WARNINGS;NDEBUG;GLEW_NO_GLU;GLEW_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <BufferSecurityCheck>false</BufferSecurityCheck>
       <FunctionLevelLinking>false</FunctionLevelLinking>
@@ -214,7 +216,7 @@
       <ControlFlowGuard>false</ControlFlowGuard>
       <EnableFiberSafeOptimizations>true</EnableFiberSafeOptimizations>
       <StringPooling>true</StringPooling>
-      <AdditionalIncludeDirectories>$(ProjectDir);external;external\glew-2.3.1\include;third_party\libchdr\include;third_party\libchdr\deps\miniz-3.1.1;third_party\libchdr\deps\lzma-25.01\include;third_party\libchdr\deps\zstd-1.5.7</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);external\asmjit;external;external\glew-2.3.1\include;third_party\libchdr\include;third_party\libchdr\deps\miniz-3.1.1;third_party\libchdr\deps\lzma-25.01\include;third_party\libchdr\deps\zstd-1.5.7</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <AdditionalDependencies>external\glew-2.3.1\lib\Release\x64\glew32s.lib;user32.lib;winmm.lib;ole32.lib;shell32.lib;opengl32.lib;dxguid.lib;dinput8.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -230,6 +232,12 @@
       <EnableDpiAwareness>true</EnableDpiAwareness>
     </Manifest>
   </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(Platform)'=='x64'">
+    <ClCompile Include="external\asmjit\asmjit\core\*.cpp" />
+    <ClCompile Include="external\asmjit\asmjit\x86\*.cpp" />
+    <ClCompile Include="external\asmjit\asmjit\support\*.cpp" />
+    <ClCompile Include="external\asmjit\asmjit\ujit\*.cpp" />
+  </ItemGroup>
   <ItemGroup>
     <ClCompile Include="external\miniaudio_impl.cpp">
     </ClCompile>
@@ -319,6 +327,7 @@
     </ClCompile>
     <ClCompile Include="src\MPEControlRegisters.cpp">
     </ClCompile>
+    <ClCompile Include="src\asmjit_emit.cpp" />
     <ClCompile Include="src\mpe_alloc.cpp">
     </ClCompile>
     <ClCompile Include="src\nativecodecache.cpp">
