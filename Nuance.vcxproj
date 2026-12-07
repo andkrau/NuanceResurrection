@@ -103,7 +103,7 @@
       <AssemblerOutput />
       <WarningLevel>Level3</WarningLevel>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
-      <AdditionalIncludeDirectories>external;external\glew-2.3.1\include;third_party\libchdr\include;third_party\libchdr\deps\miniz-3.1.1;third_party\libchdr\deps\lzma-25.01\include;third_party\libchdr\deps\zstd-1.5.7</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);external;external\glew-2.3.1\include;third_party\libchdr\include;third_party\libchdr\deps\miniz-3.1.1;third_party\libchdr\deps\lzma-25.01\include;third_party\libchdr\deps\zstd-1.5.7</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <AdditionalDependencies>external\glew-2.3.1\lib\Release\Win32\glew32s.lib;user32.lib;winmm.lib;ole32.lib;shell32.lib;opengl32.lib;dxguid.lib;dinput8.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -135,7 +135,7 @@
       </AssemblerOutput>
       <WarningLevel>Level3</WarningLevel>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
-      <AdditionalIncludeDirectories>external\asmjit;external;external\glew-2.3.1\include;third_party\libchdr\include;third_party\libchdr\deps\miniz-3.1.1;third_party\libchdr\deps\lzma-25.01\include;third_party\libchdr\deps\zstd-1.5.7</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);external\asmjit;external;external\glew-2.3.1\include;third_party\libchdr\include;third_party\libchdr\deps\miniz-3.1.1;third_party\libchdr\deps\lzma-25.01\include;third_party\libchdr\deps\zstd-1.5.7</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <AdditionalDependencies>external\glew-2.3.1\lib\Release\x64\glew32s.lib;user32.lib;winmm.lib;ole32.lib;shell32.lib;opengl32.lib;dxguid.lib;dinput8.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -173,7 +173,7 @@
       <ControlFlowGuard>false</ControlFlowGuard>
       <EnableFiberSafeOptimizations>true</EnableFiberSafeOptimizations>
       <StringPooling>true</StringPooling>
-      <AdditionalIncludeDirectories>external;external\glew-2.3.1\include;third_party\libchdr\include;third_party\libchdr\deps\miniz-3.1.1;third_party\libchdr\deps\lzma-25.01\include;third_party\libchdr\deps\zstd-1.5.7</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);external;external\glew-2.3.1\include;third_party\libchdr\include;third_party\libchdr\deps\miniz-3.1.1;third_party\libchdr\deps\lzma-25.01\include;third_party\libchdr\deps\zstd-1.5.7</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <AdditionalDependencies>external\glew-2.3.1\lib\Release\Win32\glew32s.lib;user32.lib;winmm.lib;ole32.lib;shell32.lib;opengl32.lib;dxguid.lib;dinput8.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -216,7 +216,7 @@
       <ControlFlowGuard>false</ControlFlowGuard>
       <EnableFiberSafeOptimizations>true</EnableFiberSafeOptimizations>
       <StringPooling>true</StringPooling>
-      <AdditionalIncludeDirectories>external\asmjit;external;external\glew-2.3.1\include;third_party\libchdr\include;third_party\libchdr\deps\miniz-3.1.1;third_party\libchdr\deps\lzma-25.01\include;third_party\libchdr\deps\zstd-1.5.7</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);external\asmjit;external;external\glew-2.3.1\include;third_party\libchdr\include;third_party\libchdr\deps\miniz-3.1.1;third_party\libchdr\deps\lzma-25.01\include;third_party\libchdr\deps\zstd-1.5.7</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <AdditionalDependencies>external\glew-2.3.1\lib\Release\x64\glew32s.lib;user32.lib;winmm.lib;ole32.lib;shell32.lib;opengl32.lib;dxguid.lib;dinput8.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -263,6 +263,7 @@
     <ClCompile Include="src\audio.cpp">
     </ClCompile>
     <ClCompile Include="src\bdma_type12.cpp" />
+    <ClCompile Include="src\bdma_type6.cpp" />
     <ClCompile Include="src\bdma_type5.cpp">
     </ClCompile>
     <ClCompile Include="src\bdma_type8.cpp">
@@ -379,6 +380,7 @@
     <ClInclude Include="src\audio.h" />
     <ClInclude Include="src\basetypes.h" />
     <ClInclude Include="src\bdma_type12.h" />
+    <ClInclude Include="src\bdma_type6.h" />
     <ClInclude Include="src\bdma_type5.h" />
     <ClInclude Include="src\bdma_type8.h" />
     <ClInclude Include="src\bdma_type9.h" />

@@ -84,6 +84,7 @@ void MediaGetInfo(MPE &mpe);
 void MediaOpen(MPE &mpe);
 void MediaClose(MPE &mpe);
 void MediaRead(MPE &mpe);
+void MediaAdvanceFields(MPE &mpe, const uint32 fields);
 void MediaWrite(MPE &mpe);
 void MediaShutdownMPE(MPE &mpe);
 void MediaInitMPE(MPE &mpe);

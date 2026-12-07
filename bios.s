@@ -7,6 +7,11 @@ commxmit3 = $2050080C
 _TimeElapsed = $80000070
 bios_stack_low = $807FDC80
 bios_stack_high = $807FFC80
+;C stack (r31) for user code called from interrupt context (level1/level2 handlers, media
+;callbacks), so that it does not write below the interrupted code's r31 (where compiled
+;code may keep saved registers). media.cpp uses the same range
+bios_istack_low = $807FBC80
+bios_istack_high = $807FDC80
 
 NUMRECVHANDLERS = 68
 
@@ -1580,12 +1585,132 @@ rts nop
 ;* Level1 ISR
 ;**********************************************************************
 riff_level1handler:
+jmp riff_level1handler_body, nop
+;pad so that riff_level2handler stays at INTVEC2_HANDLER_ADDRESS (Bios.h)
+.ds.b 254
+
+
+;**********************************************************************
+;* Level2 ISR
+;**********************************************************************
+riff_level2handler:
+push v7
+push v4
+push v3
+push v2
+push v1
+push v0
+;r13 = saved_rc0
+ld_s rc0, r13
+;r14 = saved_rc1
+ld_s rc1, r14
+push r29, cc, rzi2, rz
+;r12 = saved_sp
+ld_s sp, r12
+nop
+
+cmp #bios_stack_low, r12
+bra ge, `check_for_commrecv, nop
+
+st_s #bios_stack_high, sp
+
+`check_for_commrecv:
+;the commrecv handlers called below may be C code: switch r31 to the BIOS interrupt stack,
+;unless it is already on it (r31 is saved and restored with v7)
+mv_s #bios_istack_high, r0
+cmp #bios_istack_low, r31
+bra ls, set_isr_stack2, nop
+cmp r0, r31
+bra ls, isr_stack_ok2, nop
+set_isr_stack2:
+mv_s r0, r31
+isr_stack_ok2:
+;avoid cache bug
+mv_s #commsendrecv_target, r2
+ld_s commctl, r0
+;r1 = comminfo
+ld_s comminfo, r1
+{
+ld_s (r2),r2
+btst #31, r0
+}
+bra eq, comm_error, nop
+
+{
+;clear recvbufferfull interrupt
+st_s #(1 << 4), intclr
+;r0 = recvID
+bits #7, >>#16, r0
+}
+
+;r1 = comminfo
+bits #7, >>#16, r1
+
+{
+ld_v commrecv, v1
+;Compare commctl.recvID to commsendrecv_target
+cmp r0, r2
+}
+;If commctl.recvID equals commsendrecv_target, branch to matched_commsendrecv_target_id
+bra eq, matched_commsendrecv_target_id, nop
+
+mv_s #riff_recvhandlercount, r18
+;r18 = riff_numrecvhandlers
+ld_s (r18),r18
+nop
+lsl #2, r18, r19
+;add #(riff_recvhandlers - 4), r19
+mv_s #(riff_recvhandlers), r19
+ld_s (r19), r16
+;test riff_numrecvhandlers against zero
+or r18, r18
+;branch to calldefaultrecvhandler if riff_recvhandlercount is zero
+bra eq, calldefaultrecvhandler, nop
+
+recvhandler_loop:
+
+;call next recv handler
+jsr (r16), nop
+
+add #4, r19
+cmp #-1, r0
+
+{
+;if handler returned -1, packet was processed, so skip to epilogue, count = count - 1
+bra eq, level2_epilogue, nop
+sub #1, r18
+}
+{
+;if more recv handlers, branch back to recvhandler_loop
+bra ne, recvhandler_loop, nop
+ld_s (r19), r16
+}
+
+calldefaultrecvhandler:
+jsr t, riff_defaultrecvhandler, nop
+
+level2_epilogue:
+st_s r12, sp
+st_s r13, rc0
+st_s r14, rc1
+pop r29, cc, rzi2, rz
+pop v0
+pop v1
+pop v2
+pop v3
+pop v4
+pop v7
+rti t, (rzi2), nop
+
+;level1 handler body (entered from riff_level1handler)
+riff_level1handler_body:
 push v0
 push v1
 push v2
 push v3
 push v4
 push v5
+push v7
 push r29, cc, rzi1, rz
 
 save_regs:
@@ -1625,6 +1750,15 @@ bra ge, increment_int_nesting, nop
 st_s #bios_stack_high, sp
 
 increment_int_nesting:
+;switch r31 to the BIOS interrupt stack, unless it is already on it (nested interrupt)
+mv_s #bios_istack_high, r0
+cmp #bios_istack_low, r31
+bra ls, set_isr_stack, nop
+cmp r0, r31
+bra ls, isr_stack_ok, nop
+set_isr_stack:
+mv_s r0, r31
+isr_stack_ok:
 mv_s #intnesting, r0
 ld_s (r0), r1
 nop
@@ -1723,6 +1857,7 @@ st_s r22, sp
 
 level1handler_epilogue:
 pop r29, cc, rzi1, rz
+pop v7
 pop v5
 pop v4
 pop v3
@@ -1730,108 +1865,6 @@ pop v2
 pop v1
 pop v0
 rti t, (rzi1), nop
-
-;**********************************************************************
-;* Level2 ISR
-;**********************************************************************
-riff_level2handler:
-push v7
-push v4
-push v3
-push v2
-push v1
-push v0
-;r13 = saved_rc0
-ld_s rc0, r13
-;r14 = saved_rc1
-ld_s rc1, r14
-push r29, cc, rzi2, rz
-;r12 = saved_sp
-ld_s sp, r12
-nop
-
-cmp #bios_stack_low, r12
-bra ge, `check_for_commrecv, nop
-
-st_s #bios_stack_high, sp
-
-`check_for_commrecv:
-;avoid cache bug
-mv_s #commsendrecv_target, r2
-ld_s commctl, r0
-;r1 = comminfo
-ld_s comminfo, r1
-{
-ld_s (r2),r2
-btst #31, r0
-}
-bra eq, comm_error, nop
-
-{
-;clear recvbufferfull interrupt
-st_s #(1 << 4), intclr
-;r0 = recvID
-bits #7, >>#16, r0
-}
-
-;r1 = comminfo
-bits #7, >>#16, r1
-
-{
-ld_v commrecv, v1
-;Compare commctl.recvID to commsendrecv_target
-cmp r0, r2
-}
-;If commctl.recvID equals commsendrecv_target, branch to matched_commsendrecv_target_id
-bra eq, matched_commsendrecv_target_id, nop
-
-mv_s #riff_recvhandlercount, r18
-;r18 = riff_numrecvhandlers
-ld_s (r18),r18
-nop
-lsl #2, r18, r19
-;add #(riff_recvhandlers - 4), r19
-mv_s #(riff_recvhandlers), r19
-ld_s (r19), r16
-;test riff_numrecvhandlers against zero
-or r18, r18
-;branch to calldefaultrecvhandler if riff_recvhandlercount is zero
-bra eq, calldefaultrecvhandler, nop
-
-recvhandler_loop:
-
-;call next recv handler
-jsr (r16), nop
-
-add #4, r19
-cmp #-1, r0
-
-{
-;if handler returned -1, packet was processed, so skip to epilogue, count = count - 1
-bra eq, level2_epilogue, nop
-sub #1, r18
-}
-{
-;if more recv handlers, branch back to recvhandler_loop
-bra ne, recvhandler_loop, nop
-ld_s (r19), r16
-}
-
-calldefaultrecvhandler:
-jsr t, riff_defaultrecvhandler, nop
-
-level2_epilogue:
-st_s r12, sp
-st_s r13, rc0
-st_s r14, rc1
-pop r29, cc, rzi2, rz
-pop v0
-pop v1
-pop v2
-pop v3
-pop v4
-pop v7
-rti t, (rzi2), nop
 
 matched_commsendrecv_target_id:
 mv_s #commsendrecv_packet, r2

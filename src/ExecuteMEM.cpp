@@ -21,6 +21,7 @@ static constexpr int8 pixel_type_width[16] = {
 0, //Type 8: Byte
 1, //Type 9: Word
 2, //Type 10: Scalar
+0, //Type 11: Reserved
 3, //Type 12: Short Vector
 4, //Type 13: Vector
 0, //Type 14: Reserved

@@ -11,8 +11,13 @@
     #define COMPILE_TYPE SuperBlockCompileType::SUPERBLOCKCOMPILETYPE_IL_BLOCK
     #define ALLOW_NATIVE_CODE_EMIT false
   #endif
+#elif defined(USE_A64_JIT)
+  // Arm64 native emitter (nativecodecache_a64.cpp). Still being filled in, so
+  // it is a runtime choice and off by default: CompilerOptions::bArm64NativeCode.
+  #define COMPILE_TYPE SuperBlockCompileType::SUPERBLOCKCOMPILETYPE_NATIVE_CODE_BLOCK
+  #define ALLOW_NATIVE_CODE_EMIT (nuonEnv.compilerOptions.bArm64NativeCode)
 #elif defined(__aarch64__) || defined(_M_ARM64) || defined(__arm__)
-  // No native code emitter exists for ARM yet, so always run the IL interpreter.
+  // No native code emitter in this build, so always run the IL interpreter.
   #define COMPILE_TYPE SuperBlockCompileType::SUPERBLOCKCOMPILETYPE_IL_BLOCK
   #define ALLOW_NATIVE_CODE_EMIT false
 #else
@@ -378,6 +383,7 @@ public:
 
   uint32 numInterpreterCacheFlushes;
   uint32 numNativeCodeCacheFlushes;
+  uint32 a64OverlayLookups = 0; // FindOverlay calls, for the NUANCE_PERF report
   uint32 numNonCompilablePackets;
   //uint32 mpeStartAddress;
   //uint32 mpeEndAddress;
@@ -554,6 +560,15 @@ public:
     Syscall_InterruptTriggered(*this);
   }
 
+  // DMA transfers complete immediately, so the main bus and other bus DMA can always take
+  // a new command: keep their ready interrupts (level triggered) asserted while enabled
+  inline void AssertDMAReady()
+  {
+    const uint32 ready = inten1 & (INT_MDMAREADY | INT_ODMAREADY);
+    if(ready & ~intsrc)
+      TriggerInterrupt(ready & ~intsrc);
+  }
+
   inline void *GetPointerToMemory() const
   {
     return (void*)dtrom;
@@ -572,6 +587,7 @@ public:
   void Reset();
 
   bool LoadCoffFile(const char * const filename, bool bSetEntryPoint = true, int handle = -1);
+  uint32 LoadCoffImage(const uint32 coffbase);
   bool LoadNuonRomFile(const char * const filename);
 };
 
