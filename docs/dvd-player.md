@@ -38,15 +38,37 @@ The player takes the NUON controller, so Nuance's controller mapping drives it:
 | START | pause / play |
 | NUON | the player's NUON menu (enhanced disc, applications) |
 
-The IR remote is not modelled yet (see *Not done yet*).
+The keyboard also works the player's IR remote, while the player runs (both window frontends):
+
+| Key | Remote |
+|---|---|
+| Numpad 0-9 | digits |
+| Enter | ENTER |
+| Backspace | RETURN |
+| Space | PLAY |
+| Home | TITLE MENU |
+| M | DISC MENU |
+| End | STOP |
+| Page Up / Page Down | previous / next chapter |
+| [ / ] | fast reverse / fast forward |
+| U | SUBTITLE |
+| L | AUDIO |
+| G | ANGLE |
+| I | DISPLAY |
+| Z | ZOOM |
+| P | SETUP |
+| C | CLEAR |
+
+The remote's arrow keys are the controller's D-pad.
 
 ### Test discs
 
-Two scripts in `tools/dvd` author small NTSC test discs with ffmpeg, dvdauthor, spumux and
-genisoimage (`make-test-dvd.sh`, `make-menu-dvd.sh`):
+Two scripts in `tools/dvd` author small NTSC test discs with ffmpeg, ImageMagick, dvdauthor,
+spumux and genisoimage (`make-test-dvd.sh`, `make-menu-dvd.sh`):
 a 30 s title (test pattern with a timecode, 1 kHz AC-3 tone, chapters at 0:10 and 0:20), and a
-disc with a two-button menu leading to two titles. They play from boot to end, with picture and
-sound, and the menu is driven with DOWN and A.
+disc with a two-button menu (framed by its subpicture highlight) leading to two titles with
+subtitles. They play from boot to end, with picture, sound and subpictures; the menu is driven
+with DOWN and A or the remote's ENTER, and TITLE MENU returns to it.
 
 ## The firmware ROM
 
@@ -140,11 +162,24 @@ blank EEPROM makes the player ask for the parental password at every disc.
 The BIOS settings calls (137-142, 148) pass through to these; setting numbers with `$71` in the
 top byte are the BIOS's own.
 
-### IR remote (not modelled)
+### IR remote
 
-`IRSETMODE`/`IRGETMODE` keep a mode (the PE uses 1), `IRGETSTATUS` returns 1 when a key is
-waiting, `IRGETKEY(buf)` stores a 16-bit code (customer byte, key byte) and returns 0, or -1.
-The PE logs `IR_Mgr: IR Key = %02x %02x` and passes the code on as a control event.
+The HAL decodes the remote's signal into a key number from 0 to 79. `IRSETMODE`/`IRGETMODE` keep
+a mode (the PE uses 1, the BIOS 3; both get the same key numbers), `IRGETSTATUS` returns 1 when a
+key is waiting, `IRGETKEY(buf)` stores 2 bytes (flags, key number) and returns 0, or -1. The PE
+polls it, logs `IR_Mgr: IR Key = %02x %02x` and hands the player application a control event; the
+application does not read the remote or the controller array itself (the PE reads controller 1
+for the NUON controller). The BIOS polls the remote too, for programs: it turns flag bit 7 into a
+release and the key number into `remote_buttons` (`IR_*` bits of the SDK's `joystick.h`) and
+controller buttons of controller 0, from two tables in the boot block.
+
+Key numbers: 0-9 digits, 11-12 POWER, 13-14 OPEN/CLOSE, 15 STOP, 16 PLAY (START), 17/18
+previous/next chapter, 19/20 fast forward/reverse, 21/22 slow forward/reverse, 23 RESUME, 24
+DISPLAY, 25-28 up, down, left, right, 29 ENTER (A), 30 CLEAR, 31 RETURN (B), 32 SETUP, 33 TITLE
+MENU, 34 DISC MENU, 35 ANGLE, 36 SUBTITLE, 37 AUDIO, 45 ZOOM, 47 NUON, 49 VOLUME.
+
+Nuance's model queues one key number for each key press (`RemoteKey`, called by the window
+frontends) and returns flags 0.
 
 ## Presentation engine
 
@@ -195,14 +230,44 @@ and the DMA controller (`$47`).
 - VDG CLUT: mode 1 writes to registers `$200-$2FF` (Y, Cr, Cb, A); a CLUT pixel of 0, 0, 0 is
   transparent. The player's menus are an 8-bit CLUT OSD at `$4079AC00`.
 - DMA controller register writes are long words with bits 30 and 31 clear: bits 28-29 the channel
-  (0 main, 1 OSD, 3 a plane the PE fills with black during DVD playback), bits 24-27 the
-  register, bits 0-23 the data. Register 0 is the channel's base in units of 128 bytes, register 2
+  (0 main, 1 OSD, 2 subpicture, 3 subpicture highlight), bits 24-27 the register, bits 0-23 the
+  data. Register 0 is the channel's base in units of 128 bytes, register 2
   the main channel's chroma map. MPEG frames rotate through five buffers (`$40521000`-`$4071C000`,
   chroma at luma + `$54600`). During playback the PE also rewrites main channel registers 8, 9, `$A`
   and `$C` about 200 times a field, a line offset in `$A` stepping by 2 (not modelled; the whole
   frame is shown).
 - The BIOS's `VidConfig` (`$8078EDB8`) builds the same register lists from `VidChannel`s, which is
   where the meanings above come from.
+- The PE keeps a list of register writes sorted by video line and sends each at its line, moving
+  the vertical interrupt line (`$12C`) on in every interrupt.
+
+The PE builds several of these register writes with `or #n,<>#m,Sk` after an immediate extension
+of 0, which llama writes for `n` from 16 to 31 (`or #25,<>#7,r3` is `8800 0000 9b23 b547`, giving
+`$32000000`). Nuance took `n` as signed there, so those writes came out as `$F3FFFFFF`-style long
+words with bit 31 set; it now takes the extension, as for the other immediate forms.
+
+### Subpictures
+
+The VDG decodes DVD subpictures (subtitles, menu buttons) itself, from the run-length coded pixel
+data (2 bits a pixel, as in a DVD subpicture unit) in the PE's SP track buffers (`$D000` each,
+from `$4018C200`). In every field the PE writes, at the subpicture's first line:
+
+| Register | Meaning |
+|---|---|
+| VDG 4 bit 18 | subpicture on (written at the start of every field) |
+| VDG `$2F`, `$30` | first x, and the last x's start + 1, in quarter pixels like the main channel's (`$0D`) |
+| VDG `$31`, `$32` | first line of the field, line after the last |
+| VDG `$36` | colours of pixel values 3, 2, 1, 0 (4 bits each), CLUT entries `$F0`-`$FF` |
+| VDG `$37` | their contrasts, 0 transparent to 15 opaque |
+| DMA channel 2 register 0, register `$B` bits 14-17, VDG `$2E` bits 4-7 | address of the field's first line of data: bits 8-31, 4-7, 0-3 |
+| VDG `$34`, `$35`, `$33` | highlight band: first line, line after the last, long words of highlight data (2 per entry); `$107` with no band |
+| DMA channel 3 register 0, register `$B` bits 14-17, VDG `$2E` bits 9-12 | address of the highlight entries |
+
+The program chain's 16 colours go to CLUT entries `$F0`-`$FF`. A highlight entry (16 bits each:
+contrast, colour, first x, x after the last) gives a selected or activated button its colours
+inside the band; the PE keeps it in the last 16 bytes of an SP track buffer and sends the band's
+registers at the band's first line. Nuance keeps the registers of each field as they arrive, and
+draws a field's subpicture once the PE starts the next field of the same parity.
 
 ### Audio
 
@@ -212,9 +277,9 @@ tables (#123).
 
 ## Not done yet
 
-- DVD subpictures: menu button highlights and subtitles are not shown.
-- The IR remote; remote-only functions (title menu, setup, chapter skip) need it or the controller
-  combinations the player maps them to.
+- The remote's keys repeat on a real remote while held; Nuance sends one key number for each press.
+- Subpicture details not seen on the test discs: wide-screen (letterbox, pan-scan) subpictures,
+  more than one highlight band, a highlight starting below the subpicture's first line.
 - CSS: encrypted discs.
 - NUON enhanced discs started from the player, video CDs, audio CDs and MP3 discs.
 - The libretro core option for `[PlayerROM]`.
