@@ -389,6 +389,105 @@ Hello, world! 1 2 3
 
 in the kprintf Log status and the debug log file, if configured.
 
+## Live Audio Input
+
+Nuance can stream the PC's audio into a ring buffer in NUON RAM, for programs that want a live
+audio source, such as a music visualiser. It was added for the VLM-2 runner
+([github.com/MoparStephen/VLM2-Nuon](https://github.com/MoparStephen/VLM2-Nuon)), which runs the
+Virtual Light Machine from a NUON DVD player's firmware and reacts to whatever the PC plays.
+
+It does nothing unless a program asks for it: no audio device is opened and no RAM is written until
+a program writes the magic value to the mailbox described below. No commercial title does this.
+
+Choose the source with the `[LiveAudio]` section in nuance.cfg:
+
+```
+[LiveAudio]
+Loopback
+```
+
+- `Loopback` (the default): what the PC is playing. This uses WASAPI, so it is Windows only.
+- `Capture`: the default recording device. On Linux and macOS, `Loopback` uses it too. With
+  PulseAudio or PipeWire, setting a monitor source as the default recording device gives the same
+  result as loopback.
+- `Disabled`: never open a device.
+
+The libretro core does not support live audio (the frontend provides its audio).
+
+### Programming interface
+
+The mailbox is at `$80700000`. All fields are big-endian 32-bit longs:
+
+| Offset | Field | Written by |
+|---|---|---|
+| `+$00` | magic `'VLMA'` (`$564C4D41`) | program |
+| `+$04` | version, 1 | program |
+| `+$08` | ring size in frames, a power of 2 from 256 to 65536 | program |
+| `+$0C` | total frames written so far (wraps at 2^32) | Nuance |
+| `+$10` | sample rate of the frames in the ring (the device's own rate) | Nuance |
+| `+$14` | state: 0 idle, 1 running, 2 failed to open (or bad ring size), 3 disabled in nuance.cfg | Nuance |
+| `+$18` | source: 1 loopback, 2 capture | Nuance |
+| `+$1C` | host features: bit 0 = video channels honour the DMA-flags row stride | Nuance |
+| `+$40` | the ring: frames of big-endian int16 left, right | Nuance |
+
+Nuance checks the mailbox once per video field. While the magic is present it keeps the capture
+running and writes each new frame at `ring[count % size]`, then advances the count. To stop,
+the program clears the magic. Capture also stops, and the mailbox is cleared, when a new program
+is loaded and when Nuance exits. If a `[DebugLogFile]` is set, Nuance logs whether the device
+started.
+
+The address is fixed, so the program must leave that RAM free: `$80700000` up to `$80700040` plus
+4 bytes per ring frame. Read the mailbox and the ring through `volatile` pointers, because Nuance
+writes them while the program runs. For example:
+
+```c
+#include <nuon/bios.h>
+
+#define LIVE_MAILBOX 0x80700000
+#define LIVE_FRAMES  16384                 /* 64 KB ring */
+#define LIVE(i)      (((volatile unsigned long *)LIVE_MAILBOX)[i])
+#define LIVE_RING    ((volatile short *)(LIVE_MAILBOX + 0x40))
+
+static unsigned long liveRead;
+
+/* ask for live audio; returns its sample rate, or 0 if it is not available */
+long live_start(void)
+{
+    int i;
+    LIVE(1) = 1;                           /* version */
+    LIVE(2) = LIVE_FRAMES;
+    LIVE(5) = 0;
+    LIVE(0) = 0x564C4D41;                  /* 'VLMA': ask Nuance to start */
+    for (i = 0; i < 12 && LIVE(5) == 0; i++)
+        _VidSync(1);                       /* Nuance answers within a field or two */
+    if (LIVE(5) != 1) {
+        LIVE(0) = 0;                       /* withdraw the request */
+        return 0;
+    }
+    liveRead = LIVE(3);
+    return LIVE(4);
+}
+
+/* copy up to max frames that arrived since the last call; returns how many */
+long live_read(short *left, short *right, long max)
+{
+    unsigned long n = LIVE(3) - liveRead;  /* unsigned, so the wrap at 2^32 is harmless */
+    long i;
+    if (n > LIVE_FRAMES / 2) {             /* fell behind: skip ahead, clear of the write position */
+        liveRead += n - LIVE_FRAMES / 4;
+        n = LIVE_FRAMES / 4;
+    }
+    if (n > (unsigned long)max)
+        n = max;
+    for (i = 0; i < (long)n; i++, liveRead++) {
+        long k = (liveRead & (LIVE_FRAMES - 1)) * 2;
+        left[i] = LIVE_RING[k];
+        right[i] = LIVE_RING[k + 1];
+    }
+    return n;
+}
+```
+
 ## Known Issues
 
 ### Compiler issues
@@ -695,6 +794,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - BIOS: the comm receive handler queues packets for `CommRecvInfo`, `CommRecvInfoQuery`, `_comm_recv` and `_comm_query` instead of keeping only the latest one (Iron Soldier 3 no longer hangs at the end of a movie)
 - BIOS: the comm receive interrupt handler saves and restores `commctl` and `comminfo`, as the level 1 handler does (fixes a hang in Iron Soldier 3's levels)
 - BIOS: as the VM Labs BIOS does, the level 2 comm interrupt handler only queues packets, and a level 1 interrupt calls the comm receive handlers (the level 1 handler saves `commctl` and `comminfo` around them); the interrupt stack moves to the VM Labs BIOS's address, the program's interrupt handlers run with `acshift` 0, and async media callbacks wait while an interrupt handler runs
+- Add live audio input: a program can ask for the PC's audio in a ring buffer in NUON RAM (`[LiveAudio]` in nuance.cfg, see Live Audio Input)
 
 **05/30/2026 version 0.6.7:**
 - FINALLY, T3K can be played with no hangs on music transitions, and with proper music looping!
