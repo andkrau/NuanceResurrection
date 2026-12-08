@@ -216,7 +216,7 @@ uint32 MPE::LoadCoffImage(const uint32 coffbase)
     const uint32 paddr = ReadBE32(sh + 8);
     const uint32 size = ReadBE32(sh + 16);
     const uint32 scnptr = ReadBE32(sh + 20);
-    const uint32 flags = ReadBE32(sh + 36);
+    const uint32 flags = ReadBE32(sh + 40);
 
     //same rule as LoadCoffFile: skip sections that are not loaded
     if((flags & 0x000000282) != 0 || size == 0)

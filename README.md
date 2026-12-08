@@ -812,6 +812,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Recompile a packet whose compiled code was dropped from the native code cache, instead of interpreting it until the next full flush
 - Fix The Next Tetris' audio skipping and crashes: the memory manager now records a block allocated above all existing ones (MemFree could not find it), and the program's interrupt handlers, comm receive handlers and async media callbacks now run on their own stack, so they no longer overwrite registers that compiled code keeps below r31
 - Implement the BIOS call `_MemLoadCoffX` (load a COFF image from memory); Iron Soldier 3 boot-looped without it
+- `_MemLoadCoffX` reads the flags of each section from the right field, so sections without data (bss) are no longer filled from the start of the image, and an image whose bss is larger than the file loads
 - Async media reads now progress while the program waits in `VidSync` (loading screens that poll this way no longer crawl)
 - DMA started through `odmacptr`/`mdmacptr` now raises the DMA done and ready interrupts
 - Fix the bilinear pixel width table (type 11 was missing, so types 12 and 13 used the wrong stride)
