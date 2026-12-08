@@ -687,9 +687,13 @@ void DMALinear(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32
 
     if(bRead)
     {
-      uint32* const pDest32 = intMemory;
-      nuonEnv.flashEEPROM.ReadData(baseaddr - 0xF0000000,pDest32);
-      SwapScalarBytes(pDest32);
+      //every word of the transfer (a DVD player reads its menus from the flash)
+      for(uint32 i = 0; i < length; i++)
+      {
+        uint32* const pDest32 = intMemory + i;
+        nuonEnv.flashEEPROM.ReadData(baseaddr - 0xF0000000 + (i << 2),pDest32);
+        SwapScalarBytes(pDest32);
+      }
     }
     else
     {
