@@ -329,6 +329,7 @@
     <ClCompile Include="src\MPEControlRegisters.cpp">
     </ClCompile>
     <ClCompile Include="src\asmjit_emit.cpp" />
+    <ClCompile Include="src\mpeg_hw.cpp" />
     <ClCompile Include="src\mpe_alloc.cpp">
     </ClCompile>
     <ClCompile Include="src\mpe_rom.cpp" />
@@ -430,6 +431,7 @@
     <ClInclude Include="src\memory.h" />
     <ClInclude Include="src\MemoryManager.h" />
     <ClInclude Include="src\mpe.h" />
+    <ClInclude Include="src\mpeg_hw.h" />
     <ClInclude Include="src\mpe_alloc.h" />
     <ClInclude Include="src\mpe_rom.h" />
     <ClInclude Include="src\nativecodecache.h" />

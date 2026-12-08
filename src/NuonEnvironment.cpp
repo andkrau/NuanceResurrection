@@ -20,6 +20,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <string>
+#include "mpeg_hw.h"
 
 #ifndef LIBRETRO
 // Standalone only: in the libretro core RetroArch owns audio output, retro_run
@@ -206,6 +207,7 @@ void NuonEnvironment::ResetForReload()
   for(uint32 i = 0; i < 4; i++)
     mpe[i].Reset();
   pendingCommRequests = 0;
+  MpegHW_Reset();
 
   // Re-install BIOS dispatch tables
   InitBios();
@@ -654,6 +656,8 @@ void NuonEnvironment::Init()
   kprintUpdated = false;
 
   cycleCounter = 0;
+
+  MpegHW_Reset();
 
   //Initialize the BIOS
   InitBios();
