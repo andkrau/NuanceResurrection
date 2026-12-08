@@ -42,7 +42,8 @@ The IR remote is not modelled yet (see *Not done yet*).
 
 ### Test discs
 
-Two scripts author small NTSC test discs with ffmpeg, dvdauthor, spumux and genisoimage:
+Two scripts in `tools/dvd` author small NTSC test discs with ffmpeg, dvdauthor, spumux and
+genisoimage (`make-test-dvd.sh`, `make-menu-dvd.sh`):
 a 30 s title (test pattern with a timecode, 1 kHz AC-3 tone, chapters at 0:10 and 0:20), and a
 disc with a two-button menu leading to two titles. They play from boot to end, with picture and
 sound, and the menu is driven with DOWN and A.
