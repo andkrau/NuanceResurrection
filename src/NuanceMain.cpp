@@ -1271,6 +1271,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         static uint64 last_time1 = useconds_since_start();
         static uint64 last_time2 = useconds_since_start();
         static uint64 last_time3 = useconds_since_start();
+        static uint64 last_time4 = useconds_since_start();
         const uint64 new_time = useconds_since_start();
 
         // sysTimer0 (BIOS, should always be 200Hz) //!! IS3 maybe reconfigures it though!
@@ -1292,6 +1293,19 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
           last_time1 = new_time;
         }
         } else last_time1 = new_time;
+
+        // sysTimer2 (User): the next deadline advances by the rate so that short periods keep
+        // their average rate; resynchronize when far behind
+        if (nuonEnv.timer_rate[3] > 0)
+        {
+        if (new_time >= last_time4 + nuonEnv.timer_rate[3])
+        {
+          nuonEnv.ScheduleInterrupt(INT_SYSTIMER2);
+          last_time4 += nuonEnv.timer_rate[3];
+          if (new_time - last_time4 > 50000)
+            last_time4 = new_time;
+        }
+        } else last_time4 = new_time;
 
         // vidTimer (should always be 50Hz or 60Hz)
         if (nuonEnv.timer_rate[2] > 0)
