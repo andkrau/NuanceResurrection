@@ -687,6 +687,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Bilinear DMA: implement pixel types 6 and 7 (32 bit pixels with 32 bit Z, and their Z field alone), and 16+16Z writes in every direction
 - `BiosResume` restores the boot-time MPE allocation and clears the comm receive handlers (Freefall 3050 halted after its clips)
 - Linear DMA: an other-bus external address in another MPE's memory is now accepted, and main bus DMA to an unmapped address completes without a transfer
+- Linear DMA reads from the flash at $F0000000 copy the whole transfer, not only its first word
 - Keep the data stored to the MPE instruction tag RAM, so loads from it return it
 - Windows x64: the Visual Studio project now builds the asmjit dynamic compiler (x64 builds interpreted every packet)
 - Generate the AC-3 tables of the MPE 0 data ROM, which AC-3 decoders read
