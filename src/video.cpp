@@ -1741,7 +1741,7 @@ void VidChangeBase(MPE &mpe)
 
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
   if(!base)
-    MessageBox(NULL,"VidChangeBase was called with a base parameter of 0","Invalid Video Pointer",MB_OK);
+    EmulationMessageBox("VidChangeBase was called with a base parameter of 0","Invalid Video Pointer");
 #endif
 
   {

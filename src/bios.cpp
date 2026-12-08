@@ -192,7 +192,7 @@ void UnimplementedFileHandler(MPE &mpe)
 void UnimplementedMediaHandler(MPE &mpe)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL,"This BIOS Handler does nothing","Unimplemented Media Routine",MB_OK);
+  EmulationMessageBox("This BIOS Handler does nothing","Unimplemented Media Routine");
 #endif
 }
 
@@ -204,7 +204,7 @@ void UnimplementedCacheHandler(MPE &mpe)
 void UnimplementedCommHandler(MPE &mpe)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL,"This BIOS Handler does nothing","Unimplemented Comm Routine",MB_OK);
+  EmulationMessageBox("This BIOS Handler does nothing","Unimplemented Comm Routine");
 #endif
 }
 

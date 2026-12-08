@@ -4,6 +4,7 @@
 #include <windows.h>
 #endif
 #include <objbase.h>
+#include <cstdio>
 
 #include "GLWindow.h"
 #include "audio.h"
@@ -442,7 +443,7 @@ void *NuonEnvironment::GetPointerToMemory(const uint32 mpe_idx, const uint32 add
       char textBuf[1024];
       sprintf_s(textBuf, sizeof(textBuf),"MPE%u Illegal Memory Address Operand (MAIN) %8.8X\nMPE0 pcexec: %8.8X\nMPE1 pcexec: %8.8X\nMPE2 pcexec: %8.8X\nMPE3 pcexec: %8.8X\n",
         mpe_idx, address, mpe[0].pcexec, mpe[1].pcexec, mpe[2].pcexec, mpe[3].pcexec);
-      MessageBox(NULL, textBuf, "GetPointerToMemory error", MB_OK);
+      EmulationMessageBox(textBuf, "GetPointerToMemory error");
     }
 #endif
     assert(mpe_idx < 4);
@@ -456,7 +457,7 @@ void *NuonEnvironment::GetPointerToMemory(const uint32 mpe_idx, const uint32 add
       char textBuf[1024];
       sprintf_s(textBuf, sizeof(textBuf), "Illegal Memory Address Operand (SYSTEM) %8.8X\nMPE0 pcexec: %8.8X\nMPE1 pcexec: %8.8X\nMPE2 pcexec: %8.8X\nMPE3 pcexec: %8.8X\n",
         address, mpe[0].pcexec, mpe[1].pcexec, mpe[2].pcexec, mpe[3].pcexec);
-      MessageBox(NULL, textBuf, "GetPointerToMemory error", MB_OK);
+      EmulationMessageBox(textBuf, "GetPointerToMemory error");
     }
 #endif
     return &mainBusDRAM[address & MAIN_BUS_VALID_MEMORY_MASK];
@@ -469,7 +470,7 @@ void *NuonEnvironment::GetPointerToMemory(const uint32 mpe_idx, const uint32 add
       char textBuf[1024];
       sprintf_s(textBuf, sizeof(textBuf), "Illegal Memory Address Operand (ROM_BIOS) %8.8X\nMPE0 pcexec: %8.8X\nMPE1 pcexec: %8.8X\nMPE2 pcexec: %8.8X\nMPE3 pcexec: %8.8X\n",
         address, mpe[0].pcexec, mpe[1].pcexec, mpe[2].pcexec, mpe[3].pcexec);
-      MessageBox(NULL, textBuf, "GetPointerToMemory error", MB_OK);
+      EmulationMessageBox(textBuf, "GetPointerToMemory error");
     }
 #endif
     return &systemBusDRAM[address & SYSTEM_BUS_VALID_MEMORY_MASK];
@@ -493,7 +494,7 @@ void *NuonEnvironment::GetPointerToSystemMemory(const uint32 address, const bool
     {
       char textBuf[1024];
       sprintf_s(textBuf,sizeof(textBuf),"Illegal Memory Address Operand (SYSTEM) %8.8X\n",address);
-      MessageBox(NULL, textBuf, "GetPointerToSystemMemory error", MB_OK);
+      EmulationMessageBox(textBuf, "GetPointerToSystemMemory error");
     }
 #endif
     return &mainBusDRAM[address & MAIN_BUS_VALID_MEMORY_MASK];
@@ -619,6 +620,8 @@ void NuonEnvironment::Init()
   //mpe[3].mpeEndAddress = 0x21FFFFFF;
 
   bProcessorStartStopChange = false;
+  bStopOnEmulationError = false;
+  bEmulationErrorStop = false;
   pendingCommRequests = 0;
 
   memset(&structMainDisplay,0,sizeof(VidDisplay));
@@ -1539,3 +1542,26 @@ bool ControllerButtonMapping::fromString(char* strIn, ControllerButtonMapping* m
 
   return true;
 }
+
+#ifdef ENABLE_EMULATION_MESSAGEBOXES
+extern NuonEnvironment nuonEnv;
+
+void EmulationMessageBox(const char* text, const char* caption)
+{
+  if(!nuonEnv.bStopOnEmulationError)
+  {
+    MessageBox(NULL, text, caption, MB_OK);
+    return;
+  }
+
+  //emulation stops once this message is closed, so further errors raised
+  //before that happens are not shown
+  if(nuonEnv.bEmulationErrorStop)
+    return;
+
+  char msg[1024];
+  snprintf(msg, sizeof(msg), "%s\n\nEmulation has been stopped. Press Run to continue.", text ? text : "");
+  MessageBox(NULL, msg, caption, MB_OK);
+  nuonEnv.bEmulationErrorStop = true;
+}
+#endif

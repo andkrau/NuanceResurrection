@@ -1,4 +1,5 @@
 #include "basetypes.h"
+#include <cstdio>
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -610,7 +611,10 @@ constexpr BilinearDMAHandler BilinearDMAHandlers[] =
 void UnimplementedBilinearDMAHandler(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-  MessageBox(NULL, "UnimplementedBilinearDMAHandler", "Error", MB_OK);
+  char msg[256];
+  snprintf(msg, sizeof(msg), "UnimplementedBilinearDMAHandler\nMPE%u pc $%8.8X\nflags $%8.8X (pixel type %u, %s)\nbase $%8.8X xinfo $%8.8X yinfo $%8.8X intaddr $%8.8X",
+    mpe.mpeIndex, mpe.pcexec, flags, (flags >> 4) & 0xFu, (flags & (1u << 13)) ? "read" : "write", baseaddr, xinfo, yinfo, intaddr);
+  EmulationMessageBox(msg, "Error");
 #endif
   return;
 }
@@ -1049,7 +1053,7 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
   {
     case 0:
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-      MessageBox(NULL,"whichRoutine>>4 not found","DMABiLinear Error",MB_OK);
+      EmulationMessageBox("whichRoutine>>4 not found","DMABiLinear Error");
 #endif
       //whichRoutine = 0;
       return;
@@ -1119,7 +1123,7 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
       break;
     default:
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-      MessageBox(NULL,"whichRoutine>>4 not found","DMABiLinear Error",MB_OK);
+      EmulationMessageBox("whichRoutine>>4 not found","DMABiLinear Error");
 #endif
       //whichRoutine = 0;
       return;
@@ -1132,7 +1136,7 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
   if(bChain)
   {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-    MessageBox(NULL,"Chained DMA not supported","DMABiLinear Error",MB_OK);
+    EmulationMessageBox("Chained DMA not supported","DMABiLinear Error");
 #endif
     return;
   }
@@ -1343,7 +1347,7 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
   {
     char msgBuf[512];
     sprintf_s(msgBuf, sizeof(msgBuf), "sdramBase is out of range on MPE%u: 0x%lx\n",mpe.mpeIndex,sdramBase);
-    MessageBox(NULL,msgBuf,"DMABiLinear error",MB_OK);
+    EmulationMessageBox(msgBuf,"DMABiLinear error");
   }
   //else
   //{
@@ -1752,7 +1756,7 @@ void DMADo(MPE &mpe)
       }
       default:
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-        MessageBox(NULL, "(dmaflags >> 14) & 0x03U not found", "DMADo Error", MB_OK);
+        EmulationMessageBox("(dmaflags >> 14) & 0x03U not found", "DMADo Error");
 #endif
         return;
     }

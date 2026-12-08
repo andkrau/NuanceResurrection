@@ -135,7 +135,7 @@ bool NativeCodeCache::ReleaseBuffer(NativeCodeCacheEntryPoint entryPoint, uint32
   if (!VirtualProtect(entryPoint, newUsedBytes, PAGE_EXECUTE_READ, &oldProtect) || oldProtect != PAGE_READWRITE) //!! pages are f.e. 64k wide, so this does not work
   {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-    MessageBox(NULL, "VirtualProtect failed", "VirtualProtect failed", MB_OK);
+    EmulationMessageBox("VirtualProtect failed", "VirtualProtect failed");
 #endif
   }*/
   // entryPoint is a function pointer and the shim takes void*
@@ -161,7 +161,7 @@ void NativeCodeCache::Flush()
   if (!VirtualProtect(pEmitLoc, numBytes, PAGE_READWRITE, &oldProtect)) //!! pages are f.e. 64k wide, so this does not work
   {
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
-    MessageBox(NULL, "VirtualProtect failed", "VirtualProtect failed", MB_OK);
+    EmulationMessageBox("VirtualProtect failed", "VirtualProtect failed");
 #endif
   }*/
   FlushInstructionCache(GetCurrentProcess(), pEmitLoc, usedBytes); //!! should not be necessary, as each code block is flushed independently below in ReleaseBuffer(), but do it in case that ReleaseBuffer() is not the only thing called after emitting code
