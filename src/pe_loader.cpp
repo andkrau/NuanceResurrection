@@ -1,10 +1,12 @@
 #include "basetypes.h"
 #include <cstdio>
+#include <algorithm>
 #include <cstdlib>
 #include <cstdarg>
 #include <cctype>
 #include <cstring>
 #include <string>
+#include <vector>
 #include "pe_loader.h"
 #include "archive.h"
 #include "Bios.h"
@@ -31,6 +33,8 @@
 #include "audio.h"
 #include "timer.h"
 #include "video.h"
+
+extern uint32 vdgCLUT[];
 
 extern NuonEnvironment nuonEnv;
 extern std::string g_ISOPath; // disc image (2048 byte sectors) the program was loaded from
@@ -222,17 +226,71 @@ uint32 vdgOsdVstart;
 uint32 vdgOsdVend;
 
 // The DMA controller ($47) fetches the display channels' pixels. Long words with bits 30 and 31
-// clear write its registers: bits 28-29 select the channel (0 main, 1 OSD, 3 the DVD
-// subpicture), bits 24-27 the register, bits 0-23 the data. Register 0 is the channel's base
-// address in units of 128 bytes; register 2 is the main channel's second base (the chroma map
-// of an MPEG frame).
+// clear write its registers: bits 28-29 select the channel (0 main, 1 OSD, 2 the DVD
+// subpicture, 3 its highlight), bits 24-27 the register, bits 0-23 the data. Register 0 is the
+// channel's base address in units of 128 bytes; register 2 is the main channel's second base
+// (the chroma map of an MPEG frame).
 constexpr uint32 DMAC_MAIN = 0;
 constexpr uint32 DMAC_OSD = 1;
+constexpr uint32 DMAC_SP = 2;
+constexpr uint32 DMAC_HIGHLIGHT = 3;
 constexpr uint32 DMAC_BASE = 0;
 constexpr uint32 DMAC_BASE2 = 2;
+constexpr uint32 DMAC_OFFSET = 0xB;
 uint32 dmacMainBase;
 uint32 dmacMainBase2;
 uint32 dmacOsdBase;
+uint32 dmacSpBase;
+uint32 dmacHighlightBase;
+
+// DVD subpicture (SP). The VDG decodes a subpicture's run-length coded pixels itself (DVD
+// subpicture format, 2 bits a pixel), fetched by DMA channel 2 from the PE's SP track buffer.
+// In each field the PE sets the field's first line of data and the display area; the address is
+// split over DMA channel 2's base (bits 8-31), its register $B bits 14-17 (address bits 4-7) and
+// VDG register $2E bits 4-7 (address bits 0-3). The SP's colours and contrasts select from CLUT
+// entries $F0-$FF (the program chain's palette) and their opacity. A menu button's highlight is
+// a band of lines (VDG $34-$35) in which a highlight entry from DMA channel 3 (address bits 4-7 in
+// its register $B, bits 0-3 in VDG $2E bits 9-12) gives other colours and contrasts from one x
+// to another: contrast, colour, first x, x after the last, 16 bits each. VDG $33 counts its long
+// words. The PE writes the band's registers at the band's first line, so each field's bands are
+// kept as they arrive, and a field is shown once the PE starts the next field of its parity.
+// Vertical ends are the line after the last; the horizontal end is 1 quarter pixel after the
+// last pixel's start.
+constexpr uint32 VDG2_SP_CTRL = 0x04;       // bit 18: subpicture on
+constexpr uint32 VDG_SP_ENABLE = 0x40000;
+constexpr uint32 VDG2_MAIN_HSTART = 0x0D;
+constexpr uint32 VDG2_SP_ADDRESS = 0x2E;
+constexpr uint32 VDG2_SP_HSTART = 0x2F;     // quarter pixels, as the main channel's
+constexpr uint32 VDG2_SP_HEND = 0x30;
+constexpr uint32 VDG2_SP_VSTART = 0x31;     // lines of a field
+constexpr uint32 VDG2_SP_VEND = 0x32;      // line after the last
+constexpr uint32 VDG2_HL_LONGS = 0x33;
+constexpr uint32 VDG2_HL_VSTART = 0x34;
+constexpr uint32 VDG2_HL_VEND = 0x35;      // line after the last
+constexpr uint32 VDG2_SP_COLOR = 0x36;      // colour of pixel values 3, 2, 1, 0 (4 bits each)
+constexpr uint32 VDG2_SP_CONTRAST = 0x37;   // their contrast, 0 transparent to 15 opaque
+constexpr uint32 SP_CLUT_FIRST = 0xF0;
+constexpr uint32 SP_BUFFER_SIZE = 0xD000;   // the PE's SP track buffers (the largest SP unit fits)
+constexpr uint32 SP_WIDTH = 720;
+constexpr uint32 SP_HEIGHT = 480;
+uint32 vdgRegs2[64];   // mode 2 registers as written
+struct SpHighlight
+{
+  uint32 vstart, vend;
+  uint32 entries;
+  uint16 entry[4][4]; // contrast, colour, first x, x after the last
+};
+struct SpField
+{
+  bool bValid;
+  uint32 address;      // first line's data
+  uint32 hstart, hend, vstart, vend;
+  uint32 color, contrast;
+  std::vector<SpHighlight> highlights;
+} spField[2],          // top and bottom field as the PE sets them up
+  spShown[2];          // the last complete ones
+std::vector<uint32> spPixels[2]; // composed OSD and SP, shown alternately
+uint32 spPixelsShown;
 bool bDisplayFrameKnown; // the PE image is the one PE_DISPLAY_FRAME belongs to
 bool bDisplayTaken;      // the PE has enabled the main display: it drives the display from then on
 uint64 displayField;     // field of the last display update
@@ -589,6 +647,14 @@ uint8* MPE3Local(const uint32 address)
   return (uint8*)nuonEnv.GetPointerToMemory(3, address, false);
 }
 
+// size bytes of main bus memory at address, or nullptr outside it
+const uint8* MainBus(const uint32 address, const uint32 size)
+{
+  if(address < MAIN_BUS_BASE || address - MAIN_BUS_BASE > MAIN_BUS_SIZE - size)
+    return nullptr;
+  return &nuonEnv.mainBusDRAM[address - MAIN_BUS_BASE];
+}
+
 uint32 Read32(const uint32 address)
 {
   //system bus, other bus or MPE3 local memory
@@ -688,6 +754,8 @@ void SetVideoInterruptLine(const uint32 line)
 
 void SetVDGRegister(const uint32 reg, const uint32 data, const bool bMode2)
 {
+  if(bMode2)
+    vdgRegs2[reg & 0x3FU] = data;
   if(bMode2 && (reg == VDG2_CTRL1))
     vdgCtrl1 = data;
   else if(bMode2 && (reg == VDG2_OSD_HSTART))
@@ -717,6 +785,153 @@ void SetDMACRegister(const uint32 command)
     dmacMainBase2 = data;
   else if(channel == DMAC_OSD && reg == DMAC_BASE)
     dmacOsdBase = data;
+  else if(channel == DMAC_SP && reg == DMAC_BASE)
+    dmacSpBase = data;
+  else if(channel == DMAC_HIGHLIGHT && reg == DMAC_BASE)
+    dmacHighlightBase = data;
+  else if((channel == DMAC_SP || channel == DMAC_HIGHLIGHT) && reg == DMAC_OFFSET)
+  {
+    //the last of the PE's writes for the field's SP, or for a highlight band
+    SpField& field = spField[((videoLine % VIDEO_LINES) >= (VIDEO_LINES >> 1)) ? 1 : 0];
+    if(channel == DMAC_SP)
+    {
+      spShown[&field - spField] = field;
+      field.bValid = true;
+      field.address = ((dmacSpBase << 7) & ~0xFFU) | (((data >> 14) & 0xFU) << 4) | ((vdgRegs2[VDG2_SP_ADDRESS] >> 4) & 0xFU);
+      field.hstart = vdgRegs2[VDG2_SP_HSTART];
+      field.hend = vdgRegs2[VDG2_SP_HEND];
+      field.vstart = vdgRegs2[VDG2_SP_VSTART];
+      field.vend = vdgRegs2[VDG2_SP_VEND];
+      field.color = vdgRegs2[VDG2_SP_COLOR];
+      field.contrast = vdgRegs2[VDG2_SP_CONTRAST];
+      field.highlights.clear();
+    }
+    else
+    {
+      const uint32 address = ((dmacHighlightBase << 7) & ~0xFFU) | (((data >> 14) & 0xFU) << 4) | ((vdgRegs2[VDG2_SP_ADDRESS] >> 9) & 0xFU);
+      SpHighlight hl;
+      hl.vstart = vdgRegs2[VDG2_HL_VSTART];
+      hl.vend = vdgRegs2[VDG2_HL_VEND];
+      hl.entries = std::min(vdgRegs2[VDG2_HL_LONGS] >> 1, 4U);
+      const uint8* const p = MainBus(address, hl.entries * 8);
+      if(!p)
+        hl.entries = 0;
+      for(uint32 i = 0; i < hl.entries; i++)
+        for(uint32 j = 0; j < 4; j++)
+          hl.entry[i][j] = (uint16)((p[i * 8 + j * 2] << 8) | p[i * 8 + j * 2 + 1]);
+      if(hl.entries && (hl.vend > hl.vstart) && (field.highlights.size() < 16))
+        field.highlights.push_back(hl);
+    }
+  }
+}
+
+// Draws a field's subpicture into pixels (SP_WIDTH x SP_HEIGHT NUON 32-bit pixels), below what is
+// there already.
+void DrawSpField(const SpField& field, const uint32 bottom, uint32* const pixels)
+{
+  const uint32 mainHstart = vdgRegs2[VDG2_MAIN_HSTART];
+  if(!field.bValid || (field.hstart < mainHstart) || (field.hend <= field.hstart) || (field.vstart < vdgPixVstart) || (field.vend < field.vstart))
+    return;
+  const uint8* const data = MainBus(field.address, 4);
+  if(!data)
+    return;
+  const uint32 maxNibbles = std::min(SP_BUFFER_SIZE, MAIN_BUS_BASE + MAIN_BUS_SIZE - field.address) << 1;
+
+  const uint32 x0 = (field.hstart - mainHstart) >> 2;
+  const uint32 width = ((field.hend - field.hstart - 1) >> 2) + 1;
+  uint32 nibble = 0;
+  for(uint32 line = field.vstart; line < field.vend; line++)
+  {
+    const uint32 y = ((line - vdgPixVstart) << 1) + bottom;
+    if(y >= SP_HEIGHT || nibble >= maxNibbles)
+      return;
+
+    //colours and contrasts at each x on this line
+    const SpHighlight* hl = nullptr;
+    for(const SpHighlight& h : field.highlights)
+      if(line >= h.vstart && line < h.vend)
+        hl = &h;
+
+    uint32* const row = pixels + y * SP_WIDTH;
+    uint32 x = 0;
+    while(x < width)
+    {
+      //run lengths: 1 to 3 (1 nibble), 4 to 15 (2), 16 to 63 (3), 64 to 255 (4); 0 to the
+      //end of the line
+      uint32 code = 0;
+      uint32 digits = 0;
+      do
+      {
+        if(nibble >= maxNibbles)
+          return;
+        code = (code << 4) | ((data[nibble >> 1] >> ((nibble & 1) ? 0 : 4)) & 0xFU);
+        nibble++;
+        digits++;
+      } while(digits < 4 && code < (1U << (2 * digits)));
+      uint32 run = code >> 2;
+      if(run == 0)
+        run = width - x;
+      run = std::min(run, width - x);
+      const uint32 value = code & 3;
+      for(uint32 i = 0; i < run; i++, x++)
+      {
+        const uint32 sx = x0 + x;
+        if(sx >= SP_WIDTH)
+          continue;
+        uint32 color = field.color;
+        uint32 contrast = field.contrast;
+        if(hl)
+          for(uint32 e = 0; e < hl->entries; e++)
+            if(sx >= hl->entry[e][2] && sx < hl->entry[e][3])
+            {
+              contrast = hl->entry[e][0];
+              color = hl->entry[e][1];
+            }
+        const uint32 k = (contrast >> (value << 2)) & 0xFU;
+        if(k == 0 || row[sx])
+          continue;
+        //CLUT entries hold Y, Cr, Cb, A in memory order, as a 32-bit pixel; A is transparency
+        uint8* const pixel = (uint8*)&row[sx];
+        memcpy(pixel, &vdgCLUT[SP_CLUT_FIRST + ((color >> (value << 2)) & 0xFU)], 3);
+        pixel[3] = (uint8)(255 - (((k + 1) * 255) >> 4));
+      }
+    }
+    //lines start on a byte
+    nibble = (nibble + 1) & ~1U;
+  }
+}
+
+// Composes the OSD (4-bit or 8-bit CLUT pixels) and the subpicture below it; false if the OSD
+// cannot be drawn this way.
+bool ComposeSp(const uint32 osdBase, const uint32 osdWidth, const uint32 osdHeight, const uint32 osdPixType, uint32* const pixels)
+{
+  memset(pixels, 0, SP_WIDTH * SP_HEIGHT * sizeof(uint32));
+  if(osdBase)
+  {
+    if(osdPixType != 1 && osdPixType != 3)
+      return false;
+    const uint32 bytes = (osdPixType == 1) ? ((osdWidth + 1) >> 1) : osdWidth;
+    const uint8* const osd = MainBus(osdBase, bytes * osdHeight);
+    if(!osd)
+      return false;
+    const uint32 x0 = (vdgOsdHstart > vdgRegs2[VDG2_MAIN_HSTART]) ? ((vdgOsdHstart - vdgRegs2[VDG2_MAIN_HSTART]) >> 2) : 0;
+    const uint32 y0 = (vdgOsdVstart > vdgPixVstart) ? ((vdgOsdVstart - vdgPixVstart) << 1) : 0;
+    for(uint32 y = 0; y < osdHeight && y0 + y < SP_HEIGHT; y++)
+      for(uint32 x = 0; x < osdWidth && x0 + x < SP_WIDTH; x++)
+      {
+        const uint8 b = osd[y * bytes + ((osdPixType == 1) ? (x >> 1) : x)];
+        const uint32 index = (osdPixType == 1) ? ((x & 1) ? (b & 0xFU) : (b >> 4)) : b;
+        //Y, Cr, Cb of 0 is transparent
+        const uint32 c = vdgCLUT[index];
+        uint8 ycrcb[4];
+        memcpy(ycrcb, &c, 4);
+        if(ycrcb[0] | ycrcb[1] | ycrcb[2])
+          pixels[(y0 + y) * SP_WIDTH + x0 + x] = c;
+      }
+  }
+  DrawSpField(spShown[0], 0, pixels);
+  DrawSpField(spShown[1], 1, pixels);
+  return true;
 }
 
 //the OSD channel the PE has set up, or none
@@ -740,6 +955,20 @@ void UpdateOsd()
   const uint32 base = dmacOsdBase << 7;
   const bool bOsd = (vdgCtrl1 & VDG_CTRL1_OSD_ENABLE) && base && width && height &&
     (width <= ALLOCATED_TEXTURE_WIDTH) && (height <= ALLOCATED_TEXTURE_HEIGHT);
+  if(!(vdgRegs2[VDG2_SP_CTRL] & VDG_SP_ENABLE))
+    for(uint32 i = 0; i < 2; i++)
+      spField[i].bValid = spShown[i].bValid = false;
+  else if(spShown[0].bValid || spShown[1].bValid)
+  {
+    std::vector<uint32>& pixels = spPixels[spPixelsShown ^ 1];
+    pixels.resize(SP_WIDTH * SP_HEIGHT);
+    if(ComposeSp(bOsd ? base : 0, width, height, pixType, pixels.data()))
+    {
+      spPixelsShown ^= 1;
+      VidShowPresentationOverlay(0, SP_WIDTH, SP_HEIGHT, 4, pixels.data());
+      return;
+    }
+  }
   VidShowPresentationOverlay(bOsd ? base : 0, width, height, pixType);
 }
 
@@ -940,6 +1169,15 @@ void PE_Load(MPE &mpe)
   dmacMainBase = 0;
   dmacMainBase2 = 0;
   dmacOsdBase = 0;
+  dmacSpBase = 0;
+  dmacHighlightBase = 0;
+  memset(vdgRegs2, 0, sizeof(vdgRegs2));
+  for(uint32 i = 0; i < 2; i++)
+  {
+    spField[i].bValid = spShown[i].bValid = false;
+    spField[i].highlights.clear();
+    spShown[i].highlights.clear();
+  }
   bDisplayTaken = false;
   displayField = ~0ull;
   cdiConfig = 0;

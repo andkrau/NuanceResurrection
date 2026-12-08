@@ -108,8 +108,10 @@ void VidSetCLUTRange(MPE &mpe);
 // channel shows what VidShowPresentationOverlay sets. VidEndPresentation brings back the
 // program's channels, unless the program has called VidConfig in the meantime.
 void VidShowPresentationFrame(uint32 base, uint32 width, uint32 height, bool bInterlaced);
-// The presentation's OSD channel, NUON pixel type pixType (base 0: no OSD)
-void VidShowPresentationOverlay(uint32 base, uint32 width, uint32 height, uint32 pixType);
+// The presentation's OSD channel, NUON pixel type pixType (base 0: no OSD). With pixels, the
+// channel shows those instead: width x height 32-bit pixels (pixel type 4) in host memory, which
+// the caller keeps until the next call.
+void VidShowPresentationOverlay(uint32 base, uint32 width, uint32 height, uint32 pixType, const uint32* pixels = nullptr);
 void VidEndPresentation();
 void InitializeColorSpaceTables();
 void RenderVideo(int width, int height);

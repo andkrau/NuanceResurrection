@@ -28,6 +28,7 @@ std::mutex gfx_lock;
 vidTexInfo videoTexInfo;
 
 uint32 vdgCLUT[256];
+static const uint8* presentationOverlayPixels; // a presentation's overlay in host memory, or nullptr
 
 bool bMainChannelActive = false;
 bool bOverlayChannelActive = false;
@@ -931,7 +932,9 @@ process_overlay_buffer:
     }
 
     const uint8* ptrNuonFrameBuffer;
-    if(pixType != 1)
+    if(presentationOverlayPixels)
+      ptrNuonFrameBuffer = presentationOverlayPixels;
+    else if(pixType != 1)
     {
       ptrNuonFrameBuffer =
         (uint8 *)(nuonEnv.GetPointerToSystemMemory((uint32)structOverlayChannel.base + (((structOverlayChannel.src_yoff * ChannelStride(structOverlayChannel)) + structOverlayChannel.src_xoff) << pixWidthShift)));
@@ -1250,9 +1253,10 @@ void VidShowPresentationFrame(const uint32 base, const uint32 width, const uint3
   SetChannelsChanged(bLayout);
 }
 
-void VidShowPresentationOverlay(const uint32 base, const uint32 width, const uint32 height, const uint32 pixType)
+void VidShowPresentationOverlay(const uint32 base, const uint32 width, const uint32 height, const uint32 pixType, const uint32* const pixels)
 {
-  const bool bActive = (base != 0);
+  presentationOverlayPixels = (const uint8*)pixels;
+  const bool bActive = (base != 0) || pixels;
   VidChannel channel;
   memset(&channel, 0, sizeof(channel));
   channel.dmaflags = (int32)(pixType << 4);
@@ -1283,6 +1287,7 @@ void VidEndPresentation()
   if(!bPresentation)
     return;
   bPresentation = false;
+  presentationOverlayPixels = nullptr;
 
   structMainChannelPrev = structMainChannel;
   structMainChannel = presentationMainChannel;
@@ -1298,6 +1303,7 @@ void VidConfig(MPE &mpe)
 {
   //the program sets up the display itself: a presentation that drove it has no state to restore
   bPresentation = false;
+  presentationOverlayPixels = nullptr;
 
   const uint32 display_addr = mpe.regs[0];
   const uint32 main = mpe.regs[1];
