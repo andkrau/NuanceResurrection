@@ -589,6 +589,7 @@ public:
   bool LoadCoffFile(const char * const filename, bool bSetEntryPoint = true, int handle = -1);
   uint32 LoadCoffImage(const uint32 coffbase);
   bool LoadNuonRomFile(const char * const filename);
+  uint32 LoadCoffBuffer(const uint8 * const image, const uint32 imageSize);
 };
 
 #endif

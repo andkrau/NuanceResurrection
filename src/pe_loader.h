@@ -57,5 +57,8 @@ void PE_SetDiscFile(const std::string& file);
 // own navigation data (relative to that clip): on a disc that lands before the file, where there
 // is no video, and the presentation ends. With the file at sector 0 it would land in another clip.
 constexpr uint32 PE_DISC_FILE_SECTOR = 0x30400;
+// A whole DVD image: its sector 0 is disc sector $30000, the start of the data area, and the
+// drive reads the control data zone of the lead-in as a pressed DVD-ROM has it
+void PE_SetDiscImage(const std::string& file);
 
 #endif

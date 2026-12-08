@@ -104,10 +104,12 @@ void VidChangeBase(MPE &mpe);
 void VidSetBorderColor(MPE &mpe);
 void VidSetCLUTRange(MPE &mpe);
 // Display driven by the presentation engine instead of VidConfig: the main channel shows an
-// MPEG (pixel type 0) frame buffer of width x height, or nothing if base is 0, and the overlay
-// channel is off. VidEndPresentation brings back the program's channels, unless the program
-// has called VidConfig in the meantime.
+// MPEG (pixel type 0) frame buffer of width x height, or nothing if base is 0. The overlay
+// channel shows what VidShowPresentationOverlay sets. VidEndPresentation brings back the
+// program's channels, unless the program has called VidConfig in the meantime.
 void VidShowPresentationFrame(uint32 base, uint32 width, uint32 height, bool bInterlaced);
+// The presentation's OSD channel, NUON pixel type pixType (base 0: no OSD)
+void VidShowPresentationOverlay(uint32 base, uint32 width, uint32 height, uint32 pixType);
 void VidEndPresentation();
 void InitializeColorSpaceTables();
 void RenderVideo(int width, int height);

@@ -1,5 +1,7 @@
 #include "archive.h"
 #include "iso9660.h"
+#include "NuonEnvironment.h"
+#include "player_rom.h"
 
 #include <cstdio>
 #include <cstring>
@@ -36,6 +38,7 @@
 // MediaRead() reads runtime data files directly from the ISO via this
 extern std::string g_ISOPath;
 extern std::string g_ISOPrefix;
+extern NuonEnvironment nuonEnv;
 
 namespace {
 
@@ -123,7 +126,16 @@ std::string ExtractIsoBootAndArmDataReads(const char* isoPath, const std::string
   }
 
   if (!foundPath) {
+    // A video disc: the DVD player's firmware ROM, if one is configured, plays it
+    const std::string& rom = nuonEnv.playerROMFile;
+    const bool bVideo = reader.findFile("VIDEO_TS/VIDEO_TS.IFO", lba, fsize);
     reader.close();
+    if (bVideo && !rom.empty() && PlayerROM_IsImage(rom.c_str())) {
+      g_ISOPath   = isoPath;
+      g_ISOPrefix = "VIDEO_TS";
+      PlayerROM_SetDisc(isoPath);
+      return rom;
+    }
     return std::string();
   }
 
@@ -531,6 +543,7 @@ std::string ResolveGameFile(const char* inputPath)
 {
   if (!inputPath || !*inputPath) return std::string();
   const std::string input(inputPath);
+  PlayerROM_SetDisc(std::string()); // a video disc sets it again
 
   // CHD: decompress to a temp ISO with the vendored libchdr and then handle
   // the produced ISO exactly like a regular ISO input. Same code path on

@@ -95,7 +95,14 @@ public:
   void LoadFromFile(const char * const fileName);
   void SaveToFile(const char * const fileName);
 
+  //A DVD player's firmware image (player_rom.h) in the flash instead of the saved contents.
+  //The saved contents are set aside: they are what the save file is read into and written
+  //from, and they come back with EndImage.
+  void ShowImage(const uint8 * const image);
+  void EndImage();
+
 private:
+  uint8 *savedContents = nullptr;
   char saveFileName[1024] = {};
   uint32 eepromSize;
   uint8 eeprom[DEFAULT_EEPROM_SIZE];

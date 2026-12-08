@@ -1164,6 +1164,12 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
   fprintf_s(configFile, "[AlwaysOnTop]\n");
   fprintf_s(configFile, "%s\n\n", bAlwaysOnTop ? "Enabled" : "Disabled");
 
+  if (!playerROMFile.empty())
+  {
+    fprintf_s(configFile, "[PlayerROM]\n");
+    fprintf_s(configFile, "%s\n\n", playerROMFile.c_str());
+  }
+
   if (debugLogFileName)
   {
     fprintf_s(configFile, "[DebugLogFile]\n");
@@ -1429,6 +1435,12 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           tokenType = ReadConfigLine(configFile,line);
           ReplaceNewline(line, 0, 1024);
           bAlwaysOnTop = !_stricmp(line,"Enabled");
+        }
+        else if (_strnicmp(&line[1],"PlayerROM]",sizeof("PlayerROM]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          playerROMFile = line;
         }
         else if (_strnicmp(&line[1],"DebugLogFile]",sizeof("DebugLogFile]")) == 0)
         {

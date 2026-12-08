@@ -1234,7 +1234,7 @@ void VidShowPresentationFrame(const uint32 base, const uint32 width, const uint3
   channel.src_width = (int32)width;
   channel.src_height = (int32)height;
 
-  const bool bLayout = (bMainChannelActive != bActive) || bOverlayChannelActive ||
+  const bool bLayout = (bMainChannelActive != bActive) ||
     (bActive && ((channel.dmaflags != structMainChannel.dmaflags) || (memcmp(&channel.dest_xoff, &structMainChannel.dest_xoff, 8*sizeof(int32) + 4*sizeof(uint8)) != 0)));
   if(!bLayout && (!bActive || (channel.base == structMainChannel.base)))
     return;
@@ -1245,9 +1245,36 @@ void VidShowPresentationFrame(const uint32 base, const uint32 width, const uint3
     structMainChannel = channel;
   }
   bMainChannelActive = bActive;
-  bOverlayChannelActive = false;
   channelStatePrev = channelState;
-  channelState = bActive ? CHANNELSTATE_MAIN_ACTIVE : 0;
+  channelState = (channelState & CHANNELSTATE_OVERLAY_ACTIVE) | (bActive ? CHANNELSTATE_MAIN_ACTIVE : 0);
+  SetChannelsChanged(bLayout);
+}
+
+void VidShowPresentationOverlay(const uint32 base, const uint32 width, const uint32 height, const uint32 pixType)
+{
+  const bool bActive = (base != 0);
+  VidChannel channel;
+  memset(&channel, 0, sizeof(channel));
+  channel.dmaflags = (int32)(pixType << 4);
+  channel.base = (int32)base;
+  channel.dest_width = structMainDisplay.dispwidth;
+  channel.dest_height = structMainDisplay.dispheight;
+  channel.src_width = (int32)width;
+  channel.src_height = (int32)height;
+
+  const bool bLayout = (bOverlayChannelActive != bActive) ||
+    (bActive && ((channel.dmaflags != structOverlayChannel.dmaflags) || (memcmp(&channel.dest_xoff, &structOverlayChannel.dest_xoff, 8*sizeof(int32) + 4*sizeof(uint8)) != 0)));
+  if(!bLayout && (!bActive || (channel.base == structOverlayChannel.base)))
+    return;
+
+  if(bActive)
+  {
+    structOverlayChannelPrev = structOverlayChannel;
+    structOverlayChannel = channel;
+  }
+  bOverlayChannelActive = bActive;
+  channelStatePrev = channelState;
+  channelState = (channelState & CHANNELSTATE_MAIN_ACTIVE) | (bActive ? CHANNELSTATE_OVERLAY_ACTIVE : 0);
   SetChannelsChanged(bLayout);
 }
 
