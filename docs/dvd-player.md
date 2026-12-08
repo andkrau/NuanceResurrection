@@ -63,6 +63,10 @@ The remote's arrow keys are the controller's D-pad.
 
 ### Test discs
 
+The Blender Foundation's Sintel DVD (Creative Commons Attribution; `Sintel_NTSC.iso` of the
+`sintel-dvd` item on archive.org) is a commercially mastered disc to test with: it boots to the
+licence screen and the motion menu, plays the film letterboxed, and takes the remote's keys.
+
 Two scripts in `tools/dvd` author small NTSC test discs with ffmpeg, ImageMagick, dvdauthor,
 spumux and genisoimage (`make-test-dvd.sh`, `make-menu-dvd.sh`):
 a 30 s title (test pattern with a timecode, 1 kHz AC-3 tone, chapters at 0:10 and 0:20), and a
@@ -233,9 +237,12 @@ and the DMA controller (`$47`).
   (0 main, 1 OSD, 2 subpicture, 3 subpicture highlight), bits 24-27 the register, bits 0-23 the
   data. Register 0 is the channel's base in units of 128 bytes, register 2
   the main channel's chroma map. MPEG frames rotate through five buffers (`$40521000`-`$4071C000`,
-  chroma at luma + `$54600`). During playback the PE also rewrites main channel registers 8, 9, `$A`
-  and `$C` about 200 times a field, a line offset in `$A` stepping by 2 (not modelled; the whole
-  frame is shown).
+  chroma at luma + `$54600`, given in register 2). Register `$D` is the vertical step: lines of the
+  frame fetched for each line shown, in units of 1/`$4000` (bit 0 a flag; `$4001` for a 4:3
+  picture). A 16:9 picture on a 4:3 display is letterboxed: VDG `$13`/`$14` give a window of 180
+  lines a field from line `$35`, register `$D` is `$5555`, and the PE moves the fetch on line by
+  line (registers 8, 9, `$A` source line, `$C` interpolation phase). Nuance scales the frame into
+  the window as a whole, with black above and below.
 - The BIOS's `VidConfig` (`$8078EDB8`) builds the same register lists from `VidChannel`s, which is
   where the meanings above come from.
 - The PE keeps a list of register writes sorted by video line and sends each at its line, moving
