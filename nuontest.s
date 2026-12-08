@@ -166,7 +166,7 @@ expectedFlagsReg = r31
 
 ; Build version used by instructiontest.c's on-screen banner.
 _nuontest_version:
-    .ascii  "nuontest v205 (rz/rzi1/rzi2 bit-0 mask)"
+    .ascii  "nuontest v206 (rotated immediates over 15)"
     .dc.b   0
     .align.v
 
@@ -5056,6 +5056,41 @@ StoreResult r17
 TestResult $AAAAAAAA
 StoreResult r18
 TestResult (nf+zf)
+
+;-- and/or/eor/ftst #n, <>#m, Sk with n from 16 to 31: llama writes an
+;immediate extension of 0 before these (or #25, <>#7, r6 is
+;8800 0000 9b26 b547), which makes n unsigned instead of -16..-1.
+;The N501 DVD player's presentation engine builds its VDG register
+;writes this way.
+SetTestNumber 205
+;or: 25 rotated right by 7 = $32000000
+LoadTestReg 0, r6
+LoadFlags (nf+vf+zf)
+or #25, <>#7, r6
+StoreResult r6
+TestFlags noflags
+TestResult $32000000
+;and: 31 rotated right by 1 = $8000000F
+LoadTestReg $FFFFFFFF, r6
+LoadFlags noflags
+and #31, <>#1, r6
+StoreResult r6
+TestFlags nf
+TestResult $8000000F
+;eor: 16 rotated right by 4 = 1
+LoadTestReg 1, r6
+LoadFlags noflags
+eor #16, <>#4, r6
+StoreResult r6
+TestFlags zf
+TestResult 0
+;ftst: 20 rotated right by 2 = 5, and $A = 0
+LoadTestReg $A, r6
+LoadFlags noflags
+ftst #20, <>#2, r6
+StoreResult r6
+TestFlags zf
+TestResult $A
 
 ;NOTE: ld_sv $label/st_sv $label absolute-form coverage for
 ;Emit_LoadShortVectorAbsolute / Emit_StoreShortVectorAbsolute is

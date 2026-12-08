@@ -798,6 +798,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Optimize BDMA8 16<->32bit conversions
 - Fix bug in JIT version of BUTT instruction
 - Fix bug in JIT versions of MUL_SV... with >>svshift
+- Fix `and`, `or`, `eor` and `ftst #n, <>#m` with n from 16 to 31: llama writes an immediate extension before them, which makes n unsigned (instructiontest test 205)
 - Fix x86-64 JIT blocks without instructions returning with the host's r15 register changed (the calling code lost whatever it kept there)
 - Fix regression in Y color saturation (negative Y now 0 again, as intended)
 - Fix video channels stepping of framebuffer rows (now uses the (clamped) DMA-flags width)
