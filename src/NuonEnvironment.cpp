@@ -1384,11 +1384,13 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           tokenType = ReadConfigLine(configFile,line);
           ReplaceNewline(line, 0, 1024);
           bSpinnerInvert = !_stricmp(line,"Enabled");
+        }
         else if (_strnicmp(&line[1],"PresentationEngine]",sizeof("PresentationEngine]")) == 0)
         {
           tokenType = ReadConfigLine(configFile,line);
           ReplaceNewline(line, 0, 1024);
           presentationEngineFile = line;
+        }
         else if(_strnicmp(&line[1],"AlwaysOnTop]",sizeof("AlwaysOnTop]")) == 0)
         {
           tokenType = ReadConfigLine(configFile,line);
