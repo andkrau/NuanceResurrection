@@ -11,7 +11,7 @@ Playable.
 
 The Next Tetris
 ---------------
-Playable, very distorted music/speech.
+Playable.
 
 Merlin Racing
 -------------
@@ -39,8 +39,11 @@ Unreleased so far, but exists. Thus not tested.
 
 Freefall 3050 A.D.
 ------------------
-Unplayable.  Will require MPEG playback, and proper reloading of code, etc.
+Playable.
+The intro and story clips play only with a presentation engine image (see PresentationEngine in
+nuance.cfg); without one they are skipped. They play slower than on a NUON.
 
 Iron Soldier 3
 --------------
-Unplayable.  Will require MPEG playback, and proper reloading of code, etc.
+Playable.
+The movies play, but can be slightly choppy at the start.

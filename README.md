@@ -645,6 +645,33 @@ button on the "Set up USB game controllers" control panel widget. Note the
 buttons in the config file are indexed from zero, while the numbering in the
 control panel widget starts at 1.
 
+### Spinner
+
+Controller 1 can also report a spinner (a quadrature dial, as on an arcade cabinet), driven
+by the mouse's left and right movement, for games that support one such as Tempest 3000.
+A USB spinner that shows up as a mouse works the same way. This is Windows only for now;
+the libretro core has its own spinner core options.
+
+The spinner is off by default. Turn it on in nuance.cfg:
+
+```
+[Spinner]
+Enabled
+
+[SpinnerScale]
+1
+
+[SpinnerInvert]
+Disabled
+```
+
+- `Spinner`: `Enabled` adds the spinner to controller 1. The mouse pointer is hidden over
+  the display window, and the mouse moves the spinner while the window has the focus.
+- `SpinnerScale`: spinner steps per mouse count, above 0 and up to 64 (default 1). Raise it
+  if the spinner turns too slowly. It moves at most 8 steps per video frame.
+- `SpinnerInvert`: `Enabled` swaps the direction. By default, moving the mouse right turns
+  the spinner clockwise.
+
 ### Aries version
 
 At the moment the emulator is hardwired to assume an Aries 2 generation chip.
@@ -678,6 +705,12 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Properly report the analog stick axes: now reports -128..127 instead of -1/0/+1
 - Add `StartFullscreen`, `LockAspect4x3`, `WindowSize`, `WindowPosition` and `RememberWindow` options to nuance.cfg
 - Add `ANALOG_X` and `ANALOG_Y` to the `Controller1Mappings` in nuance.cfg, also configurable in the UI
+- Add `AlwaysOnTop` option to nuance.cfg (`Disabled` lets other windows, e.g. a debugger, cover the display window)
+- Add a spinner on controller 1, driven by the mouse's left and right movement (`Spinner`, `SpinnerScale` and `SpinnerInvert` in nuance.cfg, see Spinner); Tempest 3000 can be played with a mouse or a USB spinner
+- Emulate the MPEG decode hardware (MPE2's bitstream decoder, MPE1's VLD DMA, motion compensation and the MPEG frame display), so Iron Soldier 3 plays its movies
+- Add `PresentationEngine` option to nuance.cfg: a presentation engine image, supplied by the user, that runs when a program calls `LoadPE`; Freefall 3050 plays its intro and story clips with it
+- Implement system timer 2 (`TimerInit(2, rate)` and its interrupt); Iron Soldier 3's levels hung on a black screen without it
+- Recompile a packet whose compiled code was dropped from the native code cache, instead of interpreting it until the next full flush
 - Fix The Next Tetris' audio skipping and crashes: the memory manager now records a block allocated above all existing ones (MemFree could not find it), and the program's interrupt handlers, comm receive handlers and async media callbacks now run on their own stack, so they no longer overwrite registers that compiled code keeps below r31
 - Implement the BIOS call `_MemLoadCoffX` (load a COFF image from memory); Iron Soldier 3 boot-looped without it
 - Async media reads now progress while the program waits in `VidSync` (loading screens that poll this way no longer crawl)
