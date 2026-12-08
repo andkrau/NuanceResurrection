@@ -9,8 +9,11 @@
 #include <GL/gl.h>
 #include "GLWindow.h"
 #include "NuanceMain.h"
+#include "NuonEnvironment.h"
+#include "joystick.h"
 #include "video.h"
 
+extern NuonEnvironment nuonEnv;
 extern bool Load(const char* file);
 
 /****************************************************************************
@@ -87,6 +90,35 @@ void GLWindow::OnResize(int _width, int _height)
   }
 }
 
+void GLWindow::GetNormalGeometry(int& clientW, int& clientH, int& clientX, int& clientY) const
+{
+  RECT frame = {0, 0, 0, 0};
+  AdjustWindowRectEx(&frame, windowStyle, 0, windowExtendedStyle);
+
+  if(bFullScreen)
+  {
+    // Saved when fullscreen was entered: the window's outer top left and its client size
+    clientW = restoreWidth;
+    clientH = restoreHeight;
+    clientX = restoreX - frame.left;
+    clientY = restoreY - frame.top;
+    return;
+  }
+
+  WINDOWPLACEMENT wp;
+  wp.length = sizeof(wp);
+  GetWindowPlacement(hWnd, &wp);
+  RECT r = wp.rcNormalPosition; // workspace coordinates: relative to the monitor's work area
+  MONITORINFO mi;
+  mi.cbSize = sizeof(mi);
+  if(GetMonitorInfo(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi))
+    OffsetRect(&r, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
+  clientW = (r.right - r.left) - (frame.right - frame.left);
+  clientH = (r.bottom - r.top) - (frame.bottom - frame.top);
+  clientX = r.left - frame.left;
+  clientY = r.top - frame.top;
+}
+
 void GLWindow::ToggleFullscreen()
 {
   PostMessage(hWnd, WM_TOGGLEFULLSCREEN, 0, 0);
@@ -129,9 +161,20 @@ bool GLWindow::CreateWindowGL()
   pfd.dwVisibleMask = 0;
   pfd.dwDamageMask = 0;
 
+  if(bLockAspect)
+    clientHeight = (clientWidth * 3 + 2) / 4;
+
   RECT windowRect = {x, y, clientWidth + x, clientHeight + y};
 
   AdjustWindowRectEx(&windowRect, windowStyle, 0, windowExtendedStyle);
+  if(!MonitorFromRect(&windowRect, MONITOR_DEFAULTTONULL))
+  {
+    // A configured position that is on no monitor (e.g. one that was disconnected)
+    x = 100;
+    y = 100;
+    windowRect = {x, y, clientWidth + x, clientHeight + y};
+    AdjustWindowRectEx(&windowRect, windowStyle, 0, windowExtendedStyle);
+  }
   restoreX = x;
   restoreY = y;
   restoreWidth = windowRect.right - windowRect.left;
@@ -206,6 +249,18 @@ bool GLWindow::CreateWindowGL()
     LocalFree( lpMsgBuf );  
 
     return false;
+  }
+
+  // Spinner: relative mouse X from raw input, so movement keeps counting when
+  // the cursor reaches the edge of the screen and pointer acceleration is ignored
+  if (nuonEnv.bSpinner)
+  {
+    RAWINPUTDEVICE rid;
+    rid.usUsagePage = 0x01; // generic desktop
+    rid.usUsage = 0x02;     // mouse
+    rid.dwFlags = 0;        // only while the window has the focus
+    rid.hwndTarget = hWnd;
+    RegisterRawInputDevices(&rid, 1, sizeof(rid));
   }
 
   hDC = GetDC(hWnd);
@@ -505,6 +560,70 @@ LRESULT CALLBACK GLWindow::GLWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
       }
       break;
 
+    case WM_SIZING:
+      if(window && window->bLockAspect && !window->bFullScreen)
+      {
+        // Keep the client area 4:3: the dragged edge decides the size, the other
+        // dimension follows (height follows width when a corner is dragged)
+        RECT* const r = (RECT*)lParam;
+        RECT frame = {0, 0, 0, 0};
+        AdjustWindowRectEx(&frame, window->windowStyle, 0, window->windowExtendedStyle);
+        const int frameW = frame.right - frame.left;
+        const int frameH = frame.bottom - frame.top;
+        int cw = (r->right - r->left) - frameW;
+        int ch = (r->bottom - r->top) - frameH;
+        if(wParam == WMSZ_TOP || wParam == WMSZ_BOTTOM)
+          cw = (ch * 4 + 1) / 3;
+        else
+          ch = (cw * 3 + 2) / 4;
+
+        if(wParam == WMSZ_LEFT || wParam == WMSZ_TOPLEFT || wParam == WMSZ_BOTTOMLEFT)
+          r->left = r->right - (cw + frameW);
+        else
+          r->right = r->left + (cw + frameW);
+        if(wParam == WMSZ_TOP || wParam == WMSZ_TOPLEFT || wParam == WMSZ_TOPRIGHT)
+          r->top = r->bottom - (ch + frameH);
+        else
+          r->bottom = r->top + (ch + frameH);
+        return TRUE;
+      }
+      break;
+
+    case WM_GETMINMAXINFO:
+      // Sent before WM_CREATE, so window can still be null here
+      if(window && window->bLockAspect)
+      {
+        // Maximize to the largest 4:3 client area that fits the monitor's work area, centred.
+        // The positions are relative to the monitor's top left corner.
+        MONITORINFO mi;
+        mi.cbSize = sizeof(mi);
+        if(GetMonitorInfo(MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST), &mi))
+        {
+          MINMAXINFO* const mmi = (MINMAXINFO*)lParam;
+          RECT frame = {0, 0, 0, 0};
+          AdjustWindowRectEx(&frame, window->windowStyle, 0, window->windowExtendedStyle);
+          const int frameW = frame.right - frame.left;
+          const int frameH = frame.bottom - frame.top;
+          const int workW = mi.rcWork.right - mi.rcWork.left;
+          const int workH = mi.rcWork.bottom - mi.rcWork.top;
+          int cw = workW - frameW;
+          int ch = workH - frameH;
+          if(cw > 0 && ch > 0)
+          {
+            if(cw * 3 > ch * 4)
+              cw = (ch * 4 + 1) / 3;
+            else
+              ch = (cw * 3 + 2) / 4;
+            mmi->ptMaxSize.x = cw + frameW;
+            mmi->ptMaxSize.y = ch + frameH;
+            mmi->ptMaxPosition.x = (mi.rcWork.left - mi.rcMonitor.left) + (workW - mmi->ptMaxSize.x) / 2;
+            mmi->ptMaxPosition.y = (mi.rcWork.top - mi.rcMonitor.top) + (workH - mmi->ptMaxSize.y) / 2;
+          }
+        }
+        return 0;
+      }
+      break;
+
     case WM_SIZE:
       videoTexInfo.bUpdateDisplayList = true;   // as we need to update the display list (videoTexInfo.windowTexCoords) due to changed resolution
       videoTexInfo.bUpdateTextureStates = true; // as we need to update the uniform that holds the resolution
@@ -538,6 +657,24 @@ LRESULT CALLBACK GLWindow::GLWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
 
     case WM_KEYUP:
       if (window->inputManager) window->inputManager->keyUp(window->applyControllerState, (int16)wParam);
+      break;
+
+    case WM_INPUT:
+      {
+        RAWINPUT raw;
+        UINT size = sizeof(raw);
+        if ((GetRawInputData((HRAWINPUT)lParam, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) != (UINT)-1) &&
+            (raw.header.dwType == RIM_TYPEMOUSE) && !(raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE))
+          SpinnerAddCounts(raw.data.mouse.lLastX);
+      }
+      break;
+
+    case WM_SETCURSOR:
+      if (nuonEnv.bSpinner && (LOWORD(lParam) == HTCLIENT))
+      {
+        SetCursor(NULL); // the mouse is the spinner, so hide the pointer over the picture
+        return TRUE;
+      }
       break;
 
     case WM_PAINT:
@@ -574,7 +711,8 @@ LRESULT CALLBACK GLWindow::GLWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
         SetWindowLongPtr(window->hWnd, GWL_EXSTYLE, window->fullScreenWindowExtendedStyle);
         //if(!window->ChangeScreenResolution(window->fullScreenWidth, window->fullScreenHeight))
         //  MessageBox(HWND_DESKTOP, "Mode Switch Failed.\nRunning In Windowed Mode.", "Error", MB_OK | MB_ICONEXCLAMATION);
-        SetWindowPos(window->hWnd, HWND_TOP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_SHOWWINDOW); //!! aspect ratio of widescreens wrong for Nuon!
+        // Changing the extended style alone doesn't make the window topmost
+        SetWindowPos(window->hWnd, HWND_TOPMOST, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_SHOWWINDOW); //!! aspect ratio of widescreens wrong for Nuon!
         SetCursorPos(GetSystemMetrics(SM_CXSCREEN)/2, GetSystemMetrics(SM_CYSCREEN));
 
         while (ShowCursor(FALSE) >= 0) ;
@@ -606,7 +744,8 @@ LRESULT CALLBACK GLWindow::GLWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
         SetWindowLongPtr(window->hWnd, GWL_STYLE, window->windowStyle);
         SetWindowLongPtr(window->hWnd, GWL_EXSTYLE, window->windowExtendedStyle);
         //window->ChangeScreenResolution(0,0);
-        SetWindowPos(window->hWnd, HWND_TOP,window->x,window->y,window->width,window->height, SWP_SHOWWINDOW);
+        // Fullscreen made the window topmost; changing the extended style alone doesn't undo that
+        SetWindowPos(window->hWnd, window->bAlwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,window->x,window->y,window->width,window->height, SWP_SHOWWINDOW);
         SetCursorPos(window->x + window->width/2, window->y + window->height/2);
 
         while (ShowCursor(TRUE) < 0) ;
@@ -682,6 +821,7 @@ bool GLWindow::Create()
 void GLWindow::MessagePump()
 {
   if (inputManager) inputManager->UpdateState(applyControllerState, NULL, NULL);
+  SpinnerUpdate();
 
   if(!bUseSeparateThread)
   {

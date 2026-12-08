@@ -5,6 +5,8 @@
 #include "mpe.h"
 
 BilinearDMAHandlerProto BDMA_Type5_Write_0;
+//16+16Z writes (pixel types 9-11 and 13-14) in any direction
+BilinearDMAHandlerProto BDMA_Type5_Write_Dir;
 BilinearDMAHandlerProto BDMA_Type5_Write_1;
 BilinearDMAHandlerProto BDMA_Type5_Write_2;
 BilinearDMAHandlerProto BDMA_Type5_Write_3;

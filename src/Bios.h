@@ -46,6 +46,17 @@ struct BiosInfo {
 
 #define ISR_EXIT_HOOK_ADDRESS (0x807FFC90U)
 
+// As with the VM Labs BIOS, the level 2 handler queues comm packets and raises this level 1 interrupt, whose
+// handler calls the program's comm receive handlers (vmlabs_bios2.dis 8078a0c0, 8078a260)
+#define BIOS_COMMRECV_QUEUE_INTERRUPT (1U << 3)
+
+// bios.s calls the program's interrupt and comm receive handlers on an interrupt stack, as the VM Labs BIOS
+// does: r31 = $807ABCD0 unless r31 is on it already (bios_istack_low/high; vmlabs_bios2.dis 8078c040-8078c058)
+#define BIOS_ISR_STACK_LOW (0x807AB4D0U)
+#define BIOS_ISR_STACK_TOP (0x807ABCD0U)
+
+//BIOS comm receive queue (head and tail offsets, head first)
+#define COMMRECV_QUEUE_HEAD_ADDRESS (0x800009D0U)
 #define COMMRECV_PACKET_AVAILABLE_ADDRESS (0x807FFCE8U)
 #define ENVIRONMENT_ADDRESS (0x807FFCF0U)
 #define SCRATCH_MEM_ADDRESS (0x807FFD00U)

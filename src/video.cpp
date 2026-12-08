@@ -7,8 +7,10 @@
 #include "GLWindow.h"
 #include "Bios.h"
 #include "byteswap.h"
+#include "media.h"
 #include "mpe.h"
 #include "NuonEnvironment.h"
+#include "pe_loader.h"
 #include "NuonMemoryMap.h"
 #include "ShaderProgram.h"
 #ifdef LIBRETRO
@@ -99,6 +101,30 @@ constexpr GLint lutTextureUnit = GL_TEXTURE3;
 static bool bTexturesInitialized = false;
 static bool bShadersInstalled = false;
 static bool bSetupViewport = false;
+
+bool bVideoKeep4x3 = false;
+
+// The part of the window the picture is drawn into: all of it, or with
+// bVideoKeep4x3 the largest centred 4:3 rectangle
+static void GetVideoViewport(const int winwidth, const int winheight, int &x, int &y, int &w, int &h)
+{
+  x = 0;
+  y = 0;
+  w = winwidth;
+  h = winheight;
+  if(!bVideoKeep4x3 || winwidth <= 0 || winheight <= 0)
+    return;
+  if(winwidth * 3 > winheight * 4)      // wider than 4:3: bars left and right
+  {
+    w = (winheight * 4 + 1) / 3;
+    x = (winwidth - w) / 2;
+  }
+  else if(winwidth * 3 < winheight * 4) // taller than 4:3: bars top and bottom
+  {
+    h = (winwidth * 3 + 2) / 4;
+    y = (winheight - h) / 2;
+  }
+}
 
 static uint32 mainChannelBuffer[ALLOCATED_TEXTURE_WIDTH*ALLOCATED_TEXTURE_HEIGHT];
 static uint32 overlayChannelBuffer[ALLOCATED_TEXTURE_WIDTH*ALLOCATED_TEXTURE_HEIGHT];
@@ -193,8 +219,10 @@ void UpdateTextureStates()
   glUniform1f(uniformLoc, bMainChannelActive ? ((pixType == 2) ? 1.0f : 0.0f) : -1.0f);
   uniformLoc = glGetUniformLocation(shaderProgram.GetProgramObject(), "resy");
   glUniform1f(uniformLoc, VIDEO_HEIGHT);
+  int vx, vy, vw, vh;
+  GetVideoViewport(display.clientWidth, display.clientHeight, vx, vy, vw, vh);
   uniformLoc = glGetUniformLocation(shaderProgram.GetProgramObject(), "windowRes");
-  glUniform2f(uniformLoc, (float)display.clientWidth, (float)display.clientHeight);
+  glUniform2f(uniformLoc, (float)vw, (float)vh);
   uniformLoc = glGetUniformLocation(shaderProgram.GetProgramObject(), "scaleInternal");
   glUniform4f(uniformLoc, (float)((double)structMainChannel.src_width * (1.0 / ALLOCATED_TEXTURE_WIDTH)), (float)((double)structMainChannel.src_height * (1.0 / ALLOCATED_TEXTURE_HEIGHT)), (float)((double)structOverlayChannel.src_width * (1.0 / ALLOCATED_TEXTURE_WIDTH)), (float)((double)structOverlayChannel.src_height * (1.0 / ALLOCATED_TEXTURE_HEIGHT)));
   }
@@ -333,6 +361,20 @@ void UpdateTextureStates()
 
 void UpdateDisplayList()
 {
+  // Where each corner is on the output, in pixels. The scanline shader draws
+  // its lines, mask and vignette from these, so they are needed on every
+  // path: left at zero (as they were on OpenGL ES) it only darkens the picture.
+  int vx, vy, vw, vh;
+  GetVideoViewport(display.clientWidth, display.clientHeight, vx, vy, vw, vh);
+  videoTexInfo.windowTexCoords[0] = 0.f;
+  videoTexInfo.windowTexCoords[1] = 0.f;
+  videoTexInfo.windowTexCoords[2] = 0.f;
+  videoTexInfo.windowTexCoords[3] = (float)vh;
+  videoTexInfo.windowTexCoords[4] = (float)vw;
+  videoTexInfo.windowTexCoords[5] = (float)vh;
+  videoTexInfo.windowTexCoords[6] = (float)vw;
+  videoTexInfo.windowTexCoords[7] = 0.f;
+
 #if defined(NUANCE_GLES)
   // Display lists went out with the compatibility profile and OpenGL ES never
   // had them. They are only still built for the no-shader fallback, which
@@ -348,15 +390,6 @@ void UpdateDisplayList()
     videoTexInfo.displayListName[2] = glGenLists(1);
     videoTexInfo.displayListName[3] = glGenLists(1);
   }
-
-  videoTexInfo.windowTexCoords[0] = 0.f;
-  videoTexInfo.windowTexCoords[1] = 0.f;
-  videoTexInfo.windowTexCoords[2] = 0.f;
-  videoTexInfo.windowTexCoords[3] = (float)display.clientHeight;
-  videoTexInfo.windowTexCoords[4] = (float)display.clientWidth;
-  videoTexInfo.windowTexCoords[5] = (float)display.clientHeight;
-  videoTexInfo.windowTexCoords[6] = (float)display.clientWidth;
-  videoTexInfo.windowTexCoords[7] = 0.f;
 
   if(channelState == (CHANNELSTATE_MAIN_ACTIVE|CHANNELSTATE_OVERLAY_ACTIVE))
   {
@@ -482,6 +515,17 @@ void IncrementVideoFieldCounter()
   }
 }
 
+// The fragment shader depends on nuonEnv.bUseCRTshader. After changing that,
+// call this and the next frame installs the right one.
+void VideoReinstallShaders()
+{
+  bShadersInstalled = false;
+  // The install happens in UpdateTextureStates, which otherwise only runs
+  // when a game changes its display. Without this nothing put a program
+  // back, and the picture stayed black whichever way the option went next.
+  videoTexInfo.bUpdateTextureStates = true;
+}
+
 void VideoInvalidateGLState()
 {
   // The GL context was (re)created, so every GL object name created by the
@@ -491,6 +535,10 @@ void VideoInvalidateGLState()
   // with dead handles and present a black screen.
   bTexturesInitialized = false;
   bShadersInstalled = false;
+  // The program and shader names died with the old context too. Left in place,
+  // Initialize() sees a non-zero program and creates nothing, and the install
+  // then fails against names the new context has never heard of.
+  shaderProgram.ContextLost();
   bSetupViewport = false;
   // The freshly generated mainTexName/osdTexName have no storage until
   // glTexImage2D runs. Force the glTexImage2D upload path (rather than
@@ -580,8 +628,49 @@ void VideoDebugState(char *out, size_t size)
 }
 #endif
 
+// Streams one channel's pixels into the currently bound texture. The fast path
+// goes through a pixel unpack buffer mapped with glMapBufferRange, which is
+// OpenGL 3.0 / ES 3.0. A 2.1 context without ARB_map_buffer_range - which is
+// what macOS hands out for a compatibility context - fails the map with
+// GL_INVALID_OPERATION, so the first failure switches to a plain
+// glTexSubImage2D from client memory for the rest of the session.
+// srcStride: pixels per row in pixels (the DMA-flags stride when they come straight from NUON memory)
+static void UploadChannelTexture(const GLuint pbo, const GLsizei width, const GLsizei height, const GLint bytesPerPixel,
+                                 const GLenum externalFormat, const GLenum pixelType, const void * const pixels, const GLsizei srcStride)
+{
+  static bool bMapBufferRangeWorks = true;
+
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
+  if(bMapBufferRangeWorks)
+  {
+    const size_t size = (size_t)width * height * bytesPerPixel;
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, size, nullptr, GL_STREAM_DRAW);
+    GLubyte* const ptr = (GLubyte*)glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, size, GL_MAP_WRITE_BIT);
+    if(ptr)
+    {
+      CopyPacked(ptr, (const uint8 *)pixels, width, height, srcStride, bytesPerPixel);
+      glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+      glTexSubImage2D(TEXTURE_TARGET,0,0,0,width,height,externalFormat,pixelType, nullptr);
+      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+      return;
+    }
+
+    bMapBufferRangeWorks = false;
+    while(glGetError() != GL_NO_ERROR) {} // drop the error the failed map left behind
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+  }
+
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, (srcStride != width) ? srcStride : 0);
+  glTexSubImage2D(TEXTURE_TARGET,0,0,0,width,height,externalFormat,pixelType, pixels);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+}
+
 void RenderVideo(const int winwidth, const int winheight)
 {
+  PE_RefreshDisplay();
   if(!bCanDisplayVideo)
   {
     // No rendered frame yet - so clear the back buffer to black and present so
@@ -630,6 +719,19 @@ void RenderVideo(const int winwidth, const int winheight)
     bSetupViewport = true;
   }
 
+  if(bVideoKeep4x3)
+  {
+    // Clear the whole window (the bars), then draw into the centred 4:3 rectangle.
+    // Done every frame: resize handlers reset the viewport to the whole window.
+    int vx, vy, vw, vh;
+    GetVideoViewport(winwidth, winheight, vx, vy, vw, vh);
+    if(bUseSeparateThread) gfx_lock.lock();
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glViewport(vx, vy, vw, vh);
+    if(bUseSeparateThread) gfx_lock.unlock();
+  }
+
   if (videoTexInfo.bUpdateTextureStates)
   {
     UpdateTextureStates();
@@ -647,10 +749,9 @@ void RenderVideo(const int winwidth, const int winheight)
     switch(pixType)
     {
       case 0:
-        //mpeg
-        //!! not supported
-        bMainChannelActive = false;
-        goto process_overlay_buffer;
+        //mpeg: converted below
+        pixWidthShift = 0;
+        pixWidth = 1;
         break;
       case 1:
         //4 bit
@@ -698,6 +799,36 @@ void RenderVideo(const int winwidth, const int winheight)
     pMainChannelBuffer = ptrNuonFrameBuffer;
     if (pixType == 4 || pixType == 2) // pixel shader does the color conversion?
     {
+      goto process_overlay_buffer;
+    }
+
+    if (pixType == 0)
+    {
+      //MPEG frame buffer: the luma map is followed by a map of interleaved Cr,Cb pairs
+      //with one pair per 2x2 luma pixels (4:2:0). The whole frame buffer is the source.
+      const uint32 w = (structMainChannel.src_width < ALLOCATED_TEXTURE_WIDTH) ? structMainChannel.src_width : ALLOCATED_TEXTURE_WIDTH;
+      const uint32 h = (structMainChannel.src_height < ALLOCATED_TEXTURE_HEIGHT) ? structMainChannel.src_height : ALLOCATED_TEXTURE_HEIGHT;
+      const uint32 stride = structMainChannel.src_width;
+      const uint8* const luma = (const uint8*)nuonEnv.GetPointerToSystemMemory((uint32)structMainChannel.base);
+      const uint8* const chroma = luma + stride * structMainChannel.src_height;
+      const bool interlaced = (structMainChannel.dmaflags & 1) != 0;
+      uint32* ptrMainDisplayBuffer = mainChannelBuffer;
+
+      for(uint32 row = 0; row < h; row++)
+      {
+        //interlaced source: take the chroma line from the same field
+        const uint32 crow = interlaced ? (((row >> 2) << 1) | (row & 1)) : (row >> 1);
+        const uint8* const pY = luma + row * stride;
+        const uint8* const pC = chroma + crow * stride;
+        for(uint32 col = 0; col < w; col++)
+        {
+          const uint8 Y  = pY[col];
+          const uint8 CR = pC[col & ~1U];
+          const uint8 CB = pC[col | 1U];
+          //Alpha for main channel is opaque
+          *ptrMainDisplayBuffer++ = (0xFFu << 24) | ((uint32)CB << 16) | ((uint32)CR << 8) | (uint32)Y;
+        }
+      }
       goto process_overlay_buffer;
     }
 
@@ -937,31 +1068,8 @@ render_main_buffer:
     }
     else
     {
-#if 1
-      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, videoTexInfo.mainTexPBO);
-
-      glPixelStorei(GL_PACK_ALIGNMENT, 1);
-      glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-
-      glBufferData(GL_PIXEL_UNPACK_BUFFER, structMainChannel.src_width * structMainChannel.src_height * mainInternalTextureBPC, nullptr, GL_STREAM_DRAW);
-      GLubyte* const ptr = (GLubyte*)glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, structMainChannel.src_width * structMainChannel.src_height * mainInternalTextureBPC, GL_MAP_WRITE_BIT);
-      if (ptr)
-      {
-        if (mainPixels == pMainChannelBuffer) // direct from NUON memory: honour the DMA-flags stride
-          CopyPacked(ptr, (const uint8 *)mainPixels, structMainChannel.src_width, structMainChannel.src_height, ChannelStride(structMainChannel), mainInternalTextureBPC);
-        else
-          memcpy(ptr, mainPixels, structMainChannel.src_width * structMainChannel.src_height * mainInternalTextureBPC);
-        glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
-      }
-      else
-        MessageBox(NULL,"Failed to map main buffer","glMapBufferRange",MB_OK);
-
-      glTexSubImage2D(TEXTURE_TARGET,0,0,0,structMainChannel.src_width,structMainChannel.src_height,mainExternalTextureFormat,mainPixelType, nullptr);
-
-      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-#else
-      glTexSubImage2D(TEXTURE_TARGET,0,0,0,structMainChannel.src_width,structMainChannel.src_height,mainExternalTextureFormat,mainPixelType, mainPixels);
-#endif
+      UploadChannelTexture(videoTexInfo.mainTexPBO, structMainChannel.src_width, structMainChannel.src_height, mainInternalTextureBPC, mainExternalTextureFormat, mainPixelType, mainPixels,
+        (mainPixels == pMainChannelBuffer) ? (GLsizei)ChannelStride(structMainChannel) : structMainChannel.src_width); // direct from NUON memory: honour the DMA-flags stride
     }
 
     if(bUseSeparateThread) gfx_lock.unlock();
@@ -988,31 +1096,8 @@ render_main_buffer:
     }
     else
     {
-#if 1
-      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, videoTexInfo.osdTexPBO);
-
-      glPixelStorei(GL_PACK_ALIGNMENT, 1);
-      glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-
-      glBufferData(GL_PIXEL_UNPACK_BUFFER, structOverlayChannel.src_width * structOverlayChannel.src_height * osdInternalTextureBPC, nullptr, GL_STREAM_DRAW);
-      GLubyte* const ptr = (GLubyte*)glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, structOverlayChannel.src_width * structOverlayChannel.src_height * osdInternalTextureBPC, GL_MAP_WRITE_BIT);
-      if (ptr)
-      {
-        if (osdPixels == pOverlayChannelBuffer) // direct from NUON memory: honour the DMA-flags stride
-          CopyPacked(ptr, (const uint8 *)osdPixels, structOverlayChannel.src_width, structOverlayChannel.src_height, ChannelStride(structOverlayChannel), osdInternalTextureBPC);
-        else
-          memcpy(ptr, osdPixels, structOverlayChannel.src_width * structOverlayChannel.src_height * osdInternalTextureBPC);
-        glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
-      }
-      else
-        MessageBox(NULL,"Failed to map osd buffer","glMapBufferRange",MB_OK);
-
-      glTexSubImage2D(TEXTURE_TARGET,0,0,0,structOverlayChannel.src_width,structOverlayChannel.src_height,osdExternalTextureFormat,osdPixelType, nullptr);
-
-      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-#else
-      glTexSubImage2D(TEXTURE_TARGET,0,0,0,structOverlayChannel.src_width,structOverlayChannel.src_height,osdExternalTextureFormat,osdPixelType, osdPixels);
-#endif
+      UploadChannelTexture(videoTexInfo.osdTexPBO, structOverlayChannel.src_width, structOverlayChannel.src_height, osdInternalTextureBPC, osdExternalTextureFormat, osdPixelType, osdPixels,
+        (osdPixels == pOverlayChannelBuffer) ? (GLsizei)ChannelStride(structOverlayChannel) : structOverlayChannel.src_width);
     }
 
     if(bUseSeparateThread) gfx_lock.unlock();
@@ -1107,8 +1192,85 @@ void VidQueryConfig(MPE &mpe)
   mpe.regs[0] = VIDEO_MODE;
 }
 
+static bool bPresentation = false;
+static VidChannel presentationMainChannel;
+static VidChannel presentationOverlayChannel;
+static bool bPresentationMainChannelActive;
+static bool bPresentationOverlayChannelActive;
+static uint32 presentationChannelState;
+
+static void SetChannelsChanged(const bool bLayout)
+{
+  mainChannelScaleX = structMainChannel.src_width ? (float)((double)structMainChannel.dest_width/(double)structMainChannel.src_width) : 1.0f;
+  mainChannelScaleY = structMainChannel.src_height ? (float)((double)structMainChannel.dest_height/(double)structMainChannel.src_height) : 1.0f;
+  UpdateBufferLengths();
+  if(bLayout || (channelState != channelStatePrev))
+  {
+    videoTexInfo.bUpdateDisplayList = true;
+    videoTexInfo.bUpdateTextureStates = true;
+  }
+}
+
+void VidShowPresentationFrame(const uint32 base, const uint32 width, const uint32 height, const bool bInterlaced)
+{
+  if(!bPresentation)
+  {
+    presentationMainChannel = structMainChannel;
+    presentationOverlayChannel = structOverlayChannel;
+    bPresentationMainChannelActive = bMainChannelActive;
+    bPresentationOverlayChannelActive = bOverlayChannelActive;
+    presentationChannelState = channelState;
+    bPresentation = true;
+  }
+
+  const bool bActive = (base != 0);
+  VidChannel channel;
+  memset(&channel, 0, sizeof(channel));
+  channel.dmaflags = bInterlaced ? 1 : 0;
+  channel.base = (int32)base;
+  channel.dest_width = structMainDisplay.dispwidth;
+  channel.dest_height = structMainDisplay.dispheight;
+  channel.src_width = (int32)width;
+  channel.src_height = (int32)height;
+
+  const bool bLayout = (bMainChannelActive != bActive) || bOverlayChannelActive ||
+    (bActive && ((channel.dmaflags != structMainChannel.dmaflags) || (memcmp(&channel.dest_xoff, &structMainChannel.dest_xoff, 8*sizeof(int32) + 4*sizeof(uint8)) != 0)));
+  if(!bLayout && (!bActive || (channel.base == structMainChannel.base)))
+    return;
+
+  if(bActive)
+  {
+    structMainChannelPrev = structMainChannel;
+    structMainChannel = channel;
+  }
+  bMainChannelActive = bActive;
+  bOverlayChannelActive = false;
+  channelStatePrev = channelState;
+  channelState = bActive ? CHANNELSTATE_MAIN_ACTIVE : 0;
+  SetChannelsChanged(bLayout);
+}
+
+void VidEndPresentation()
+{
+  if(!bPresentation)
+    return;
+  bPresentation = false;
+
+  structMainChannelPrev = structMainChannel;
+  structMainChannel = presentationMainChannel;
+  structOverlayChannel = presentationOverlayChannel;
+  bMainChannelActive = bPresentationMainChannelActive;
+  bOverlayChannelActive = bPresentationOverlayChannelActive;
+  channelStatePrev = channelState;
+  channelState = presentationChannelState;
+  SetChannelsChanged(true);
+}
+
 void VidConfig(MPE &mpe)
 {
+  //the program sets up the display itself: a presentation that drove it has no state to restore
+  bPresentation = false;
+
   const uint32 display_addr = mpe.regs[0];
   const uint32 main = mpe.regs[1];
   const uint32 osd = mpe.regs[2];
@@ -1508,14 +1670,61 @@ void VidSetup(MPE &mpe)
   bCanDisplayVideo = true;
 }
 
+// How often the game asks for the next field and swaps its display buffer.
+// Read and reset by the NUANCE_PERF log in libretro.cpp: the nearest thing to
+// the game's own frame rate that the emulator can see.
+unsigned perfVidSyncCalls = 0;
+unsigned perfVidSyncTotal = 0; // never reset
+unsigned perfVidChangeBaseCalls = 0;
+unsigned perfVidSyncFields = 0; // fields the game asked to wait for, summed
+
 void VidSync(MPE& mpe) // should wait (as seen by the app) for mpe.regs[0] fields (= mpe.regs[0] * 1/60 or 1/50 second), if 0 or -1 just return internal field counter, -2 is internal only
 {
+  perfVidSyncCalls++;
+  perfVidSyncTotal++;
+  if((int)mpe.regs[0] > 0)
+    perfVidSyncFields += mpe.regs[0];
   uint32 fieldCounter = SwapBytes(*((uint32*)&nuonEnv.systemBusDRAM[VIDEO_FIELD_COUNTER_ADDRESS & SYSTEM_BUS_VALID_MEMORY_MASK]));
 
   if ((int)mpe.regs[0] > 0)
   {
     fieldCounter += (int)mpe.regs[0];             // fast forward the passed vsyncs to be able to finish up this call here
+    MediaAdvanceFields(mpe, mpe.regs[0]);          // the drive keeps reading while the program waits
     nuonEnv.MPE3wait_fieldCounter = fieldCounter; // but actually stall MPE3 emu in the main cycle loop
+  }
+  else if(nuonEnv.maxGameFps && (mpe.mpeIndex == 3) && ((int)mpe.regs[0] != -2))
+  {
+    // [MaxFrameRate]: a game that only asks for the field counter once per
+    // frame and never waits (Tempest 3000) draws as fast as the MPEs allow,
+    // and plays faster when it draws faster. Each frame is given a due time
+    // 60/maxGameFps fields after the last one's, and the game is held until
+    // the field that reaches it, the same way a requested wait is honoured.
+    // The due time keeps its fraction, so 24 a second comes out as frames of
+    // three and two fields in turn. A frame that is already late is not held,
+    // and the schedule starts again from it.
+    static double frameDue = 0.0;
+    static uint32 scheduleFps = 0;
+    const double interval = 60.0 / (double)nuonEnv.maxGameFps;
+    // (The last test is for a field counter that has gone backwards: a new
+    // game starts it again from nothing.)
+    if(scheduleFps != nuonEnv.maxGameFps || frameDue == 0.0 || (double)fieldCounter > frameDue + interval
+       || (double)fieldCounter < frameDue - interval - 1.0)
+    {
+      scheduleFps = nuonEnv.maxGameFps;
+      frameDue = (double)fieldCounter; // first frame, or one that took too long: nothing to wait for
+    }
+    else
+    {
+      frameDue += interval;
+      const uint32 dueField = (uint32)(frameDue + 0.999);
+      if(fieldCounter < dueField)
+      {
+        fieldCounter = dueField;
+        nuonEnv.MPE3wait_fieldCounter = fieldCounter;
+      }
+      else if(fieldCounter > dueField)
+        frameDue = (double)fieldCounter; // late: no credit carried
+    }
   }
 
   mpe.regs[0] = fieldCounter;
@@ -1523,6 +1732,7 @@ void VidSync(MPE& mpe) // should wait (as seen by the app) for mpe.regs[0] field
 
 void VidChangeBase(MPE &mpe)
 {
+  perfVidChangeBaseCalls++;
   const int32 which = mpe.regs[0];
   const int32 dmaflags = mpe.regs[1] | (1U << 13); // always set read bit
   const int32 base = mpe.regs[2];
@@ -1699,6 +1909,18 @@ void VidSetCLUTRange(MPE &mpe)
   //shows that VidSetCLUTRange returns 1 if all entries were copied and 0 otherwise (e.g. the starting index was out
   //of bounds or there were not enough entries in the video clut to accept all of the colors)
   mpe.regs[0] = (count == numColors) ? 1 : 0;
+}
+
+// For a frontend that loads one game after another in the same process: the
+// display goes back to how it is before a game has set anything up. Without
+// this the new game's first frames were drawn with the last game's video
+// settings, over memory that was being cleared and loaded - a flash of
+// garbage (magenta, on the tablet it was seen on) before the real picture.
+void VideoReset()
+{
+  bCanDisplayVideo = false;
+  bMainChannelActive = false;
+  bOverlayChannelActive = false;
 }
 
 void VideoCleanup()

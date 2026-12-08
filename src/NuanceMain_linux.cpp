@@ -28,6 +28,7 @@
 #include "Bios.h"
 #include "NuanceUI.h"
 #include "archive.h"
+#include "liveaudio.h"
 
 NuonEnvironment nuonEnv;
 
@@ -183,6 +184,7 @@ int main(int argc, char* argv[])
   display.applyControllerState = ApplyControllerState;
   display.resizeHandler = OnDisplayResize;
   display.paintHandler = OnDisplayPaint;
+  bVideoKeep4x3 = nuonEnv.bLockAspect4x3; // picture only; the window itself isn't locked here
 
   display.Create();
 
@@ -222,6 +224,7 @@ int main(int argc, char* argv[])
         static uint64 last_time1 = useconds_since_start();
         static uint64 last_time2 = useconds_since_start();
         static uint64 last_time3 = useconds_since_start();
+        static uint64 last_time4 = useconds_since_start();
         const uint64 new_time = useconds_since_start();
 
         if (nuonEnv.timer_rate[0] > 0) {
@@ -238,11 +241,22 @@ int main(int argc, char* argv[])
           }
         } else last_time1 = new_time;
 
+        // sysTimer2 (User)
+        if (nuonEnv.timer_rate[3] > 0) {
+          if (new_time >= last_time4 + (uint64)nuonEnv.timer_rate[3]) {
+            nuonEnv.ScheduleInterrupt(INT_SYSTIMER2);
+            last_time4 += (uint64)nuonEnv.timer_rate[3];
+            if (new_time - last_time4 > 50000)
+              last_time4 = new_time;
+          }
+        } else last_time4 = new_time;
+
         if (nuonEnv.timer_rate[2] > 0) {
           if (new_time >= last_time2 + (uint64)nuonEnv.timer_rate[2]) {
             IncrementVideoFieldCounter();
             nuonEnv.TriggerVideoInterrupt();
             nuonEnv.trigger_render_video = true;
+            LiveAudio_Poll();   // live audio injection mailbox (liveaudio.h)
             const uint32 fieldCounter = SwapBytes(*((uint32*)&nuonEnv.systemBusDRAM[VIDEO_FIELD_COUNTER_ADDRESS & SYSTEM_BUS_VALID_MEMORY_MASK]));
             if (fieldCounter >= nuonEnv.MPE3wait_fieldCounter)
               nuonEnv.MPE3wait_fieldCounter = 0;

@@ -105,6 +105,9 @@ void MemoryManager::AddAllocatedBlock(const uint32 startAddress, const uint32 nu
       return;
     }
   }
+
+  // The list is empty or the new block lies above all others: append it, so Free() can find it
+  allocatedBlockVector.push_back(newAllocatedBlock);
 }
 
 void MemoryManager::Free(const uint32 startAddress)

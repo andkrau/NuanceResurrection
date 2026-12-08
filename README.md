@@ -1,6 +1,6 @@
 # Nuance 0.6.8
 
-A NUON (VM Labs) emulator for Windows and Linux.
+A NUON (VM Labs) emulator for Windows and Linux, and for macOS as a libretro core.
 
 Copyright 2002 - 2007 Mike Perry and 2020 - 2026 all the open source contributors (see separate license.txt)
 
@@ -64,6 +64,55 @@ make -j$(nproc)
 The bios.cof, minibios.cof, minibiosX.cof, nuance.cfg and GLSL shader files are
 automatically copied to the build directory by CMake.
 
+## Installation (macOS)
+
+There is no standalone macOS app: the non-Windows standalone build needs X11/GLX.
+On macOS, Nuance runs as a libretro core inside RetroArch. Tested on Apple Silicon
+(macOS 27, RetroArch 1.22.2).
+
+```bash
+git submodule update --init --recursive
+cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_LIBRETRO=ON -B build-libretro
+cmake --build build-libretro --parallel
+
+RA=~/Library/Application\ Support/RetroArch
+cp build-libretro/nuance_libretro.dylib "$RA/cores/"
+cp dist/nuance_libretro.info "$RA/info/"
+mkdir -p ~/Documents/RetroArch/system/nuance
+cp bios.cof minibios.cof minibiosX.cof nuance.cfg ~/Documents/RetroArch/system/nuance/
+
+# The core needs RetroArch's compatibility-profile "gl" driver. With the default
+# driver RetroArch picks a core-profile context and the core fails to start.
+mkdir -p "$RA/config/Nuance"
+echo 'video_driver = "gl"' > "$RA/config/Nuance/Nuance.cfg"
+```
+
+Use a universal RetroArch build (Homebrew: `brew install --cask retroarch-metal`);
+the plain `retroarch` cask is Intel-only. Then Load Core -> "VM Labs - NUON (Nuance)"
+and Load Content.
+
+On Apple silicon the core has its own Arm64 dynamic compiler (see
+[docs/arm64-jit-plan.md](docs/arm64-jit-plan.md)), and it is on by default:
+`[Arm64NativeCode]` in `nuance.cfg` is `Auto`. With it Tempest 3000 runs at the
+speed of the original hardware on an M4 Pro; interpreted, it manages about
+5 fps. The core checks at start-up that it is allowed to run generated code
+(RetroArch is) and falls back to the interpreter if not. With the compiler on,
+the emulation runs on its own thread, and each processor is held to the speed
+of the real one.
+
+Options that matter here:
+
+- `[Arm64NativeCode]`: `Enabled`, `Disabled` or `Auto`. `NUANCE_ARM64_JIT=0`
+  in the environment switches the compiler off for one run.
+- `[MaxFrameRate]`: a cap on how fast a game draws, for example `30`. Tempest
+  3000 does not wait for the display and plays faster when it draws faster,
+  so 30 is the setting to use for it. `Disabled` by default.
+- `NUANCE_PERF=1` logs emulation speed, stalls and what the compiler could
+  not compile; `NUANCE_LOG_FILE=<path>` writes the core's log to a file.
+
+On other Arm64 hosts the compiler is built in but untested and off unless
+asked for.
+
 ## Project structure
 
 ```
@@ -76,6 +125,21 @@ NuanceResurrection/
   *.cof, *.cfg   - BIOS and configuration files
   *.vs, *.fs     - GLSL shader files
 ```
+
+## Building the BIOS
+
+bios.cof, minibios.cof and minibiosX.cof are assembled from bios.s, minibios.s and
+minibiosX.s with the VM Labs SDK's llama assembler, and are kept in the repository so
+the emulator builds don't need the SDK. After changing one of the .s files, rebuild
+them with the SDK's make, for example with https://github.com/cubanismo/nuon-sdk on Linux:
+
+```bash
+. ~/nuon-sdk/env.sh
+make bios
+```
+
+src/Bios.h has the addresses of some bios.cof routines (vmnm bios.cof lists them); update
+them if a change moves those routines.
 
 ## Usage (Linux)
 
@@ -265,6 +329,11 @@ The configuration entries applicable to dynamic compilation are:
   (otherwise (Disabled), for T3K please use the recommendation in GameCompatibility.txt instead)
   (one can also choose `T3K` for the minimal subset needed to make T3Ks level select hang go away)
 
+- **`[Arm64NativeCode]`** `Enabled`/`Disabled`/`Auto`: Arm64 builds only. Compiles blocks to native Arm64 code; without it,
+  Arm64 builds interpret every packet, whatever `[DynamicCompiler]` says. `Auto` enables it on Apple silicon Macs and
+  Android, where it has been tested. `NUANCE_ARM64_JIT=1` or `=0` in the environment overrides it, recommended: `Auto`
+  (see Installation (macOS) and [docs/arm64-jit-plan.md](docs/arm64-jit-plan.md))
+
 ## Flash ROM Support
 
 Nuance provides emulation support for the Atmel AT49BV162A/163A flash EEPROM chips.  These
@@ -443,14 +512,25 @@ cycle emulation speed).
 In theory, this also matches the intended SDK philosophy that apps/games should
 be forwards compatible for newer/faster processors.
 
+As with the VM Labs BIOS, the BIOS's level 1 interrupt handler (bios.s) runs the
+program's interrupt handlers, comm receive handlers and async media callbacks on its
+own stack, `$807AB4D0`-`$807ABCD0`, so that they don't write over data the interrupted
+code keeps below its stack pointer. Media callbacks wait while an interrupt handler
+is running, as they would on hardware, where a level 1 interrupt handler calls them.
+
 ### Comm Bus support
 
 The communications bus is fully supported for communications between MPEs.
 Similar to DMA implementation, the real world latency of the Comm Bus is not
 emulated and it is possible for a target MPE to receive a sent packet in the
-same cycle in which it was sent.  If no commrecv handlers take care of a received
-packet, the packet is placed into a one entry queue for future retrieval.  If the
-queue is full then the packet is dropped.
+same cycle in which it was sent.
+
+On MPE3 the BIOS's level 2 comm interrupt handler only queues each received packet
+(up to 63) and raises level 1 interrupt 3. The level 1 handler for interrupt 3 then
+passes the packets to the commrecv handlers, three per interrupt, as the VM Labs BIOS
+does. If no commrecv handler takes a packet, it goes into a second queue (up to 127
+packets) for `CommRecvInfo`, `CommRecvInfoQuery`, `_comm_recv` and `_comm_query`.
+Packets that arrive while a queue is full are dropped.
 
 Most hardware comm bus targets are unimplemented.  Only the VDP clut and audio
 configuration register read and write commands are supported.
@@ -573,14 +653,48 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 
 **version 0.6.8:**
 - Various libretro related enhancements/fixes (audio buffering, black screen fix, arm build support (which results in Android, macOS, tvOS builds))
+- Add macOS (Apple silicon) support as a libretro core, see Installation (macOS)
+- Add an Arm64 dynamic compiler, used by Arm64 builds when `[Arm64NativeCode]` in nuance.cfg allows it (`Auto`: on for Apple silicon and Android); Tempest 3000 now runs at the original hardware's speed on an M4 Pro
+- libretro: with the Arm64 compiler, run the emulation on its own thread and hold each MPE to the speed of the real one
+- libretro: add core options for scanlines, a frame rate cap, the controller (d-pad, analog stick, spinner sensitivity, weight and direction), Tempest 3000's high scores and skipping its 'controller configuration has changed' screen
+- libretro: keep the flash memory (game saves) per game in the frontend's save directory, as `<game>.nuonsave`
+- libretro: a second game loaded in the same process now starts cleanly, and the display starts clean for each game
+- libretro: export the game's frame count for frontends that show a frame rate
+- libretro: unpack disc images into TMPDIR when it is set (Android has no /tmp)
+- Add `MaxFrameRate` option to nuance.cfg: a cap on how fast a game draws (use 30 for Tempest 3000, which plays faster when it draws faster)
+- Read ahead on disc reads, so a game no longer stalls while it streams music
+- CHD images made with chdman createcd load too
+- Fix scanlines on OpenGL ES, and a black picture after switching scanlines during a game
+- Main-bus RAM now starts as black pixels instead of magenta (Tempest 3000 showed magenta frames when a game started)
+- Fix a breakpoint address of 0 stopping the emulator whenever an MPE reached address 0
+- Fix Nuance.sln not finding the embedded shader files (C1083 on video_generic.vs)
 - Optimize BDMA8 16<->32bit conversions
 - Fix bug in JIT version of BUTT instruction
 - Fix bug in JIT versions of MUL_SV... with >>svshift
+- Fix x86-64 JIT blocks without instructions returning with the host's r15 register changed (the calling code lost whatever it kept there)
 - Fix regression in Y color saturation (negative Y now 0 again, as intended)
 - Fix video channels stepping of framebuffer rows (now uses the (clamped) DMA-flags width)
+- Fix IL blocks to keep NOP delay slots, so the branch is taken after the second delay slot
 - Properly report the analog stick axes: now reports -128..127 instead of -1/0/+1
-- Add [StartFullscreen] option to nuance.cfg
+- Add `StartFullscreen`, `LockAspect4x3`, `WindowSize`, `WindowPosition` and `RememberWindow` options to nuance.cfg
+- Add `ANALOG_X` and `ANALOG_Y` to the `Controller1Mappings` in nuance.cfg, also configurable in the UI
+- Fix The Next Tetris' audio skipping and crashes: the memory manager now records a block allocated above all existing ones (MemFree could not find it), and the program's interrupt handlers, comm receive handlers and async media callbacks now run on their own stack, so they no longer overwrite registers that compiled code keeps below r31
+- Implement the BIOS call `_MemLoadCoffX` (load a COFF image from memory); Iron Soldier 3 boot-looped without it
+- Async media reads now progress while the program waits in `VidSync` (loading screens that poll this way no longer crawl)
+- DMA started through `odmacptr`/`mdmacptr` now raises the DMA done and ready interrupts
+- Fix the bilinear pixel width table (type 11 was missing, so types 12 and 13 used the wrong stride)
+- `_AudioReset` disarms the audio interrupts, so a program that arms the same interrupt again afterwards gets its audio periods again (Iron Soldier 3's sound could stop between movies)
+- Bilinear DMA: implement pixel types 6 and 7 (32 bit pixels with 32 bit Z, and their Z field alone), and 16+16Z writes in every direction
+- `BiosResume` restores the boot-time MPE allocation and clears the comm receive handlers (Freefall 3050 halted after its clips)
+- Linear DMA: an other-bus external address in another MPE's memory is now accepted, and main bus DMA to an unmapped address completes without a transfer
+- Keep the data stored to the MPE instruction tag RAM, so loads from it return it
+- Windows x64: the Visual Studio project now builds the asmjit dynamic compiler (x64 builds interpreted every packet)
+- Generate the AC-3 tables of the MPE 0 data ROM, which AC-3 decoders read
 - Clang/GCC builds now enforce SSSE3
+- Add `make bios` to rebuild bios.cof, minibios.cof and minibiosX.cof from their sources with the VM Labs SDK (see Building the BIOS)
+- BIOS: the comm receive handler queues packets for `CommRecvInfo`, `CommRecvInfoQuery`, `_comm_recv` and `_comm_query` instead of keeping only the latest one (Iron Soldier 3 no longer hangs at the end of a movie)
+- BIOS: the comm receive interrupt handler saves and restores `commctl` and `comminfo`, as the level 1 handler does (fixes a hang in Iron Soldier 3's levels)
+- BIOS: as the VM Labs BIOS does, the level 2 comm interrupt handler only queues packets, and a level 1 interrupt calls the comm receive handlers (the level 1 handler saves `commctl` and `comminfo` around them); the interrupt stack moves to the VM Labs BIOS's address, the program's interrupt handlers run with `acshift` 0, and async media callbacks wait while an interrupt handler runs
 
 **05/30/2026 version 0.6.7:**
 - FINALLY, T3K can be played with no hangs on music transitions, and with proper music looping!

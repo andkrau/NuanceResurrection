@@ -86,7 +86,27 @@ message(STATUS "NUANCE_X86_64 (asmjit JIT enabled) = ${NUANCE_X86_64} (processor
 include(CheckCXXCompilerFlag)
 check_cxx_compiler_flag(-mssse3 NUANCE_HAS_MSSSE3)
 
-# asmjit (only used by the 64-bit JIT path; 32-bit keeps the legacy x86 emitter)
+# The Arm64 JIT backend (src/nativecodecache_a64.cpp) implements the emitters'
+# x86-shaped primitives in AArch64 code. Ask the compiler what it targets rather
+# than reading CMAKE_SYSTEM_PROCESSOR, which names the build machine when
+# cross-compiling one macOS slice on the other. iOS and tvOS allow no JIT at all.
+# The backend is compiled in but off at runtime until it is complete: see
+# CompilerOptions::bArm64NativeCode and docs/arm64-jit-plan.md.
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles("
+#if !defined(__aarch64__)
+#error not aarch64
+#endif
+int main() { return 0; }" NUANCE_TARGET_AARCH64)
+if(NUANCE_TARGET_AARCH64 AND NOT NUANCE_APPLE_MOBILE)
+    option(NUANCE_ARM64_JIT "Build the Arm64 JIT backend" ON)
+    option(NUANCE_PERF_COUNTERS "Build in the speed-measurement counters (docs/speed-stage0-results.md)" OFF)
+else()
+    set(NUANCE_ARM64_JIT OFF)
+endif()
+message(STATUS "NUANCE_ARM64_JIT (Arm64 JIT backend built) = ${NUANCE_ARM64_JIT}")
+
+# asmjit (used by the 64-bit JIT paths; 32-bit x86 keeps the legacy raw-byte emitter)
 if(NUANCE_X86_64)
     file(GLOB_RECURSE ASMJIT_SRC
         external/asmjit/asmjit/core/*.cpp
@@ -97,6 +117,16 @@ if(NUANCE_X86_64)
     add_library(asmjit_static STATIC ${ASMJIT_SRC})
     target_include_directories(asmjit_static PUBLIC external/asmjit)
     target_compile_definitions(asmjit_static PUBLIC ASMJIT_STATIC ASMJIT_NO_AARCH64)
+    set_property(TARGET asmjit_static PROPERTY POSITION_INDEPENDENT_CODE ON)
+elseif(NUANCE_ARM64_JIT)
+    file(GLOB_RECURSE ASMJIT_SRC
+        external/asmjit/asmjit/core/*.cpp
+        external/asmjit/asmjit/arm/*.cpp
+        external/asmjit/asmjit/support/*.cpp
+    )
+    add_library(asmjit_static STATIC ${ASMJIT_SRC})
+    target_include_directories(asmjit_static PUBLIC external/asmjit)
+    target_compile_definitions(asmjit_static PUBLIC ASMJIT_STATIC ASMJIT_NO_X86)
     set_property(TARGET asmjit_static PROPERTY POSITION_INDEPENDENT_CODE ON)
 endif()
 
@@ -126,7 +156,9 @@ endif()
 set(NUANCE_SOURCES
     src/archive.cpp
     src/audio.cpp
+    src/liveaudio.cpp
     src/bdma_type12.cpp
+    src/bdma_type6.cpp
     src/bdma_type5.cpp
     src/bdma_type8.cpp
     src/bdma_type9.cpp
@@ -164,8 +196,10 @@ set(NUANCE_SOURCES
     src/memory.cpp
     src/MemoryManager.cpp
     src/mpe.cpp
+    src/mpe_rom.cpp
     src/MPEControlRegisters.cpp
     src/mpe_alloc.cpp
+    src/mpeg_hw.cpp
     src/nativecodecache.cpp
     $<IF:$<PLATFORM_ID:Windows>,src/NuanceMain.cpp,src/NuanceMain_linux.cpp>
     src/NuonEnvironment.cpp
@@ -174,6 +208,7 @@ set(NUANCE_SOURCES
     src/OverlayManager.cpp
     src/PageMap.cpp
     src/PatchManager.cpp
+    src/pe_loader.cpp
     src/PerformanceTimer.cpp
     src/PresentationEngine.cpp
     src/PrintALU.cpp
@@ -198,6 +233,8 @@ set(NUANCE_SOURCES
     src/video.cpp
     $<IF:$<PLATFORM_ID:Windows>,,src/NuanceUI.cpp>
     $<$<BOOL:${NUANCE_X86_64}>:src/asmjit_emit.cpp>
+    $<$<BOOL:${NUANCE_ARM64_JIT}>:src/nativecodecache_a64.cpp>
+    $<$<BOOL:${NUANCE_ARM64_JIT}>:src/a64_difftest.cpp>
 )
 
 option(BUILD_LIBRETRO "Build libretro core instead of standalone" OFF)
@@ -260,6 +297,8 @@ target_compile_definitions(${NUANCE_TARGET} PRIVATE
     _CRT_SECURE_NO_WARNINGS
     _LARGEFILE64_SOURCE
     $<$<BOOL:${NUANCE_X86_64}>:USE_ASMJIT>
+    $<$<BOOL:${NUANCE_ARM64_JIT}>:USE_A64_JIT>
+    $<$<BOOL:${NUANCE_PERF_COUNTERS}>:NUANCE_PERF_COUNTERS=1>
     # Tells the sources they are building against OpenGL ES: no loader, no
     # fixed-function matrix stack, and a GLES2 hardware context to ask for.
     $<$<BOOL:${NUANCE_GLES}>:NUANCE_GLES>
@@ -294,7 +333,7 @@ target_link_libraries(${NUANCE_TARGET} PRIVATE
     chdr-static
     miniz
     #murmurhash # unused - see add_library above
-    $<$<BOOL:${NUANCE_X86_64}>:asmjit_static>
+    $<$<OR:$<BOOL:${NUANCE_X86_64}>,$<BOOL:${NUANCE_ARM64_JIT}>>:asmjit_static>
     # Desktop GL through the loader, or GLES2 linked straight in - on Android
     # and iOS the library is part of the platform and there is nothing to load.
     $<$<NOT:$<BOOL:${NUANCE_GLES}>>:OpenGL::GL>
@@ -347,6 +386,13 @@ endif()
 # For 32-bit static SDL2, provide samplerate stub
 if(EXISTS "/tmp/libsamplerate.a" AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     target_link_libraries(${NUANCE_TARGET} PRIVATE /tmp/libsamplerate.a)
+endif()
+
+# Headless host for the Arm64 JIT differential test (src/a64_difftest.cpp):
+# loads the core without a frontend so the test runs from a shell or in CI.
+if(NUANCE_ARM64_JIT AND BUILD_LIBRETRO)
+    add_executable(a64_difftest_host tools/a64_difftest_host.c)
+    target_link_libraries(a64_difftest_host PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 # Copy required data files to build directory

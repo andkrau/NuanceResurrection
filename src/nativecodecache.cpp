@@ -5,12 +5,30 @@
 #include "NativeCodeCache.h"
 #include "PageMap.h"
 
+// Apple Silicon refuses a writable+executable mapping unless it is MAP_JIT, and
+// then lets a thread either write to it or execute from it, never both. Only
+// macOS has the call that flips between the two (iOS and tvOS allow no JIT).
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include <pthread.h>
+#define NUANCE_APPLE_MAP_JIT
+#endif
+#endif
+
 #define x86Emit_MRM(mod,reg,rm) (*pEmitLoc++ = (((uint32)(mod) << 6) | ((uint32)(reg) << 3) | (uint32)(rm)))
 #define x86Emit_SIB(base, scale, index) (*pEmitLoc++ = (((uint32)(scale) << 6) | ((uint32)(index) << 3) | (base)))
 
 
 NativeCodeCache::NativeCodeCache()
+#ifdef USE_A64_JIT
+    // Tempest 3000 keeps a hundred and more overlays compiled on one MPE, about
+    // 3 MB after a few minutes of play, and a full buffer means flushing the
+    // lot and compiling it again. Untouched pages cost nothing.
+    : numBytes(24U*1024U*1024U)
+#else
     : numBytes(5U*1024U*1024U)
+#endif
 {
   Init();
 }
@@ -24,7 +42,34 @@ NativeCodeCache::NativeCodeCache(uint32 _numBytes/*, uint32 _desiredTLBEntries*/
 
 void NativeCodeCache::Init()
 {
-  ptrNativeCodeBuffer = (uint8 *)VirtualAlloc(NULL,numBytes,MEM_RESERVE | MEM_COMMIT,PAGE_EXECUTE_READWRITE/*PAGE_READWRITE*/); //!! pages are f.e. 64k wide, so this does not work
+  ptrNativeCodeBuffer = nullptr;
+  bExecutable = true;
+  bJitWriteProtect = false;
+
+#ifdef NUANCE_APPLE_MAP_JIT
+  {
+    void * const p = mmap(NULL,numBytes,PROT_READ | PROT_WRITE | PROT_EXEC,MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT,-1,0);
+    if(p != MAP_FAILED)
+    {
+      ptrNativeCodeBuffer = (uint8 *)p;
+      bJitWriteProtect = true;
+    }
+  }
+#endif
+
+  if(!ptrNativeCodeBuffer)
+    ptrNativeCodeBuffer = (uint8 *)VirtualAlloc(NULL,numBytes,MEM_RESERVE | MEM_COMMIT,PAGE_EXECUTE_READWRITE/*PAGE_READWRITE*/); //!! pages are f.e. 64k wide, so this does not work
+
+  if(!ptrNativeCodeBuffer)
+  {
+    // No executable memory to be had (a hardened platform, or one without JIT
+    // rights). The buffer also holds the IL blocks, which are plain data, so a
+    // read/write mapping keeps block compilation working - without it every hot
+    // packet would retry the compile, fail for lack of room and flush the cache.
+    ptrNativeCodeBuffer = (uint8 *)VirtualAlloc(NULL,numBytes,MEM_RESERVE | MEM_COMMIT,PAGE_READWRITE);
+    bExecutable = false;
+  }
+
   pEmitLoc = ptrNativeCodeBuffer;
 
   if(ptrNativeCodeBuffer)
@@ -43,10 +88,28 @@ void NativeCodeCache::Init()
 
 NativeCodeCache::~NativeCodeCache()
 {
+#ifdef USE_A64_JIT
+  A64_AbortBlock();
+#endif
+
   if(ptrNativeCodeBuffer)
   {
+#ifdef _WIN32
     VirtualFree(ptrNativeCodeBuffer,0,MEM_RELEASE);
+#else
+    // Not through the VirtualFree shim: it has no size to go by and unmaps a
+    // fixed 64 MB, which is more than this mapping ever was.
+    munmap(ptrNativeCodeBuffer,numBytes);
+#endif
   }
+}
+
+void NativeCodeCache::SetWritable(const bool bWritable)
+{
+#ifdef NUANCE_APPLE_MAP_JIT
+  if(bJitWriteProtect)
+    pthread_jit_write_protect_np(bWritable ? 0 : 1);
+#endif
 }
 
 bool NativeCodeCache::ReleaseBuffer(NativeCodeCacheEntryPoint entryPoint, uint32 virtualAddress, uint32 nextVirtualAddress, uint32 newUsedBytes, uint32 packetCount, uint32 instructionCount, SuperBlockCompileType compileType, uint32 nextDelayCount, uint32 alignment)
@@ -92,6 +155,7 @@ bool NativeCodeCache::ReleaseBuffer(NativeCodeCacheEntryPoint entryPoint, uint32
 void NativeCodeCache::Flush()
 {
   pageMap.Invalidate();
+  const size_t usedBytes = (size_t)(pEmitLoc - ptrNativeCodeBuffer); // nothing beyond this was ever code
   pEmitLoc = ptrNativeCodeBuffer;
   /*DWORD oldProtect;
   if (!VirtualProtect(pEmitLoc, numBytes, PAGE_READWRITE, &oldProtect)) //!! pages are f.e. 64k wide, so this does not work
@@ -100,8 +164,12 @@ void NativeCodeCache::Flush()
     MessageBox(NULL, "VirtualProtect failed", "VirtualProtect failed", MB_OK);
 #endif
   }*/
-  FlushInstructionCache(GetCurrentProcess(), pEmitLoc, numBytes); //!! should not be necessary, as each code block is flushed independently below in ReleaseBuffer(), but do it in case that ReleaseBuffer() is not the only thing called after emitting code
+  FlushInstructionCache(GetCurrentProcess(), pEmitLoc, usedBytes); //!! should not be necessary, as each code block is flushed independently below in ReleaseBuffer(), but do it in case that ReleaseBuffer() is not the only thing called after emitting code
 }
+
+// Everything from here on emits x86 machine code. The Arm64 build gets its own
+// bodies for these primitives from nativecodecache_a64.cpp.
+#ifndef USE_A64_JIT
 
 void NativeCodeCache::X86Emit_ModRegRM(const x86ModType modType, const x86ModReg regSpare, const uintptr_t base, const x86IndexReg index, const x86ScaleVal scale, const int32 disp)
 {
@@ -328,8 +396,10 @@ void NativeCodeCache::X86Emit_Group1IR(const intptr_t imm, const x86Reg regDest,
   if (asmjitAs) {
     auto& a = *asmjitAs;
     // If imm doesn't fit in 32 bits, load into R15 and use reg-reg op
-    // This handles host pointer values (e.g. dtrom addr) on 64-bit
-    if ((uintptr_t)imm > (uintptr_t)INT32_MAX) {
+    // This handles host pointer values (e.g. dtrom addr) on 64-bit.
+    // NUON immediates arrive zero-extended (e.g. $FFFFFFFE) or as negative ints (e.g. ~0x04),
+    // both of which are 32-bit operands: a 64-bit op on them gets C/Z/N/V wrong (addwc, #103)
+    if (imm < (intptr_t)INT32_MIN || imm > (intptr_t)UINT32_MAX) {
       auto d = NuanceJit::toGp64(regDest); // use 64-bit register for pointer arithmetic
       a.mov(asmjit::x86::r15, (uint64_t)(uintptr_t)imm);
       switch(groupIndex) {
@@ -1775,6 +1845,17 @@ void NativeCodeCache::X86Emit_CALLI(uintptr_t offset, uint16 seg)
   #ifdef USE_ASMJIT
   if (asmjitAs) {
     auto& a = *asmjitAs;
+#ifdef _WIN32
+    // Windows x64 calling convention: the __fastcall arguments (ECX, EDX) are already the first
+    // two arguments (RCX, RDX), and RSI/RDI are preserved by the callee. The caller provides 32
+    // bytes of shadow space and a 16 byte aligned stack: the block entry return address and the
+    // 8 pushes of X86Emit_PUSHAD leave RSP 8 bytes off alignment, so reserve 40 bytes.
+    a.sub(asmjit::x86::rsp, 40);
+    a.mov(asmjit::x86::r15, (uint64_t)offset);
+    a.call(asmjit::x86::r15);
+    a.add(asmjit::x86::rsp, 40);
+    return;
+#endif
     // Save RSI/RDI (used as MPE register base pointers by the JIT)
     a.push(asmjit::x86::rsi);
     a.push(asmjit::x86::rdi);
@@ -4978,3 +5059,5 @@ void NativeCodeCache::X86Emit_MOVIR_Ptr(const uintptr_t addr, const x86Reg regDe
   // On 32-bit, MOVIR with the 32-bit immediate is correct (host pointers fit).
   X86Emit_MOVIR((int32)addr, regDest);
 }
+
+#endif // !USE_A64_JIT

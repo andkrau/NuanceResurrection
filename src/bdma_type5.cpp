@@ -6,6 +6,7 @@
 #include "byteswap.h"
 #include "NuonEnvironment.h"
 #include "video.h"
+#include "bdma_type6.h"
 
 extern VidChannel structMainChannel;
 extern NuonEnvironment nuonEnv;
@@ -191,6 +192,97 @@ void BDMA_Type5_Write_0(MPE &mpe, const uint32 flags, const uint32 baseaddr, con
     pSrcZ += srcBStep;
     pDestColor += destBStep;
     pDestZ += destBStep;
+  }
+}
+
+// 16+16Z writes (pixel types 9-11 and 13-14) in any direction (bva). Same DRAM layout and Z handling
+// as BDMA_Type5_Write_0; the MPE pixels are consecutive (16+16Z, or 16 bit when the Z comparison
+// field is 7).
+void BDMA_Type5_Write_Dir(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
+{
+  const bool bRemote = flags & (1U << 28);
+  const bool bDirect = flags & (1U << 27);
+  const bool bDup = flags & (3U << 26); //bDup = dup | direct
+  const int32 xsize = (int32)((flags >> 13) & 0x7F8U);
+  const uint32 zcompare = (flags >> 1) & 0x07U;
+  const uint32 pixtype = (flags >> 4) & 0x0FU;
+  const uint32 bva = ((flags >> 7) & 0x06U) | (flags & 0x01U);
+  const uint32 sdramBase = baseaddr & 0x7FFFFFFEU;
+  const uint32 mpeBase = intaddr & 0x7FFFFFFCU;
+  const int32 xlen = (int32)((xinfo >> 16) & 0x3FFU);
+  const int32 xpos = (int32)(xinfo & 0x7FFU);
+  const int32 ylen = (int32)((yinfo >> 16) & 0x3FFU);
+  const int32 ypos = (int32)(yinfo & 0x7FFU);
+
+  uint32 map = 0;
+  uint32 zmap = 1;
+  if(pixtype >= 13)
+  {
+    map = pixtype - 13;
+    zmap = 2;
+  }
+  else if(pixtype >= 9)
+  {
+    map = pixtype - 9;
+    zmap = 3;
+  }
+
+  const bool bUpdateZ = (zcompare != 7);
+
+  //internal address is: bRemote ? system address (but still in MPE memory) : local to MPE
+  const uint16* const intMemory = (uint16*)nuonEnv.GetPointerToMemory(bRemote ? (mpeBase >> 23) & 0x1Fu : mpe.mpeIndex, mpeBase & 0x207FFFFF, false);
+
+  //base address is always a system address (absolute)
+  uint16* const baseMemory = (uint16*)nuonEnv.GetPointerToMemory((sdramBase >> 23) & 0x1Fu, sdramBase, false);
+
+  const int32 destOffset = ypos * xsize + xpos;
+  uint16* const pDestColor = baseMemory + (xsize * structMainChannel.src_height * map + destOffset);
+  uint16* const pDestZ = baseMemory + (xsize * structMainChannel.src_height * zmap + destOffset);
+
+  //source pixel (color, Z), kept in memory (big endian) order
+  uint16 dupValue[2];
+  const uint16* pSrc;
+  int32 srcStep; //in 16 bit units
+  if(bDup)
+  {
+    if(bDirect)
+    {
+      //Direct and Dup: intaddr is data
+      dupValue[0] = SwapBytes((uint16)(intaddr >> 16));
+      dupValue[1] = SwapBytes((uint16)(intaddr & 0xFFFFU));
+    }
+    else
+    {
+      //Dup but not Direct: one MPE pixel repeated
+      dupValue[0] = intMemory[0];
+      dupValue[1] = intMemory[1];
+    }
+    pSrc = dupValue;
+    srcStep = 0;
+  }
+  else
+  {
+    pSrc = intMemory;
+    srcStep = bUpdateZ ? 2 : 1;
+  }
+
+  int32 aStart, aStep, bStart, bStep, aCount, bCount;
+  BilinearWalkOrder(bva, xsize, xlen, ylen, aStart, aStep, bStart, bStep, aCount, bCount);
+
+  for(int32 b = 0; b < bCount; b++)
+  {
+    for(int32 a = 0; a < aCount; a++)
+    {
+      const int32 i = bStart + b * bStep + aStart + a * aStep;
+      if(!bUpdateZ)
+        pDestColor[i] = pSrc[0];
+      else if(!BilinearZInhibitsWrite(zcompare, SwapBytes(pDestZ[i]), SwapBytes(pSrc[1])))
+      {
+        pDestColor[i] = pSrc[0];
+        pDestZ[i] = pSrc[1];
+      }
+      pSrc += srcStep;
+    }
   }
 }
 

@@ -170,4 +170,8 @@ class MPE;
 void ControllerInitialize(MPE &mpe);
 void DeviceDetect(MPE &mpe);
 
+// Quadrature spinner on controller 1 (enabled by the [Spinner] cfg option)
+void SpinnerAddCounts(int32 counts); // host mouse X counts, any thread
+void SpinnerUpdate();                // once per video frame: writes d5.spinner1
+
 #endif

@@ -1,4 +1,5 @@
 #include "basetypes.h"
+#include "liveaudio.h"
 
 #include <cstdio>
 #include <string>
@@ -504,7 +505,7 @@ bool Load(const char* file = nullptr)
       nuonEnv.mpe[3].Go();
       s_loadedOnce = true;
       UpdateControlPanelDisplay();
-      SetWindowPos(display.hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
+      SetWindowPos(display.hWnd, nuonEnv.bAlwaysOnTop ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
       Run();
       return true;
     }
@@ -564,6 +565,37 @@ static int EditIDToCtrlrBitnum(int id)
   }
 }
 
+// Analog stick axis (0 = X, 1 = Y) set by an edit control, or -1 for a button control
+static int EditIDToAnalogAxis(int id)
+{
+  switch (id)
+  {
+  case IDD_SET_ANALOGX:
+    return 0;
+
+  case IDD_SET_ANALOGY:
+    return 1;
+
+  default:
+    return -1;
+  }
+}
+
+static const ControllerButtonMapping& GetEditMapping(int id)
+{
+  const int axis = EditIDToAnalogAxis(id);
+  return (axis >= 0) ? nuonEnv.GetAnalogMapping(axis) : nuonEnv.GetMappingForCTRLRBitnum(EditIDToCtrlrBitnum(id));
+}
+
+static void SetEditMapping(int id, const ControllerButtonMapping& mapping)
+{
+  const int axis = EditIDToAnalogAxis(id);
+  if (axis >= 0)
+    nuonEnv.SetAnalogMapping(axis, mapping);
+  else
+    nuonEnv.SetControllerButtonMapping(EditIDToCtrlrBitnum(id), mapping);
+}
+
 void SetNewMapping(HWND hWnd, InputManager::InputType type, int idx, int subIdx)
 {
   char mappingStr[ControllerButtonMapping::MAPPING_STRING_SIZE];
@@ -584,7 +616,8 @@ LRESULT APIENTRY SetButtonControlProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
   {
     MSG* msg = (MSG*)lParam;
 
-    if (msg->message == WM_KEYDOWN)
+    // The analog stick boxes only take joystick axes, so keys keep their default processing (Tab, Escape)
+    if ((msg->message == WM_KEYDOWN) && (EditIDToAnalogAxis(GetDlgCtrlID(hWnd)) < 0))
     {
       switch (msg->wParam)
       {
@@ -637,7 +670,9 @@ static void AnyJoyPressed(void* ctx, InputManager::InputType type, int idx, int 
     _op(IDC_SET_A); \
     _op(IDC_SET_B); \
     _op(IDC_SET_L); \
-    _op(IDC_SET_R)
+    _op(IDC_SET_R); \
+    _op(IDD_SET_ANALOGX); \
+    _op(IDD_SET_ANALOGY)
 
 static constexpr unsigned int IDT_JOY_TIMER = 0x00000001;
 static HWND hFocusedWnd = nullptr;
@@ -689,7 +724,7 @@ do { \
   { \
     pOrigEditProc = proc; \
   } \
-  nuonEnv.GetMappingForCTRLRBitnum(EditIDToCtrlrBitnum(id)).toString(mappingStr, _countof(mappingStr)); \
+  GetEditMapping(id).toString(mappingStr, _countof(mappingStr)); \
   SetWindowText(hwndCtrl, mappingStr); \
 } while (0)
       FOR_ALL_JOY_EDIT_CTRLS(INIT_CTRLR_EDIT);
@@ -753,7 +788,7 @@ do { \
   GetWindowTextA(hEditWnd, dlgText, _countof(dlgText)); \
   ControllerButtonMapping newMap; \
   ControllerButtonMapping::fromString(dlgText, &newMap); \
-  nuonEnv.SetControllerButtonMapping(EditIDToCtrlrBitnum(id), newMap); \
+  SetEditMapping(id, newMap); \
 } while (0)
         FOR_ALL_JOY_EDIT_CTRLS(APPLY_MAPPING);
 #undef APPLY_MAPPING
@@ -806,6 +841,8 @@ do { \
     case IDC_SET_B:
     case IDC_SET_L:
     case IDC_SET_R:
+    case IDD_SET_ANALOGX:
+    case IDD_SET_ANALOGY:
       switch (HIWORD(wParam))
       {
       case EN_SETFOCUS:
@@ -847,7 +884,8 @@ do { \
 
       im->UpdateState(NULL, AnyJoyPressed, &ctx);
 
-      if (ctx.pressed)
+      // An analog stick box takes only a joystick axis: push the stick right (X) or up (Y)
+      if (ctx.pressed && ((ctx.type == InputManager::JOYAXIS) || (EditIDToAnalogAxis(GetDlgCtrlID(hFocusedWnd)) < 0)))
       {
         SetNewMapping(hFocusedWnd, ctx.type, ctx.idx, ctx.subIdx);
       }
@@ -1084,6 +1122,19 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
   display.applyControllerState = ApplyControllerState;
   display.resizeHandler = OnDisplayResize;
   display.paintHandler = OnDisplayPaint;
+  display.bLockAspect = nuonEnv.bLockAspect4x3;
+  bVideoKeep4x3 = nuonEnv.bLockAspect4x3;
+  if(nuonEnv.windowWidth > 0)
+  {
+    display.clientWidth = nuonEnv.windowWidth;
+    display.clientHeight = nuonEnv.windowHeight; // replaced by width*3/4 with [LockAspect4x3]
+  }
+  if(nuonEnv.bWindowPosValid)
+  {
+    display.x = nuonEnv.windowX;
+    display.y = nuonEnv.windowY;
+  }
+  display.bAlwaysOnTop = nuonEnv.bAlwaysOnTop;
 
   display.Create();
   while (!display.bVisible) {}
@@ -1220,6 +1271,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         static uint64 last_time1 = useconds_since_start();
         static uint64 last_time2 = useconds_since_start();
         static uint64 last_time3 = useconds_since_start();
+        static uint64 last_time4 = useconds_since_start();
         const uint64 new_time = useconds_since_start();
 
         // sysTimer0 (BIOS, should always be 200Hz) //!! IS3 maybe reconfigures it though!
@@ -1242,6 +1294,19 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         }
         } else last_time1 = new_time;
 
+        // sysTimer2 (User): the next deadline advances by the rate so that short periods keep
+        // their average rate; resynchronize when far behind
+        if (nuonEnv.timer_rate[3] > 0)
+        {
+        if (new_time >= last_time4 + nuonEnv.timer_rate[3])
+        {
+          nuonEnv.ScheduleInterrupt(INT_SYSTIMER2);
+          last_time4 += nuonEnv.timer_rate[3];
+          if (new_time - last_time4 > 50000)
+            last_time4 = new_time;
+        }
+        } else last_time4 = new_time;
+
         // vidTimer (should always be 50Hz or 60Hz)
         if (nuonEnv.timer_rate[2] > 0)
         {
@@ -1250,6 +1315,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
           IncrementVideoFieldCounter();
           nuonEnv.TriggerVideoInterrupt();
           nuonEnv.trigger_render_video = true;
+          LiveAudio_Poll();   // live audio injection mailbox (liveaudio.h)
 
           // check if the vsync that has passed allows the MPE3 now to continue (if it was blocked by VidSync)
           const uint32 fieldCounter = SwapBytes(*((uint32*)&nuonEnv.systemBusDRAM[VIDEO_FIELD_COUNTER_ADDRESS & SYSTEM_BUS_VALID_MEMORY_MASK]));
@@ -1313,6 +1379,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 /********************************************************************
 CLEANUP AND APPLICATION SHUTDOWN CODE
 ********************************************************************/
+
+  if(nuonEnv.bRememberWindow)
+  {
+    int w, h, x, y;
+    display.GetNormalGeometry(w, h, x, y);
+    nuonEnv.SaveWindowGeometry(w, h, x, y);
+  }
 
   ShowWindow(hDlg,FALSE);
   ShowWindow(hStatusDlg,FALSE);

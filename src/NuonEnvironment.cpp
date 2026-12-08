@@ -7,6 +7,7 @@
 
 #include "GLWindow.h"
 #include "audio.h"
+#include "liveaudio.h"
 #include "Bios.h"
 #include "file.h"
 #include "mpe.h"
@@ -15,7 +16,12 @@
 #include "joystick.h"
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
+#include "pe_loader.h"
 #include "byteswap.h"
+#include <cctype>
+#include <cstdlib>
+#include <string>
+#include "mpeg_hw.h"
 
 #ifndef LIBRETRO
 // Standalone only: in the libretro core RetroArch owns audio output, retro_run
@@ -70,6 +76,20 @@ extern VidDisplay structMainDisplay;
     const uint32 r = nuonEnv->audioRingReadPos.load(std::memory_order_relaxed);
     const uint32 w = nuonEnv->audioRingWritePos.load(std::memory_order_acquire);
     const uint32 avail = w - r; // unsigned wrap is fine: gap is bounded by ringSize
+
+    // Jitter cushion: after the ring ran dry, wait until AUDIO_PRIME_MS are buffered before playing
+    // again. Production and playback run at the same rate, so without it the ring stays nearly
+    // empty and every producer delay longer than the data in hand becomes a dropout
+    if(!nuonEnv->audioPrimed)
+    {
+      if(avail < nuonEnv->audioPrimeBytes)
+      {
+        memset(pOutput, 0, bytesNeeded);
+        return;
+      }
+      nuonEnv->audioPrimed = true;
+    }
+
     const ma_uint32 toCopy = (bytesNeeded < avail) ? bytesNeeded : avail;
 
     if(toCopy > 0)
@@ -88,7 +108,10 @@ extern VidDisplay structMainDisplay;
     }
 
     if(toCopy < bytesNeeded)
+    {
       memset((uint8*)pOutput + toCopy, 0, bytesNeeded - toCopy); // true underrun (producer behind)
+      nuonEnv->audioPrimed = false;
+    }
   }
 #endif
 
@@ -97,6 +120,21 @@ extern VidDisplay structMainDisplay;
 //Format is signed 16 bit stereo samples (for now, due to most apps using NISE)
 //Nuon sound samples must be byte-swapped for use by libraries which require
 //little-endian byte ordering (handled in ConvertNuonAudioData)
+
+//Size of the host audio ring: AUDIO_RING_SLOTS periods, and at least AUDIO_RING_MIN_MS of audio.
+//Programs with short periods (the presentation engine plays 5 ms halves) would otherwise have a
+//ring shorter than the host's own scheduling and output periods, and lose audio to underruns and
+//to periods dropped when a burst finds the ring full
+static uint32 AudioRingBytes(const uint32 periodBytes, const uint32 rate, const uint32 minSlots, const uint32 minMs)
+{
+  if(periodBytes == 0)
+    return 0;
+  const uint32 minBytes = (uint32)(((uint64)rate * 4 * minMs) / 1000); // s16 stereo
+  uint32 slots = (minBytes + periodBytes - 1) / periodBytes;
+  if(slots < minSlots)
+    slots = minSlots;
+  return slots * periodBytes;
+}
 
 void NuonEnvironment::InitAudio()
 {
@@ -116,7 +154,7 @@ void NuonEnvironment::InitAudio()
     if(audioRing && audioRingPeriodBytes == newPeriodBytes && audioDeviceRate == nuonAudioPlaybackRate)
       return;
     audioRingPeriodBytes = newPeriodBytes;
-    audioRingSize        = AUDIO_RING_SLOTS * audioRingPeriodBytes;
+    audioRingSize        = AudioRingBytes(audioRingPeriodBytes, nuonAudioPlaybackRate, AUDIO_RING_SLOTS, AUDIO_RING_MIN_MS);
     delete[] audioRing;
     audioRing = new uint8[audioRingSize];
     audioRingWritePos.store(0, std::memory_order_relaxed);
@@ -133,11 +171,16 @@ void NuonEnvironment::InitAudio()
 
   // (Re)allocate the SPSC ring sized for the current Nuon period
   audioRingPeriodBytes = nuonAudioBufferSize >> 1;
-  audioRingSize        = AUDIO_RING_SLOTS * audioRingPeriodBytes;
+  audioRingSize        = AudioRingBytes(audioRingPeriodBytes, nuonAudioPlaybackRate, AUDIO_RING_SLOTS, AUDIO_RING_MIN_MS);
   delete[] audioRing;
   audioRing = new uint8[audioRingSize];
   audioRingWritePos.store(0, std::memory_order_relaxed);
   audioRingReadPos.store(0, std::memory_order_relaxed);
+  // jitter cushion: AUDIO_PRIME_MS, at most half the ring, whole frames
+  audioPrimeBytes = (uint32)(((uint64)nuonAudioPlaybackRate * 4 * AUDIO_PRIME_MS) / 1000) & ~3U;
+  if(audioPrimeBytes > (audioRingSize >> 1))
+    audioPrimeBytes = (audioRingSize >> 1) & ~3U;
+  audioPrimed = false;
 
   // both should never happen
   audioDeviceRate = nuonAudioPlaybackRate;
@@ -183,8 +226,14 @@ void NuonEnvironment::InitAudio()
 // pNuonAudioBuffer points at the previous game's memory.
 void NuonEnvironment::ResetForReload()
 {
+  // A presentation engine left loaded by the previous run must not keep running
+  PE_Reset();
+
   // Drop audio device, the new game's BIOS calls will lazily re-create it
   CloseAudio();
+  // Stop live audio capture; the next program asks again through the mailbox
+  LiveAudio_Stop();
+  systemBusDRAM[LIVEAUDIO_MAILBOX & SYSTEM_BUS_VALID_MEMORY_MASK] = 0;
 
   // see Init()
   pNuonAudioBuffer = nullptr;
@@ -199,6 +248,7 @@ void NuonEnvironment::ResetForReload()
   for(uint32 i = 0; i < 4; i++)
     mpe[i].Reset();
   pendingCommRequests = 0;
+  MpegHW_Reset();
 
   // Re-install BIOS dispatch tables
   InitBios();
@@ -272,6 +322,23 @@ void NuonEnvironment::SetAudioVolume(uint32 volume)
 #endif
 }
 
+bool NuonEnvironment::PushAudioPeriod(const uint8* pPeriod)
+{
+  if(!audioRing)
+    return false;
+
+  const uint32 periodBytes = audioRingPeriodBytes;
+  const uint32 ringSize    = audioRingSize;
+  const uint32 w           = audioRingWritePos.load(std::memory_order_relaxed);
+  const uint32 r           = audioRingReadPos.load(std::memory_order_acquire);
+  if((w - r) + periodBytes > ringSize) // ring is full - back-pressure
+    return false;
+
+  ConvertNuonAudioData(pPeriod, audioRing + (w % ringSize), periodBytes);
+  audioRingWritePos.store(w + periodBytes, std::memory_order_release);
+  return true;
+}
+
 bool NuonEnvironment::TryPushAudioPeriod()
 {
   if(!pNuonAudioBuffer || !audioRing)
@@ -341,7 +408,23 @@ uint32 NuonEnvironment::DrainAudioRing(int16_t* dst, uint32 maxFrames)
   return toCopy / 4;
 }
 
+#ifdef USE_A64_JIT
+// The Arm64 JIT's differential test watches which guest addresses the
+// interpreter touches (a64_difftest.cpp). Null outside that test.
+void (*a64MemoryTraceHook)(uint32 address, void *pointer) = nullptr;
+
 void *NuonEnvironment::GetPointerToMemory(const uint32 mpe_idx, const uint32 address, const bool bCheckAddress)
+{
+  void * const pointer = GetPointerToMemoryUntraced(mpe_idx, address, bCheckAddress);
+  if(a64MemoryTraceHook)
+    a64MemoryTraceHook(address, pointer);
+  return pointer;
+}
+
+void *NuonEnvironment::GetPointerToMemoryUntraced(const uint32 mpe_idx, const uint32 address, const bool bCheckAddress)
+#else
+void *NuonEnvironment::GetPointerToMemory(const uint32 mpe_idx, const uint32 address, const bool bCheckAddress)
+#endif
 {
   if(address < MPE_ADDR_SPACE_BASE)
   {
@@ -476,6 +559,16 @@ void NuonEnvironment::WriteFile(MPE &MPE, uint32 fd, uint32 buf, uint32 len)
 void NuonEnvironment::Init()
 {
   init_nuon_mem(mainBusDRAM, MAIN_BUS_SIZE);
+  // Main-bus RAM is where games put their frame buffers, and a game may show
+  // one, or build on one, before it has written to it: Tempest 3000 starts
+  // every game by fading down whatever was there. The 0xCD filler is bright
+  // magenta as a YCrCb pixel, so that is what the game opened with. Black
+  // (Y 16, Cr 128, Cb 128, alpha 0) is what it gets instead. Like 0xCD, it is
+  // a value no game can be relying on.
+  for(uint32 i = 0; i + 3 < MAIN_BUS_SIZE; i += 4)
+  {
+    mainBusDRAM[i] = 0x10; mainBusDRAM[i + 1] = 0x80; mainBusDRAM[i + 2] = 0x80; mainBusDRAM[i + 3] = 0x00;
+  }
   init_nuon_mem(systemBusDRAM, SYSTEM_BUS_SIZE);
 
   dvdBase = new char[1];
@@ -484,17 +577,34 @@ void NuonEnvironment::Init()
 
   bAutomaticLoadPopup = true;
 
+  bLockAspect4x3 = false;
+
+  windowWidth = 0;
+  windowHeight = 0;
+  windowX = 0;
+  windowY = 0;
+  bWindowPosValid = false;
+  bRememberWindow = false;
+
   bUseCRTshader = true;
 
   bStartFullscreen = true;
+
+  bSpinner = false;
+  spinnerScale = 1.0f;
+  bSpinnerInvert = false;
+  bAlwaysOnTop = true;
 
   trigger_render_video = false;
 
   timer_rate[0] = -1;
   timer_rate[1] = -1;
   timer_rate[2] = -1;
+  timer_rate[3] = -1;
 
   schedule_intsrc = 0;
+  bPEPump = false;
+  bPEVideoInterrupt = false;
 
   for(uint32 i = 0; i < 4; i++)
     mpe[i].Init(i, mainBusDRAM, systemBusDRAM, flashEEPROM.GetBasePointer());
@@ -564,6 +674,23 @@ void NuonEnvironment::Init()
 
   LoadConfigFile(cfgFileName);
 
+#ifdef USE_A64_JIT
+  // The environment wins over nuance.cfg, so the emitter can be tried without
+  // editing the file: NUANCE_ARM64_JIT=1 switches it on, =0 off.
+  if(const char * const a64Jit = getenv("NUANCE_ARM64_JIT"))
+    compilerOptions.bArm64NativeCode = (atoi(a64Jit) != 0);
+#endif
+  // NUANCE_MPE3_HACK=0, 1 or 2 overrides [MPE3PacketHack]: off, on, or on only
+  // for the range Tempest 3000's level select needs.
+  if(const char * const hack = getenv("NUANCE_MPE3_HACK"))
+    compilerOptions.bMPE3PacketHack = (char)atoi(hack);
+  // NUANCE_MAX_FPS=<frames per second> overrides [MaxFrameRate]; 0 removes the limit.
+  if(const char * const maxFps = getenv("NUANCE_MAX_FPS"))
+  {
+    const int fps = atoi(maxFps);
+    maxGameFps = (fps > 0 && fps < 60) ? (uint32)fps : 0;
+  }
+
   if (debugLogFile)
   {
     fclose(debugLogFile);
@@ -592,6 +719,8 @@ void NuonEnvironment::Init()
   kprintUpdated = false;
 
   cycleCounter = 0;
+
+  MpegHW_Reset();
 
   //Initialize the BIOS
   InitBios();
@@ -629,6 +758,7 @@ NuonEnvironment::~NuonEnvironment()
 
   //Close stream and shut down audio library
   CloseAudio();
+  LiveAudio_Stop();
 
   //Free up string memory
   delete[] dvdBase;
@@ -738,12 +868,16 @@ do { \
     CHECK_STR(str, "R", CTRLR_BITNUM_BUTTON_R);
     CHECK_STR(str, "NUON", CTRLR_BITNUM_BUTTON_NUON);
     CHECK_STR(str, "START", CTRLR_BITNUM_BUTTON_START);
+    // The analog stick axes take the two slots after the 16 button bits
+    CHECK_STR(str, "ANALOG_X", 16);
+    CHECK_STR(str, "ANALOG_Y", 17);
   }
 
   return false;
 }
 
 // Format is <CPAD_[UP,DOWN,LEFT,RIGHT]>|<DPAD_[UP,DOWN,LEFT,RIGHT]>|<A,B,L,R,NUON,START> = <JOYBUT,JOYAXIS,JOYPOV>_<idx>_<subIdx>
+// or <ANALOG_X,ANALOG_Y> = JOYAXIS_<idx>_<subIdx> (bitnum 16, 17)
 bool NuonEnvironment::ParseJoyButtonConf(char buf[1025], unsigned int *bitnum, ControllerButtonMapping *mapping)
 {
   char tmpBuf[1025];
@@ -800,6 +934,114 @@ ConfigTokenType NuonEnvironment::ReadConfigLine(FILE *file, char buf[1025])
   }
 }
 
+// Parses "<int><sep><int>", e.g. "960x720" or "100,-20"
+static bool ParseIntPair(const char* str, const char sep, int& a, int& b)
+{
+  char* end;
+  const long v0 = strtol(str, &end, 10);
+  if ((end == str) || (tolower((unsigned char)*end) != sep))
+    return false;
+  const char* const str2 = end + 1;
+  const long v1 = strtol(str2, &end, 10);
+  if ((end == str2) || (*end != '\0'))
+    return false;
+  a = (int)v0;
+  b = (int)v1;
+  return true;
+}
+
+// Sets the value of [section] in the text of a cfg file: replaces the first non-empty
+// line after the section header, or inserts one if that line is a comment or another
+// section. A missing section is appended at the end.
+static void SetConfigValue(std::string& text, const char* const section, const char* const value, const char* const nl)
+{
+  const std::string header = std::string("[") + section + ']';
+  size_t lineStart = 0;
+  while (lineStart < text.size())
+  {
+    size_t lineEnd = text.find('\n', lineStart);
+    if (lineEnd == std::string::npos)
+      lineEnd = text.size();
+    std::string line = text.substr(lineStart, lineEnd - lineStart);
+    while (!line.empty() && isspace((unsigned char)line.back()))
+      line.pop_back();
+    const size_t first = line.find_first_not_of(" \t");
+    if ((first != std::string::npos) && !_stricmp(line.c_str() + first, header.c_str()))
+    {
+      size_t valueStart = (lineEnd < text.size()) ? lineEnd + 1 : text.size();
+      if (lineEnd == text.size())
+      {
+        text += nl;
+        valueStart = text.size();
+      }
+      // Skip empty lines, as ReadConfigLine does
+      size_t pos = valueStart;
+      while (pos < text.size())
+      {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos)
+          end = text.size();
+        const std::string l = text.substr(pos, end - pos);
+        const size_t f = l.find_first_not_of(" \t\r");
+        if (f != std::string::npos)
+        {
+          if ((l[f] != '[') && (l[f] != ';'))
+          {
+            size_t valueEnd = end;
+            if ((valueEnd > pos) && (text[valueEnd - 1] == '\r'))
+              valueEnd--;
+            text.replace(pos, valueEnd - pos, value);
+            return;
+          }
+          break;
+        }
+        pos = (end < text.size()) ? end + 1 : text.size();
+      }
+      text.insert(valueStart, std::string(value) + nl);
+      return;
+    }
+    lineStart = lineEnd + 1;
+  }
+
+  if (!text.empty() && (text.back() != '\n'))
+    text += nl;
+  text += nl + header + nl + value + nl;
+}
+
+bool NuonEnvironment::SaveWindowGeometry(const int width, const int height, const int x, const int y)
+{
+  windowWidth = width;
+  windowHeight = height;
+  windowX = x;
+  windowY = y;
+  bWindowPosValid = true;
+
+  // Only these two values change; the rest of the file (comments, order) stays as it is
+  std::string text;
+  FILE* file;
+  if (fopen_s(&file, cfgFileName.c_str(), "rb") == 0)
+  {
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), file)) > 0)
+      text.append(buf, n);
+    fclose(file);
+  }
+  const char* const nl = (text.find("\r\n") != std::string::npos) ? "\r\n" : "\n";
+
+  char value[32];
+  snprintf(value, sizeof(value), "%dx%d", width, height);
+  SetConfigValue(text, "WindowSize", value, nl);
+  snprintf(value, sizeof(value), "%d,%d", x, y);
+  SetConfigValue(text, "WindowPosition", value, nl);
+
+  if (fopen_s(&file, cfgFileName.c_str(), "wb") != 0)
+    return false;
+  const bool ok = fwrite(text.data(), 1, text.size(), file) == text.size();
+  fclose(file);
+  return ok;
+}
+
 bool NuonEnvironment::SaveConfigFile(const char* const fileName)
 {
   FILE* configFile;
@@ -817,10 +1059,19 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
   fprintf_s(configFile, "[DynamicCompiler]\n");
   fprintf_s(configFile, "%s\n\n", compilerOptions.bAllowCompile ? "Enabled" : "Disabled");
 
+#ifdef USE_A64_JIT
+  fprintf_s(configFile, "[Arm64NativeCode]\n");
+  fprintf_s(configFile, "%s\n\n", compilerOptions.bArm64NativeCode ? "Enabled" : "Disabled");
+#endif
+
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
   fprintf_s(configFile, "[DumpCompiledBlocks]\n");
   fprintf_s(configFile, "%s\n\n", compilerOptions.bDumpBlocks ? "Enabled" : "Disabled");
 #endif
+
+  fprintf_s(configFile, "[LiveAudio]\n");
+  fprintf_s(configFile, "%s\n\n", LiveAudio_GetMode() == LiveAudioMode::Loopback ? "Loopback" :
+                                   LiveAudio_GetMode() == LiveAudioMode::Capture ? "Capture" : "Disabled");
 
   fprintf_s(configFile, "[CompilerDeadCodeElimination]\n");
   fprintf_s(configFile, "%s\n\n", compilerOptions.bDeadCodeElimination ? "Enabled" : "Disabled");
@@ -828,17 +1079,57 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
   fprintf_s(configFile, "[CompilerConstantPropagation]\n");
   fprintf_s(configFile, "%s\n\n", compilerOptions.bConstantPropagation ? "Enabled" : "Disabled");
 
+  fprintf_s(configFile, "[MaxFrameRate]\n");
+  if(maxGameFps)
+    fprintf_s(configFile, "%u\n\n", maxGameFps);
+  else
+    fprintf_s(configFile, "Disabled\n\n");
+
   fprintf_s(configFile, "[MPE3PacketHack]\n");
   fprintf_s(configFile, "%s\n\n", compilerOptions.bMPE3PacketHack ? (compilerOptions.bMPE3PacketHack == 2 ? "T3K" : "Enabled") : "Disabled");
 
   fprintf_s(configFile, "[AutomaticLoadPopup]\n");
   fprintf_s(configFile, "%s\n\n", bAutomaticLoadPopup ? "Enabled" : "Disabled");
 
+  fprintf_s(configFile, "[LockAspect4x3]\n");
+  fprintf_s(configFile, "%s\n\n", bLockAspect4x3 ? "Enabled" : "Disabled");
+
+  if (windowWidth > 0)
+  {
+    fprintf_s(configFile, "[WindowSize]\n");
+    fprintf_s(configFile, "%dx%d\n\n", windowWidth, windowHeight);
+  }
+
+  if (bWindowPosValid)
+  {
+    fprintf_s(configFile, "[WindowPosition]\n");
+    fprintf_s(configFile, "%d,%d\n\n", windowX, windowY);
+  }
+
+  fprintf_s(configFile, "[RememberWindow]\n");
+  fprintf_s(configFile, "%s\n\n", bRememberWindow ? "Enabled" : "Disabled");
+
   fprintf_s(configFile, "[UseCRTshader]\n");
   fprintf_s(configFile, "%s\n\n", bUseCRTshader ? "Enabled" : "Disabled");
 
   fprintf_s(configFile, "[StartFullscreen]\n");
   fprintf_s(configFile, "%s\n\n", bStartFullscreen ? "Enabled" : "Disabled");
+
+  fprintf_s(configFile, "[Spinner]\n");
+  fprintf_s(configFile, "%s\n\n", bSpinner ? "Enabled" : "Disabled");
+
+  fprintf_s(configFile, "[SpinnerScale]\n");
+  fprintf_s(configFile, "%g\n\n", spinnerScale);
+
+  fprintf_s(configFile, "[SpinnerInvert]\n");
+  fprintf_s(configFile, "%s\n\n", bSpinnerInvert ? "Enabled" : "Disabled");
+  if (!presentationEngineFile.empty())
+  {
+    fprintf_s(configFile, "[PresentationEngine]\n");
+    fprintf_s(configFile, "%s\n\n", presentationEngineFile.c_str());
+  }
+  fprintf_s(configFile, "[AlwaysOnTop]\n");
+  fprintf_s(configFile, "%s\n\n", bAlwaysOnTop ? "Enabled" : "Disabled");
 
   if (debugLogFileName)
   {
@@ -898,7 +1189,7 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
     case CTRLR_BITNUM_UNUSED_1:
       // Fall through
     case CTRLR_BITNUM_UNUSED_2:
-      //Fall through
+      // Fall through
     default:
       continue;
     }
@@ -906,6 +1197,12 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
     char mappingStr[ControllerButtonMapping::MAPPING_STRING_SIZE];
     controller1Mapping[i].toString(mappingStr, _countof(mappingStr));
     fprintf_s(configFile, "%s = %s\n", ctrlrStr, mappingStr);
+  }
+  for (unsigned int i = 0; i < _countof(controller1AnalogMapping); i++)
+  {
+    char mappingStr[ControllerButtonMapping::MAPPING_STRING_SIZE];
+    controller1AnalogMapping[i].toString(mappingStr, _countof(mappingStr));
+    fprintf_s(configFile, "%s = %s\n", i ? "ANALOG_Y" : "ANALOG_X", mappingStr);
   }
   fprintf_s(configFile, "\n");
 
@@ -979,6 +1276,15 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           tokenType = ReadConfigLine(configFile,line);
           compilerOptions.bAllowCompile = !_stricmp(line,"Enabled");
         }
+        else if(_strnicmp(&line[1],"Arm64NativeCode]",sizeof("Arm64NativeCode]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          // "Auto", or anything else, leaves the platform's default in place
+          if(!_stricmp(line,"Enabled"))
+            compilerOptions.bArm64NativeCode = true;
+          else if(!_stricmp(line,"Disabled"))
+            compilerOptions.bArm64NativeCode = false;
+        }
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
         else if(_strnicmp(&line[1],"DumpCompiledBlocks]",sizeof("DumpCompiledBlocks]")) == 0)
         {
@@ -986,6 +1292,13 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           compilerOptions.bDumpBlocks = !_stricmp(line,"Enabled");
         }
 #endif
+        else if(_strnicmp(&line[1],"LiveAudio]",sizeof("LiveAudio]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line,0,1024);
+          LiveAudio_SetMode(!_stricmp(line,"Capture") ? LiveAudioMode::Capture :
+                            !_stricmp(line,"Disabled") ? LiveAudioMode::Disabled : LiveAudioMode::Loopback);
+        }
         else if(_strnicmp(&line[1],"CompilerDeadCodeElimination]",sizeof("CompilerDeadCodeElimination]")) == 0)
         {
           tokenType = ReadConfigLine(configFile,line);
@@ -995,6 +1308,12 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
         {
           tokenType = ReadConfigLine(configFile,line);
           compilerOptions.bConstantPropagation = !_stricmp(line,"Enabled");
+        }
+        else if(_strnicmp(&line[1],"MaxFrameRate]",sizeof("MaxFrameRate]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          const int fps = atoi(line); // "Disabled" reads as 0
+          maxGameFps = (fps > 0 && fps < 60) ? (uint32)fps : 0;
         }
         else if(_strnicmp(&line[1],"MPE3PacketHack]",sizeof("MPE3PacketHack]")) == 0)
         {
@@ -1006,6 +1325,35 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           tokenType = ReadConfigLine(configFile,line);
           bAutomaticLoadPopup = !_stricmp(line,"Enabled");
         }
+        else if(_strnicmp(&line[1],"LockAspect4x3]",sizeof("LockAspect4x3]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          bLockAspect4x3 = !_stricmp(line,"Enabled");
+        }
+        else if(_strnicmp(&line[1],"WindowSize]",sizeof("WindowSize]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          int w, h;
+          if (ParseIntPair(line, 'x', w, h) && (w >= 64) && (h >= 48) && (w <= 16384) && (h <= 16384))
+          {
+            windowWidth = w;
+            windowHeight = h;
+          }
+        }
+        else if(_strnicmp(&line[1],"WindowPosition]",sizeof("WindowPosition]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          bWindowPosValid = ParseIntPair(line, ',', windowX, windowY);
+        }
+        else if(_strnicmp(&line[1],"RememberWindow]",sizeof("RememberWindow]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          bRememberWindow = !_stricmp(line,"Enabled");
+        }
         else if(_strnicmp(&line[1],"UseCRTshader]",sizeof("UseCRTshader]")) == 0)
         {
           tokenType = ReadConfigLine(configFile,line);
@@ -1016,6 +1364,36 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           tokenType = ReadConfigLine(configFile,line);
           ReplaceNewline(line, 0, 1024);
           bStartFullscreen = !_stricmp(line,"Enabled");
+        }
+        else if(_strnicmp(&line[1],"Spinner]",sizeof("Spinner]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          bSpinner = !_stricmp(line,"Enabled");
+        }
+        else if(_strnicmp(&line[1],"SpinnerScale]",sizeof("SpinnerScale]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          const float scale = (float)atof(line);
+          if ((scale > 0.0f) && (scale <= 64.0f))
+            spinnerScale = scale;
+        }
+        else if(_strnicmp(&line[1],"SpinnerInvert]",sizeof("SpinnerInvert]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          bSpinnerInvert = !_stricmp(line,"Enabled");
+        else if (_strnicmp(&line[1],"PresentationEngine]",sizeof("PresentationEngine]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          presentationEngineFile = line;
+        else if(_strnicmp(&line[1],"AlwaysOnTop]",sizeof("AlwaysOnTop]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          bAlwaysOnTop = !_stricmp(line,"Enabled");
         }
         else if (_strnicmp(&line[1],"DebugLogFile]",sizeof("DebugLogFile]")) == 0)
         {
@@ -1038,7 +1416,10 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
             if ((tokenType == ConfigTokenType::CONFIG_STRING) &&
               ParseJoyButtonConf(line, &bitnum, &mapping))
             {
-              controller1Mapping[bitnum] = mapping;
+              if (bitnum < _countof(controller1Mapping))
+                controller1Mapping[bitnum] = mapping;
+              else
+                SetAnalogMapping(bitnum - (unsigned int)_countof(controller1Mapping), mapping);
             }
             else
             {
@@ -1090,6 +1471,15 @@ void NuonEnvironment::SetControllerButtonMapping(unsigned int ctrlrBitnum, const
   if (ctrlrBitnum < 16)
   {
     controller1Mapping[ctrlrBitnum] = mapping;
+  }
+}
+
+void NuonEnvironment::SetAnalogMapping(unsigned int analogAxis, const ControllerButtonMapping& mapping)
+{
+  // Only joystick axes can drive the analog stick
+  if ((analogAxis < _countof(controller1AnalogMapping)) && (mapping.type == InputManager::JOYAXIS))
+  {
+    controller1AnalogMapping[analogAxis] = mapping;
   }
 }
 const GUID& NuonEnvironment::GetController1Joystick() const

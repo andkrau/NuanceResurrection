@@ -215,16 +215,21 @@ void TimerInit(MPE &mpe)
   const int32 whichTimer = mpe.regs[0];
   const int32 rate = mpe.regs[1];
 
-  // vidtimer (=2) is set by InitBios for mpe[3] at ~50 or 60Hz
-
-  if(whichTimer != 1) // as timer0 is reserved for BIOS and running at 200Hz according to BIOS doc, and vidtimer (=2) at refresh rate
+  // TimerInit(n) programs hardware system timer n. Timer 0 is reserved for the BIOS (200Hz).
+  // System timer 2 (interrupt kIntrSystimer2) is kept in timer_rate[3], because timer_rate[2]
+  // is the video timer that InitBios sets up at ~50 or 60Hz.
+  if(whichTimer == 1)
   {
-    assert(false); //!! just to see if something calls this invalid (i.e. with 0 or 2)
-    mpe.regs[0] = 0;
+    TimerInit(1,rate);
+    mpe.regs[0] = 1;
+  }
+  else if(whichTimer == 2)
+  {
+    TimerInit(3,rate);
+    mpe.regs[0] = 1;
   }
   else
   {
-    TimerInit(whichTimer,rate);
-    mpe.regs[0] = 1;
+    mpe.regs[0] = 0; // reserved (0) or nonexistent timer
   }
 }

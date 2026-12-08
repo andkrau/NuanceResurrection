@@ -103,8 +103,16 @@ void VidChangeScroll(MPE &mpe);
 void VidChangeBase(MPE &mpe);
 void VidSetBorderColor(MPE &mpe);
 void VidSetCLUTRange(MPE &mpe);
+// Display driven by the presentation engine instead of VidConfig: the main channel shows an
+// MPEG (pixel type 0) frame buffer of width x height, or nothing if base is 0, and the overlay
+// channel is off. VidEndPresentation brings back the program's channels, unless the program
+// has called VidConfig in the meantime.
+void VidShowPresentationFrame(uint32 base, uint32 width, uint32 height, bool bInterlaced);
+void VidEndPresentation();
 void InitializeColorSpaceTables();
 void RenderVideo(int width, int height);
+// When set, RenderVideo keeps the picture at 4:3, centred, with black bars in a window or screen of any other shape
+extern bool bVideoKeep4x3;
 #ifdef LIBRETRO
 void VideoDebugState(char *out, size_t size);
 #endif

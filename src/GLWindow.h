@@ -33,6 +33,8 @@ public:
   int fullScreenWidth, fullScreenHeight;
   volatile bool bVisible;
   bool bFullScreen;
+  bool bLockAspect = false; // keep the client area 4:3 when the window is resized or maximized
+  bool bAlwaysOnTop = true; // stay topmost when leaving fullscreen
 
   GLWindow();
   ~GLWindow();
@@ -41,6 +43,8 @@ public:
   void MessagePump();
   void ToggleFullscreen();
   void UpdateRestoreValues();
+  // Client area size and top left corner of the window in its normal (not maximized, not fullscreen) state
+  void GetNormalGeometry(int& clientW, int& clientH, int& clientX, int& clientY) const;
   InputManager* GetInputManager() { return inputManager; }
 
   GLWINDOW_KEYCALLBACK keyDownHandler;
