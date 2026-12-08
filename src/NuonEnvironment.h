@@ -28,6 +28,8 @@ enum class ConfigTokenType
   CONFIG_STRING
 };
 
+void PE_Pump();
+
 class ControllerButtonMapping final
 {
 public:
@@ -54,7 +56,7 @@ class NuonEnvironment final
 {
 public:
   NuonEnvironment() : dvdBase(nullptr), audioDevice(nullptr), audioDeviceRate(0), audioMuted(false), audioVolume(1.0f),
-    audioRing(nullptr), audioRingSize(0), audioRingPeriodBytes(0), audioRingWritePos(0), audioRingReadPos(0),
+    audioRing(nullptr), audioRingSize(0), audioRingPeriodBytes(0), audioRingWritePos(0), audioRingReadPos(0), audioPrimeBytes(0), audioPrimed(false),
     debugLogFile(0), debugLogFileName(0),
     controllerDefaultMapping{ // Note that the default mapping should always map to keyboard as it will also be used if no other joypad/stick is connected!
         // Original key mappings included with Nuance
@@ -126,6 +128,10 @@ public:
   // try again on the next loop iteration
   bool TryPushAudioPeriod();
 
+  // Push one period (audioRingPeriodBytes of big-endian 16-bit stereo) into the host audio
+  // ring, without an audio interrupt. Returns false if the ring isn't ready or has no free slot.
+  bool PushAudioPeriod(const uint8* pPeriod);
+
   // Drain up to maxFrames stereo frames from the host audio ring into dst
   // (already little-endian int16 interleaved L/R). Returns the number of frames
   // written. Used by the libretro core's audio_batch_cb path; the standalone
@@ -174,7 +180,8 @@ public:
 
   void TriggerVideoInterrupt()
   {
-    ScheduleInterrupt(INT_VIDTIMER);
+    if(!bPEVideoInterrupt)
+      ScheduleInterrupt(INT_VIDTIMER);
   }
 
   LONG schedule_intsrc;
@@ -184,8 +191,13 @@ public:
     _InterlockedOr(&schedule_intsrc,(LONG)which);
   }
 
+  bool bPEPump; // presentation engine loaded: PE_Pump runs its system timer 0 and disc data
+  bool bPEVideoInterrupt; // the video interrupt comes from the PE's vertical interrupt line (PE_Pump), not once per field
+
   inline void TriggerScheduledInterrupts()
   {
+    if(bPEPump)
+      PE_Pump();
     const uint32 which = _InterlockedExchange(&schedule_intsrc,(LONG)0);
     if(which)
     {
@@ -257,7 +269,7 @@ public:
 
   uint32 maxGameFps = 0; // [MaxFrameRate]: the most frames a second a game may draw, 0 = no limit (see VidSync)
   uint32 MPE3wait_fieldCounter; // tells how many vsyncs the MPE3 emulation is stalled due to a VidSync call
-  int32 timer_rate[3]; // sysTimer0, sysTimer1 and vidTimer
+  int32 timer_rate[4]; // sysTimer0, sysTimer1, vidTimer and sysTimer2
 
   bool bAutomaticLoadPopup;
 
@@ -273,6 +285,9 @@ public:
   bool bUseCRTshader;
 
   bool bStartFullscreen; // go fullscreen when a program is loaded from the command line
+  std::string presentationEngineFile; // unpacked presentation engine COFF image from a player firmware, loaded by LoadPE ([PresentationEngine])
+
+  bool bAlwaysOnTop; // keep the display window above all other windows once a program is loaded
 
   // Quadrature spinner (CTRLR_QUADSPINNER1) on controller 1, driven by the host mouse X axis
   bool bSpinner;
@@ -320,11 +335,15 @@ private:
   // consumer = audio callback (drain whatever miniaudio asks for). Decouples Nuon-side period size
   // from miniaudio's callback chunk size, so neither silence padding nor re-reads happen in the steady state
   static constexpr uint32 AUDIO_RING_SLOTS = 4;
-  uint8* audioRing;                      // sized AUDIO_RING_SLOTS * (nuonAudioBufferSize >> 1)
+  static constexpr uint32 AUDIO_RING_MIN_MS = 100;
+  static constexpr uint32 AUDIO_PRIME_MS = 50;  // after an underrun, output resumes once this much is buffered
+  uint8* audioRing;                      // AUDIO_RING_SLOTS * (nuonAudioBufferSize >> 1), at least AUDIO_RING_MIN_MS
   uint32 audioRingSize;                  // total bytes (multiple of period bytes, never zero when ring is alive)
   uint32 audioRingPeriodBytes;           // (nuonAudioBufferSize >> 1) at allocation time
   std::atomic<uint32> audioRingWritePos; // monotonic byte counter, written by main thread, read with acquire by audio thread
   std::atomic<uint32> audioRingReadPos;  // monotonic byte counter, written by audio thread, read with acquire by main thread
+  uint32 audioPrimeBytes;                // output waits for this much after an underrun (audio thread state below)
+  bool audioPrimed;                      // audio thread only: false until audioPrimeBytes are buffered
 };
 
 #endif

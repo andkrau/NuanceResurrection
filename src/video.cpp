@@ -10,6 +10,7 @@
 #include "media.h"
 #include "mpe.h"
 #include "NuonEnvironment.h"
+#include "pe_loader.h"
 #include "NuonMemoryMap.h"
 #include "ShaderProgram.h"
 #ifdef LIBRETRO
@@ -669,6 +670,7 @@ static void UploadChannelTexture(const GLuint pbo, const GLsizei width, const GL
 
 void RenderVideo(const int winwidth, const int winheight)
 {
+  PE_RefreshDisplay();
   if(!bCanDisplayVideo)
   {
     // No rendered frame yet - so clear the back buffer to black and present so
@@ -747,10 +749,9 @@ void RenderVideo(const int winwidth, const int winheight)
     switch(pixType)
     {
       case 0:
-        //mpeg
-        //!! not supported
-        bMainChannelActive = false;
-        goto process_overlay_buffer;
+        //mpeg: converted below
+        pixWidthShift = 0;
+        pixWidth = 1;
         break;
       case 1:
         //4 bit
@@ -798,6 +799,36 @@ void RenderVideo(const int winwidth, const int winheight)
     pMainChannelBuffer = ptrNuonFrameBuffer;
     if (pixType == 4 || pixType == 2) // pixel shader does the color conversion?
     {
+      goto process_overlay_buffer;
+    }
+
+    if (pixType == 0)
+    {
+      //MPEG frame buffer: the luma map is followed by a map of interleaved Cr,Cb pairs
+      //with one pair per 2x2 luma pixels (4:2:0). The whole frame buffer is the source.
+      const uint32 w = (structMainChannel.src_width < ALLOCATED_TEXTURE_WIDTH) ? structMainChannel.src_width : ALLOCATED_TEXTURE_WIDTH;
+      const uint32 h = (structMainChannel.src_height < ALLOCATED_TEXTURE_HEIGHT) ? structMainChannel.src_height : ALLOCATED_TEXTURE_HEIGHT;
+      const uint32 stride = structMainChannel.src_width;
+      const uint8* const luma = (const uint8*)nuonEnv.GetPointerToSystemMemory((uint32)structMainChannel.base);
+      const uint8* const chroma = luma + stride * structMainChannel.src_height;
+      const bool interlaced = (structMainChannel.dmaflags & 1) != 0;
+      uint32* ptrMainDisplayBuffer = mainChannelBuffer;
+
+      for(uint32 row = 0; row < h; row++)
+      {
+        //interlaced source: take the chroma line from the same field
+        const uint32 crow = interlaced ? (((row >> 2) << 1) | (row & 1)) : (row >> 1);
+        const uint8* const pY = luma + row * stride;
+        const uint8* const pC = chroma + crow * stride;
+        for(uint32 col = 0; col < w; col++)
+        {
+          const uint8 Y  = pY[col];
+          const uint8 CR = pC[col & ~1U];
+          const uint8 CB = pC[col | 1U];
+          //Alpha for main channel is opaque
+          *ptrMainDisplayBuffer++ = (0xFFu << 24) | ((uint32)CB << 16) | ((uint32)CR << 8) | (uint32)Y;
+        }
+      }
       goto process_overlay_buffer;
     }
 
@@ -1161,8 +1192,85 @@ void VidQueryConfig(MPE &mpe)
   mpe.regs[0] = VIDEO_MODE;
 }
 
+static bool bPresentation = false;
+static VidChannel presentationMainChannel;
+static VidChannel presentationOverlayChannel;
+static bool bPresentationMainChannelActive;
+static bool bPresentationOverlayChannelActive;
+static uint32 presentationChannelState;
+
+static void SetChannelsChanged(const bool bLayout)
+{
+  mainChannelScaleX = structMainChannel.src_width ? (float)((double)structMainChannel.dest_width/(double)structMainChannel.src_width) : 1.0f;
+  mainChannelScaleY = structMainChannel.src_height ? (float)((double)structMainChannel.dest_height/(double)structMainChannel.src_height) : 1.0f;
+  UpdateBufferLengths();
+  if(bLayout || (channelState != channelStatePrev))
+  {
+    videoTexInfo.bUpdateDisplayList = true;
+    videoTexInfo.bUpdateTextureStates = true;
+  }
+}
+
+void VidShowPresentationFrame(const uint32 base, const uint32 width, const uint32 height, const bool bInterlaced)
+{
+  if(!bPresentation)
+  {
+    presentationMainChannel = structMainChannel;
+    presentationOverlayChannel = structOverlayChannel;
+    bPresentationMainChannelActive = bMainChannelActive;
+    bPresentationOverlayChannelActive = bOverlayChannelActive;
+    presentationChannelState = channelState;
+    bPresentation = true;
+  }
+
+  const bool bActive = (base != 0);
+  VidChannel channel;
+  memset(&channel, 0, sizeof(channel));
+  channel.dmaflags = bInterlaced ? 1 : 0;
+  channel.base = (int32)base;
+  channel.dest_width = structMainDisplay.dispwidth;
+  channel.dest_height = structMainDisplay.dispheight;
+  channel.src_width = (int32)width;
+  channel.src_height = (int32)height;
+
+  const bool bLayout = (bMainChannelActive != bActive) || bOverlayChannelActive ||
+    (bActive && ((channel.dmaflags != structMainChannel.dmaflags) || (memcmp(&channel.dest_xoff, &structMainChannel.dest_xoff, 8*sizeof(int32) + 4*sizeof(uint8)) != 0)));
+  if(!bLayout && (!bActive || (channel.base == structMainChannel.base)))
+    return;
+
+  if(bActive)
+  {
+    structMainChannelPrev = structMainChannel;
+    structMainChannel = channel;
+  }
+  bMainChannelActive = bActive;
+  bOverlayChannelActive = false;
+  channelStatePrev = channelState;
+  channelState = bActive ? CHANNELSTATE_MAIN_ACTIVE : 0;
+  SetChannelsChanged(bLayout);
+}
+
+void VidEndPresentation()
+{
+  if(!bPresentation)
+    return;
+  bPresentation = false;
+
+  structMainChannelPrev = structMainChannel;
+  structMainChannel = presentationMainChannel;
+  structOverlayChannel = presentationOverlayChannel;
+  bMainChannelActive = bPresentationMainChannelActive;
+  bOverlayChannelActive = bPresentationOverlayChannelActive;
+  channelStatePrev = channelState;
+  channelState = presentationChannelState;
+  SetChannelsChanged(true);
+}
+
 void VidConfig(MPE &mpe)
 {
+  //the program sets up the display itself: a presentation that drove it has no state to restore
+  bPresentation = false;
+
   const uint32 display_addr = mpe.regs[0];
   const uint32 main = mpe.regs[1];
   const uint32 osd = mpe.regs[2];

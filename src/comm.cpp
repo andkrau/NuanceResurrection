@@ -3,7 +3,9 @@
 #include "byteswap.h"
 #include "mpe.h"
 #include "comm.h"
+#include "mpeg_hw.h"
 #include "NuonEnvironment.h"
+#include "pe_loader.h"
 
 extern NuonEnvironment nuonEnv;
 extern uint32 vdgCLUT[];
@@ -113,6 +115,10 @@ void DoCommBusController(void)
         fprintf(commLogFile,"Comm invalid MPE target: MPE%ld->MPE%ld\n",currentTransmitID,target);
 #endif
     }
+    else if(PE_CommDevice(currentTransmitID, target, nuonEnv.mpe[currentTransmitID].commxmit))
+    {
+      //answered by the presentation engine support
+    }
     else if(target == COMM_ID_AUDIO)
     {
       //audio target
@@ -133,6 +139,10 @@ void DoCommBusController(void)
           }
           break;
       }
+    }
+    else if(target == COMM_ID_BDU)
+    {
+      MpegHW_CommBDU(currentTransmitID, nuonEnv.mpe[currentTransmitID].commxmit);
     }
     else if(target == COMM_ID_VDG)
     {

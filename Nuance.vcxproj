@@ -260,6 +260,7 @@
     <ClCompile Include="third_party\libchdr\deps\zstd-1.5.7\zstddeclib.c" />
     <ClCompile Include="src\archive.cpp">
     </ClCompile>
+    <ClCompile Include="src\liveaudio.cpp" />
     <ClCompile Include="src\audio.cpp">
     </ClCompile>
     <ClCompile Include="src\bdma_type12.cpp" />
@@ -328,6 +329,7 @@
     <ClCompile Include="src\MPEControlRegisters.cpp">
     </ClCompile>
     <ClCompile Include="src\asmjit_emit.cpp" />
+    <ClCompile Include="src\mpeg_hw.cpp" />
     <ClCompile Include="src\mpe_alloc.cpp">
     </ClCompile>
     <ClCompile Include="src\mpe_rom.cpp" />
@@ -346,6 +348,7 @@
     <ClCompile Include="src\PageMap.cpp" />
     <ClCompile Include="src\PatchManager.cpp" />
     <ClCompile Include="src\PerformanceTimer.cpp" />
+    <ClCompile Include="src\pe_loader.cpp" />
     <ClCompile Include="src\PresentationEngine.cpp" />
     <ClCompile Include="src\PrintALU.cpp">
     </ClCompile>
@@ -429,6 +432,7 @@
     <ClInclude Include="src\memory.h" />
     <ClInclude Include="src\MemoryManager.h" />
     <ClInclude Include="src\mpe.h" />
+    <ClInclude Include="src\mpeg_hw.h" />
     <ClInclude Include="src\mpe_alloc.h" />
     <ClInclude Include="src\mpe_rom.h" />
     <ClInclude Include="src\nativecodecache.h" />
@@ -441,6 +445,7 @@
     <ClInclude Include="src\PageMap.h" />
     <ClInclude Include="src\PatchManager.h" />
     <ClInclude Include="src\PerformanceTimer.h" />
+    <ClInclude Include="src\pe_loader.h" />
     <ClInclude Include="src\PresentationEngine.h" />
     <ClInclude Include="src\PrintALU.h" />
     <ClInclude Include="src\PrintECU.h" />

@@ -156,6 +156,7 @@ endif()
 set(NUANCE_SOURCES
     src/archive.cpp
     src/audio.cpp
+    src/liveaudio.cpp
     src/bdma_type12.cpp
     src/bdma_type6.cpp
     src/bdma_type5.cpp
@@ -198,6 +199,7 @@ set(NUANCE_SOURCES
     src/mpe_rom.cpp
     src/MPEControlRegisters.cpp
     src/mpe_alloc.cpp
+    src/mpeg_hw.cpp
     src/nativecodecache.cpp
     $<IF:$<PLATFORM_ID:Windows>,src/NuanceMain.cpp,src/NuanceMain_linux.cpp>
     src/NuonEnvironment.cpp
@@ -206,6 +208,7 @@ set(NUANCE_SOURCES
     src/OverlayManager.cpp
     src/PageMap.cpp
     src/PatchManager.cpp
+    src/pe_loader.cpp
     src/PerformanceTimer.cpp
     src/PresentationEngine.cpp
     src/PrintALU.cpp

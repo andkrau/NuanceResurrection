@@ -36,6 +36,7 @@
 #include "X86EmitTypes.h"
 #include "Utility.h"
 #include "NuanceMain.h"
+#include "mpeg_hw.h"
 
 #define LOG_MPE_INDEX (1)
 
@@ -2085,6 +2086,15 @@ bool MPE::FetchDecodeExecute()
         const bool bLocalCode = pcexecLookupValue != pcexec;
         if(!(pInstructionCacheEntry->packetInfo & ((a64RecompileMarked ? 0 : PACKETINFO_COMPILED) | PACKETINFO_NEVERCOMPILE)) && (pInstructionCacheEntry->frequencyCount >= (bLocalCode ? a64IramThreshold : COMPILE_THRESHOLD)))
 #else
+        // The native code cache had no block for this address, so a compiled flag is stale: the block
+        // was flushed (e.g. its overlay slot was reused) or was compiled for another overlay. Clear it,
+        // so the packet can be compiled again once it reaches the threshold
+        if(pInstructionCacheEntry->packetInfo & PACKETINFO_COMPILED)
+        {
+          pInstructionCacheEntry->packetInfo &= ~PACKETINFO_COMPILED;
+          pInstructionCacheEntry->frequencyCount = 1;
+        }
+
         if(!(pInstructionCacheEntry->packetInfo & (PACKETINFO_COMPILED | PACKETINFO_NEVERCOMPILE)) && (pInstructionCacheEntry->frequencyCount >= COMPILE_THRESHOLD))
 #endif
         {
@@ -2441,6 +2451,13 @@ bool MPE::FetchDecodeExecute()
       }
         
       bCallingMediaCallback = false;
+    }
+
+    if(mpeIndex == 2 && mpegBduInUse)
+    {
+      if(mpegHwBusy)
+        MpegHW_Tick((uint32)cycleCounter);
+      cc = (cc & ~(CC_COPROCESSOR0 | CC_COPROCESSOR1)) | mpegCoprFlags;
     }
 
     if(!skip_to_halt_block && ecuSkipCounter != 0)

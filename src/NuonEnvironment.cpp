@@ -7,6 +7,7 @@
 
 #include "GLWindow.h"
 #include "audio.h"
+#include "liveaudio.h"
 #include "Bios.h"
 #include "file.h"
 #include "mpe.h"
@@ -15,10 +16,12 @@
 #include "joystick.h"
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
+#include "pe_loader.h"
 #include "byteswap.h"
 #include <cctype>
 #include <cstdlib>
 #include <string>
+#include "mpeg_hw.h"
 
 #ifndef LIBRETRO
 // Standalone only: in the libretro core RetroArch owns audio output, retro_run
@@ -73,6 +76,20 @@ extern VidDisplay structMainDisplay;
     const uint32 r = nuonEnv->audioRingReadPos.load(std::memory_order_relaxed);
     const uint32 w = nuonEnv->audioRingWritePos.load(std::memory_order_acquire);
     const uint32 avail = w - r; // unsigned wrap is fine: gap is bounded by ringSize
+
+    // Jitter cushion: after the ring ran dry, wait until AUDIO_PRIME_MS are buffered before playing
+    // again. Production and playback run at the same rate, so without it the ring stays nearly
+    // empty and every producer delay longer than the data in hand becomes a dropout
+    if(!nuonEnv->audioPrimed)
+    {
+      if(avail < nuonEnv->audioPrimeBytes)
+      {
+        memset(pOutput, 0, bytesNeeded);
+        return;
+      }
+      nuonEnv->audioPrimed = true;
+    }
+
     const ma_uint32 toCopy = (bytesNeeded < avail) ? bytesNeeded : avail;
 
     if(toCopy > 0)
@@ -91,7 +108,10 @@ extern VidDisplay structMainDisplay;
     }
 
     if(toCopy < bytesNeeded)
+    {
       memset((uint8*)pOutput + toCopy, 0, bytesNeeded - toCopy); // true underrun (producer behind)
+      nuonEnv->audioPrimed = false;
+    }
   }
 #endif
 
@@ -100,6 +120,21 @@ extern VidDisplay structMainDisplay;
 //Format is signed 16 bit stereo samples (for now, due to most apps using NISE)
 //Nuon sound samples must be byte-swapped for use by libraries which require
 //little-endian byte ordering (handled in ConvertNuonAudioData)
+
+//Size of the host audio ring: AUDIO_RING_SLOTS periods, and at least AUDIO_RING_MIN_MS of audio.
+//Programs with short periods (the presentation engine plays 5 ms halves) would otherwise have a
+//ring shorter than the host's own scheduling and output periods, and lose audio to underruns and
+//to periods dropped when a burst finds the ring full
+static uint32 AudioRingBytes(const uint32 periodBytes, const uint32 rate, const uint32 minSlots, const uint32 minMs)
+{
+  if(periodBytes == 0)
+    return 0;
+  const uint32 minBytes = (uint32)(((uint64)rate * 4 * minMs) / 1000); // s16 stereo
+  uint32 slots = (minBytes + periodBytes - 1) / periodBytes;
+  if(slots < minSlots)
+    slots = minSlots;
+  return slots * periodBytes;
+}
 
 void NuonEnvironment::InitAudio()
 {
@@ -119,7 +154,7 @@ void NuonEnvironment::InitAudio()
     if(audioRing && audioRingPeriodBytes == newPeriodBytes && audioDeviceRate == nuonAudioPlaybackRate)
       return;
     audioRingPeriodBytes = newPeriodBytes;
-    audioRingSize        = AUDIO_RING_SLOTS * audioRingPeriodBytes;
+    audioRingSize        = AudioRingBytes(audioRingPeriodBytes, nuonAudioPlaybackRate, AUDIO_RING_SLOTS, AUDIO_RING_MIN_MS);
     delete[] audioRing;
     audioRing = new uint8[audioRingSize];
     audioRingWritePos.store(0, std::memory_order_relaxed);
@@ -136,11 +171,16 @@ void NuonEnvironment::InitAudio()
 
   // (Re)allocate the SPSC ring sized for the current Nuon period
   audioRingPeriodBytes = nuonAudioBufferSize >> 1;
-  audioRingSize        = AUDIO_RING_SLOTS * audioRingPeriodBytes;
+  audioRingSize        = AudioRingBytes(audioRingPeriodBytes, nuonAudioPlaybackRate, AUDIO_RING_SLOTS, AUDIO_RING_MIN_MS);
   delete[] audioRing;
   audioRing = new uint8[audioRingSize];
   audioRingWritePos.store(0, std::memory_order_relaxed);
   audioRingReadPos.store(0, std::memory_order_relaxed);
+  // jitter cushion: AUDIO_PRIME_MS, at most half the ring, whole frames
+  audioPrimeBytes = (uint32)(((uint64)nuonAudioPlaybackRate * 4 * AUDIO_PRIME_MS) / 1000) & ~3U;
+  if(audioPrimeBytes > (audioRingSize >> 1))
+    audioPrimeBytes = (audioRingSize >> 1) & ~3U;
+  audioPrimed = false;
 
   // both should never happen
   audioDeviceRate = nuonAudioPlaybackRate;
@@ -186,8 +226,14 @@ void NuonEnvironment::InitAudio()
 // pNuonAudioBuffer points at the previous game's memory.
 void NuonEnvironment::ResetForReload()
 {
+  // A presentation engine left loaded by the previous run must not keep running
+  PE_Reset();
+
   // Drop audio device, the new game's BIOS calls will lazily re-create it
   CloseAudio();
+  // Stop live audio capture; the next program asks again through the mailbox
+  LiveAudio_Stop();
+  systemBusDRAM[LIVEAUDIO_MAILBOX & SYSTEM_BUS_VALID_MEMORY_MASK] = 0;
 
   // see Init()
   pNuonAudioBuffer = nullptr;
@@ -202,6 +248,7 @@ void NuonEnvironment::ResetForReload()
   for(uint32 i = 0; i < 4; i++)
     mpe[i].Reset();
   pendingCommRequests = 0;
+  MpegHW_Reset();
 
   // Re-install BIOS dispatch tables
   InitBios();
@@ -273,6 +320,23 @@ void NuonEnvironment::SetAudioVolume(uint32 volume)
   if(audioDevice)
     ma_device_set_master_volume(audioDevice, audioVolume);
 #endif
+}
+
+bool NuonEnvironment::PushAudioPeriod(const uint8* pPeriod)
+{
+  if(!audioRing)
+    return false;
+
+  const uint32 periodBytes = audioRingPeriodBytes;
+  const uint32 ringSize    = audioRingSize;
+  const uint32 w           = audioRingWritePos.load(std::memory_order_relaxed);
+  const uint32 r           = audioRingReadPos.load(std::memory_order_acquire);
+  if((w - r) + periodBytes > ringSize) // ring is full - back-pressure
+    return false;
+
+  ConvertNuonAudioData(pPeriod, audioRing + (w % ringSize), periodBytes);
+  audioRingWritePos.store(w + periodBytes, std::memory_order_release);
+  return true;
 }
 
 bool NuonEnvironment::TryPushAudioPeriod()
@@ -529,14 +593,18 @@ void NuonEnvironment::Init()
   bSpinner = false;
   spinnerScale = 1.0f;
   bSpinnerInvert = false;
+  bAlwaysOnTop = true;
 
   trigger_render_video = false;
 
   timer_rate[0] = -1;
   timer_rate[1] = -1;
   timer_rate[2] = -1;
+  timer_rate[3] = -1;
 
   schedule_intsrc = 0;
+  bPEPump = false;
+  bPEVideoInterrupt = false;
 
   for(uint32 i = 0; i < 4; i++)
     mpe[i].Init(i, mainBusDRAM, systemBusDRAM, flashEEPROM.GetBasePointer());
@@ -652,6 +720,8 @@ void NuonEnvironment::Init()
 
   cycleCounter = 0;
 
+  MpegHW_Reset();
+
   //Initialize the BIOS
   InitBios();
 }
@@ -688,6 +758,7 @@ NuonEnvironment::~NuonEnvironment()
 
   //Close stream and shut down audio library
   CloseAudio();
+  LiveAudio_Stop();
 
   //Free up string memory
   delete[] dvdBase;
@@ -998,6 +1069,10 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
   fprintf_s(configFile, "%s\n\n", compilerOptions.bDumpBlocks ? "Enabled" : "Disabled");
 #endif
 
+  fprintf_s(configFile, "[LiveAudio]\n");
+  fprintf_s(configFile, "%s\n\n", LiveAudio_GetMode() == LiveAudioMode::Loopback ? "Loopback" :
+                                   LiveAudio_GetMode() == LiveAudioMode::Capture ? "Capture" : "Disabled");
+
   fprintf_s(configFile, "[CompilerDeadCodeElimination]\n");
   fprintf_s(configFile, "%s\n\n", compilerOptions.bDeadCodeElimination ? "Enabled" : "Disabled");
 
@@ -1048,6 +1123,13 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
 
   fprintf_s(configFile, "[SpinnerInvert]\n");
   fprintf_s(configFile, "%s\n\n", bSpinnerInvert ? "Enabled" : "Disabled");
+  if (!presentationEngineFile.empty())
+  {
+    fprintf_s(configFile, "[PresentationEngine]\n");
+    fprintf_s(configFile, "%s\n\n", presentationEngineFile.c_str());
+  }
+  fprintf_s(configFile, "[AlwaysOnTop]\n");
+  fprintf_s(configFile, "%s\n\n", bAlwaysOnTop ? "Enabled" : "Disabled");
 
   if (debugLogFileName)
   {
@@ -1210,6 +1292,13 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           compilerOptions.bDumpBlocks = !_stricmp(line,"Enabled");
         }
 #endif
+        else if(_strnicmp(&line[1],"LiveAudio]",sizeof("LiveAudio]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line,0,1024);
+          LiveAudio_SetMode(!_stricmp(line,"Capture") ? LiveAudioMode::Capture :
+                            !_stricmp(line,"Disabled") ? LiveAudioMode::Disabled : LiveAudioMode::Loopback);
+        }
         else if(_strnicmp(&line[1],"CompilerDeadCodeElimination]",sizeof("CompilerDeadCodeElimination]")) == 0)
         {
           tokenType = ReadConfigLine(configFile,line);
@@ -1295,6 +1384,16 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           tokenType = ReadConfigLine(configFile,line);
           ReplaceNewline(line, 0, 1024);
           bSpinnerInvert = !_stricmp(line,"Enabled");
+        else if (_strnicmp(&line[1],"PresentationEngine]",sizeof("PresentationEngine]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          presentationEngineFile = line;
+        else if(_strnicmp(&line[1],"AlwaysOnTop]",sizeof("AlwaysOnTop]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          bAlwaysOnTop = !_stricmp(line,"Enabled");
         }
         else if (_strnicmp(&line[1],"DebugLogFile]",sizeof("DebugLogFile]")) == 0)
         {

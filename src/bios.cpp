@@ -17,6 +17,7 @@
 #include "mpe_alloc.h"
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
+#include "pe_loader.h"
 #include "PresentationEngine.h"
 #include "timer.h"
 #include "video.h"
@@ -227,6 +228,7 @@ void BiosResume(MPE &mpe)
 {
   ResetMPEFlags(mpe);
   *((uint32 *)nuonEnv.GetPointerToMemory(mpe.mpeIndex,NUM_INSTALLED_COMMRECV_HANDLERS_ADDRESS)) = 0;
+  PE_Unload();
 }
 
 void WillNotImplement(MPE &mpe)
@@ -502,7 +504,7 @@ MediaIoctl, //_MediaIoctl (95)
 SpinWait, //_spinwait (96)
 UnimplementedCacheHandler, //_CacheConfigX (97)
 NullBiosHandler, //_LoadGame (98)
-NullBiosHandler, //_LoadPE (99)
+PE_Load, //_LoadPE (99)
 DMAWait, //_Dma_wait (100)
 DMADo, //_Dma_do (101)
 PatchJumptable, //_PatchJumptable (102)
@@ -607,7 +609,8 @@ void InitBios(MPE &mpe)
 
     if(i == 3)
     {
-      nuonEnv.mpe[i].WriteControlRegister(0x110U, 0);
+      //inten1set: the BIOS's comm receive queue interrupt
+      nuonEnv.mpe[i].WriteControlRegister(0x110U, BIOS_COMMRECV_QUEUE_INTERRUPT);
       //Commrecv needs to be enabled immediately as level2 because some programs use CommRecv and and CommRecvQuery to obtain comm packets
       //rather than installing a user comm ISR
       nuonEnv.mpe[i].WriteControlRegister(0x130U, kIntrCommRecv);
@@ -675,6 +678,7 @@ void InitBios(MPE &mpe)
   TimerInit(0,1000*1000/200);      // triggers sys0 int at 200Hz (according to BIOS doc)
   TimerInit(1,0);
   TimerInit(2,1000*1000/VIDEO_HZ); // triggers video int at ~50 or 60Hz
+  TimerInit(3,0);                  // system timer 2 off until a program calls TimerInit(2, rate)
 }
 
 

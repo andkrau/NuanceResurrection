@@ -183,6 +183,9 @@
     <ClCompile Include="src\mpe.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\mpeg_hw.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\mpe_alloc.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -217,6 +220,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\PerformanceTimer.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\pe_loader.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\PresentationEngine.cpp">
@@ -410,6 +416,9 @@
     <ClInclude Include="src\mpe.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\mpeg_hw.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\mpe_alloc.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -510,6 +519,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\bdma_type8.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\pe_loader.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\PresentationEngine.h">
