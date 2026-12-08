@@ -678,7 +678,8 @@ LRESULT CALLBACK GLWindow::GLWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
         SetWindowLongPtr(window->hWnd, GWL_EXSTYLE, window->fullScreenWindowExtendedStyle);
         //if(!window->ChangeScreenResolution(window->fullScreenWidth, window->fullScreenHeight))
         //  MessageBox(HWND_DESKTOP, "Mode Switch Failed.\nRunning In Windowed Mode.", "Error", MB_OK | MB_ICONEXCLAMATION);
-        SetWindowPos(window->hWnd, HWND_TOP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_SHOWWINDOW); //!! aspect ratio of widescreens wrong for Nuon!
+        // Changing the extended style alone doesn't make the window topmost
+        SetWindowPos(window->hWnd, HWND_TOPMOST, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_SHOWWINDOW); //!! aspect ratio of widescreens wrong for Nuon!
         SetCursorPos(GetSystemMetrics(SM_CXSCREEN)/2, GetSystemMetrics(SM_CYSCREEN));
 
         while (ShowCursor(FALSE) >= 0) ;
@@ -710,7 +711,8 @@ LRESULT CALLBACK GLWindow::GLWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
         SetWindowLongPtr(window->hWnd, GWL_STYLE, window->windowStyle);
         SetWindowLongPtr(window->hWnd, GWL_EXSTYLE, window->windowExtendedStyle);
         //window->ChangeScreenResolution(0,0);
-        SetWindowPos(window->hWnd, HWND_TOP,window->x,window->y,window->width,window->height, SWP_SHOWWINDOW);
+        // Fullscreen made the window topmost; changing the extended style alone doesn't undo that
+        SetWindowPos(window->hWnd, window->bAlwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,window->x,window->y,window->width,window->height, SWP_SHOWWINDOW);
         SetCursorPos(window->x + window->width/2, window->y + window->height/2);
 
         while (ShowCursor(TRUE) < 0) ;
