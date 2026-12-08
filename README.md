@@ -665,6 +665,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Read ahead on disc reads, so a game no longer stalls while it streams music
 - CHD images made with chdman createcd load too
 - Fix scanlines on OpenGL ES, and a black picture after switching scanlines during a game
+- Fix 4-bit and 8-bit CLUT overlays drawn with their transparency inverted when the video shaders are in use (libretro, OpenGL ES, and desktop OpenGL with shader support)
 - Main-bus RAM now starts as black pixels instead of magenta (Tempest 3000 showed magenta frames when a game started)
 - Fix a breakpoint address of 0 stopping the emulator whenever an MPE reached address 0
 - Fix Nuance.sln not finding the embedded shader files (C1083 on video_generic.vs)
