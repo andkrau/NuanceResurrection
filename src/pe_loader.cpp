@@ -221,10 +221,13 @@ uint32 vdgOsdHend;
 uint32 vdgOsdVstart;
 uint32 vdgOsdVend;
 
-// The DMA controller ($47) fetches the channels' pixels. Long words with bits 30 and 31 clear
-// write its registers: bit 28 selects the OSD channel, bits 24-27 the register, bits 0-23 the
-// data. Register 0 is the channel's base address in units of 128 bytes; register 2 is the main
-// channel's second base (the chroma map of an MPEG frame).
+// The DMA controller ($47) fetches the display channels' pixels. Long words with bits 30 and 31
+// clear write its registers: bits 28-29 select the channel (0 main, 1 OSD, 3 the DVD
+// subpicture), bits 24-27 the register, bits 0-23 the data. Register 0 is the channel's base
+// address in units of 128 bytes; register 2 is the main channel's second base (the chroma map
+// of an MPEG frame).
+constexpr uint32 DMAC_MAIN = 0;
+constexpr uint32 DMAC_OSD = 1;
 constexpr uint32 DMAC_BASE = 0;
 constexpr uint32 DMAC_BASE2 = 2;
 uint32 dmacMainBase;
@@ -705,13 +708,15 @@ void SetVDGRegister(const uint32 reg, const uint32 data, const bool bMode2)
 
 void SetDMACRegister(const uint32 command)
 {
-  const bool bOsd = (command >> 28) & 1;
+  const uint32 channel = (command >> 28) & 3U;
   const uint32 reg = (command >> 24) & 0xFU;
   const uint32 data = command & 0xFFFFFFU;
-  if(reg == DMAC_BASE)
-    (bOsd ? dmacOsdBase : dmacMainBase) = data;
-  else if(!bOsd && (reg == DMAC_BASE2))
+  if(channel == DMAC_MAIN && reg == DMAC_BASE)
+    dmacMainBase = data;
+  else if(channel == DMAC_MAIN && reg == DMAC_BASE2)
     dmacMainBase2 = data;
+  else if(channel == DMAC_OSD && reg == DMAC_BASE)
+    dmacOsdBase = data;
 }
 
 //the OSD channel the PE has set up, or none
