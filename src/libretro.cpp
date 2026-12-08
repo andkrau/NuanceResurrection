@@ -1043,14 +1043,14 @@ static void RunEmulation(const bool bThreaded)
     // measured on restarts when a game is loaded, and left alone they would
     // lie in the future - no video field, no timer and no MPE3 until the new
     // clock had caught up with the old game's playing time.
-    static uint64 last_time0, last_time1, last_time2, last_time3;
+    static uint64 last_time0, last_time1, last_time2, last_time3, last_time4;
     static int64_t mpeCredit[4];
     static uint64 mpeCreditTime;
     static uint64 lastCheck;
     static unsigned clockEpoch = ~0u;
     if (clockEpoch != emuClockEpoch) {
         clockEpoch = emuClockEpoch;
-        last_time0 = last_time1 = last_time2 = last_time3 = mpeCreditTime = useconds_since_start();
+        last_time0 = last_time1 = last_time2 = last_time3 = last_time4 = mpeCreditTime = useconds_since_start();
         mpeCredit[0] = mpeCredit[1] = mpeCredit[2] = mpeCredit[3] = 1;
         lastCheck = 0;
     }
@@ -1163,6 +1163,13 @@ static void RunEmulation(const bool bThreaded)
             if (nuonEnv.timer_rate[1] > 0 && new_time >= last_time1 + (uint64)nuonEnv.timer_rate[1]) {
                 nuonEnv.ScheduleInterrupt(INT_SYSTIMER1); last_time1 = new_time;
             } else if (nuonEnv.timer_rate[1] <= 0) last_time1 = new_time;
+
+            // sysTimer2 (User)
+            if (nuonEnv.timer_rate[3] > 0 && new_time >= last_time4 + (uint64)nuonEnv.timer_rate[3]) {
+                nuonEnv.ScheduleInterrupt(INT_SYSTIMER2);
+                last_time4 += (uint64)nuonEnv.timer_rate[3];
+                if (new_time - last_time4 > 50000) last_time4 = new_time;
+            } else if (nuonEnv.timer_rate[3] <= 0) last_time4 = new_time;
 
             {
                 // Video field counter update: use timer_rate[2] if set, otherwise default ~60Hz (16667us)

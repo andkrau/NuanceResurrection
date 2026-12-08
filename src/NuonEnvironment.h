@@ -269,7 +269,7 @@ public:
 
   uint32 maxGameFps = 0; // [MaxFrameRate]: the most frames a second a game may draw, 0 = no limit (see VidSync)
   uint32 MPE3wait_fieldCounter; // tells how many vsyncs the MPE3 emulation is stalled due to a VidSync call
-  int32 timer_rate[3]; // sysTimer0, sysTimer1 and vidTimer
+  int32 timer_rate[4]; // sysTimer0, sysTimer1, vidTimer and sysTimer2
 
   bool bAutomaticLoadPopup;
 
@@ -286,6 +286,8 @@ public:
 
   bool bStartFullscreen; // go fullscreen when a program is loaded from the command line
   std::string presentationEngineFile; // unpacked presentation engine COFF image from a player firmware, loaded by LoadPE ([PresentationEngine])
+
+  bool bAlwaysOnTop; // keep the display window above all other windows once a program is loaded
 
   FILE *debugLogFile;
 

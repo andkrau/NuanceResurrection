@@ -1,4 +1,5 @@
 #include "basetypes.h"
+#include "liveaudio.h"
 
 #include <cstdio>
 #include <string>
@@ -504,7 +505,7 @@ bool Load(const char* file = nullptr)
       nuonEnv.mpe[3].Go();
       s_loadedOnce = true;
       UpdateControlPanelDisplay();
-      SetWindowPos(display.hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
+      SetWindowPos(display.hWnd, nuonEnv.bAlwaysOnTop ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
       Run();
       return true;
     }
@@ -1133,6 +1134,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     display.x = nuonEnv.windowX;
     display.y = nuonEnv.windowY;
   }
+  display.bAlwaysOnTop = nuonEnv.bAlwaysOnTop;
 
   display.Create();
   while (!display.bVisible) {}
@@ -1269,6 +1271,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         static uint64 last_time1 = useconds_since_start();
         static uint64 last_time2 = useconds_since_start();
         static uint64 last_time3 = useconds_since_start();
+        static uint64 last_time4 = useconds_since_start();
         const uint64 new_time = useconds_since_start();
 
         // sysTimer0 (BIOS, should always be 200Hz) //!! IS3 maybe reconfigures it though!
@@ -1291,6 +1294,19 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         }
         } else last_time1 = new_time;
 
+        // sysTimer2 (User): the next deadline advances by the rate so that short periods keep
+        // their average rate; resynchronize when far behind
+        if (nuonEnv.timer_rate[3] > 0)
+        {
+        if (new_time >= last_time4 + nuonEnv.timer_rate[3])
+        {
+          nuonEnv.ScheduleInterrupt(INT_SYSTIMER2);
+          last_time4 += nuonEnv.timer_rate[3];
+          if (new_time - last_time4 > 50000)
+            last_time4 = new_time;
+        }
+        } else last_time4 = new_time;
+
         // vidTimer (should always be 50Hz or 60Hz)
         if (nuonEnv.timer_rate[2] > 0)
         {
@@ -1299,6 +1315,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
           IncrementVideoFieldCounter();
           nuonEnv.TriggerVideoInterrupt();
           nuonEnv.trigger_render_video = true;
+          LiveAudio_Poll();   // live audio injection mailbox (liveaudio.h)
 
           // check if the vsync that has passed allows the MPE3 now to continue (if it was blocked by VidSync)
           const uint32 fieldCounter = SwapBytes(*((uint32*)&nuonEnv.systemBusDRAM[VIDEO_FIELD_COUNTER_ADDRESS & SYSTEM_BUS_VALID_MEMORY_MASK]));

@@ -260,6 +260,7 @@
     <ClCompile Include="third_party\libchdr\deps\zstd-1.5.7\zstddeclib.c" />
     <ClCompile Include="src\archive.cpp">
     </ClCompile>
+    <ClCompile Include="src\liveaudio.cpp" />
     <ClCompile Include="src\audio.cpp">
     </ClCompile>
     <ClCompile Include="src\bdma_type12.cpp" />
