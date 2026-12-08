@@ -107,7 +107,11 @@ void VidSetCLUTRange(MPE &mpe);
 // MPEG (pixel type 0) frame buffer of width x height, or nothing if base is 0. The overlay
 // channel shows what VidShowPresentationOverlay sets. VidEndPresentation brings back the
 // program's channels, unless the program has called VidConfig in the meantime.
-void VidShowPresentationFrame(uint32 base, uint32 width, uint32 height, bool bInterlaced);
+// The frame's chroma map is at chroma (0: right after the luma map). A frame of frameHeight
+// lines (0: height) can show scaled into lines top to top + shownHeight - 1 of the display
+// (shownHeight 0: all of it), with black above and below (letterbox).
+void VidShowPresentationFrame(uint32 base, uint32 width, uint32 height, bool bInterlaced,
+                              uint32 chroma = 0, uint32 frameHeight = 0, uint32 top = 0, uint32 shownHeight = 0);
 // The presentation's OSD channel, NUON pixel type pixType (base 0: no OSD). With pixels, the
 // channel shows those instead: width x height 32-bit pixels (pixel type 4) in host memory, which
 // the caller keeps until the next call.

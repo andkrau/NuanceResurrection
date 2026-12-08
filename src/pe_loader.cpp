@@ -237,8 +237,17 @@ constexpr uint32 DMAC_HIGHLIGHT = 3;
 constexpr uint32 DMAC_BASE = 0;
 constexpr uint32 DMAC_BASE2 = 2;
 constexpr uint32 DMAC_OFFSET = 0xB;
+// Main channel register $D: lines of the frame fetched for each line shown, in units of 1/$4000
+// (bit 0 is a flag). A 16:9 picture letterboxed on a 4:3 display shows a 480 line frame in 360
+// lines ($5555), which the PE gets by moving the fetch on line by line (registers 8, 9, $A, $C)
+// in a window of 180 lines a field (VDG $13-$14).
+constexpr uint32 DMAC_STEP = 0xD;
+constexpr uint32 DMAC_STEP_ONE = 0x4000;
+// First line of a field the full display shows
+constexpr uint32 VDG_FIRST_LINE = 0x17;
 uint32 dmacMainBase;
 uint32 dmacMainBase2;
+uint32 dmacMainStep;
 uint32 dmacOsdBase;
 uint32 dmacSpBase;
 uint32 dmacHighlightBase;
@@ -783,6 +792,8 @@ void SetDMACRegister(const uint32 command)
     dmacMainBase = data;
   else if(channel == DMAC_MAIN && reg == DMAC_BASE2)
     dmacMainBase2 = data;
+  else if(channel == DMAC_MAIN && reg == DMAC_STEP)
+    dmacMainStep = data;
   else if(channel == DMAC_OSD && reg == DMAC_BASE)
     dmacOsdBase = data;
   else if(channel == DMAC_SP && reg == DMAC_BASE)
@@ -830,7 +841,7 @@ void SetDMACRegister(const uint32 command)
 void DrawSpField(const SpField& field, const uint32 bottom, uint32* const pixels)
 {
   const uint32 mainHstart = vdgRegs2[VDG2_MAIN_HSTART];
-  if(!field.bValid || (field.hstart < mainHstart) || (field.hend <= field.hstart) || (field.vstart < vdgPixVstart) || (field.vend < field.vstart))
+  if(!field.bValid || (field.hstart < mainHstart) || (field.hend <= field.hstart) || (field.vstart < VDG_FIRST_LINE) || (field.vend < field.vstart))
     return;
   const uint8* const data = MainBus(field.address, 4);
   if(!data)
@@ -842,7 +853,7 @@ void DrawSpField(const SpField& field, const uint32 bottom, uint32* const pixels
   uint32 nibble = 0;
   for(uint32 line = field.vstart; line < field.vend; line++)
   {
-    const uint32 y = ((line - vdgPixVstart) << 1) + bottom;
+    const uint32 y = ((line - VDG_FIRST_LINE) << 1) + bottom;
     if(y >= SP_HEIGHT || nibble >= maxNibbles)
       return;
 
@@ -915,7 +926,7 @@ bool ComposeSp(const uint32 osdBase, const uint32 osdWidth, const uint32 osdHeig
     if(!osd)
       return false;
     const uint32 x0 = (vdgOsdHstart > vdgRegs2[VDG2_MAIN_HSTART]) ? ((vdgOsdHstart - vdgRegs2[VDG2_MAIN_HSTART]) >> 2) : 0;
-    const uint32 y0 = (vdgOsdVstart > vdgPixVstart) ? ((vdgOsdVstart - vdgPixVstart) << 1) : 0;
+    const uint32 y0 = (vdgOsdVstart > VDG_FIRST_LINE) ? ((vdgOsdVstart - VDG_FIRST_LINE) << 1) : 0;
     for(uint32 y = 0; y < osdHeight && y0 + y < SP_HEIGHT; y++)
       for(uint32 x = 0; x < osdWidth && x0 + x < SP_WIDTH; x++)
       {
@@ -994,10 +1005,26 @@ void UpdateDisplay()
   else if(bEnabled && dmacMainBase && (mode >= VDG_MODE_MPEG_PROGRESSIVE) && (mode <= VDG_MODE_MPEG_INTERLACED + 1) &&
      width && height && (width <= ALLOCATED_TEXTURE_WIDTH) && (height <= ALLOCATED_TEXTURE_HEIGHT))
   {
-    //the frame the DMA controller fetches
+    //the frame the DMA controller fetches, scaled into the main channel's lines (letterbox)
+    const uint32 step = dmacMainStep & ~1U;
+    uint32 frameHeight = step ? (((height * step + (DMAC_STEP_ONE >> 1)) / DMAC_STEP_ONE) & ~1U) : height;
+    if(frameHeight == 0 || frameHeight > ALLOCATED_TEXTURE_HEIGHT)
+      frameHeight = height;
+    const uint32 top = (vdgPixVstart > VDG_FIRST_LINE) ? ((vdgPixVstart - VDG_FIRST_LINE) << 1) : 0;
+    const bool bLetterbox = (frameHeight != height) || top;
+    const uint32 displayHeight = bLetterbox ? std::max(SP_HEIGHT, top + height) : height;
     frame = dmacMainBase << 7;
-    if((frame < MAIN_BUS_BASE) || ((frame - MAIN_BUS_BASE) + ((width * height * 3) >> 1) > MAIN_BUS_SIZE))
+    const uint32 chroma = dmacMainBase2 << 7;
+    if((frame < MAIN_BUS_BASE) || ((frame - MAIN_BUS_BASE) + ((width * frameHeight * 3) >> 1) > MAIN_BUS_SIZE) || (displayHeight > ALLOCATED_TEXTURE_HEIGHT))
       frame = 0;
+    if(frame)
+    {
+      const bool bChroma = (chroma >= MAIN_BUS_BASE) && ((chroma - MAIN_BUS_BASE) + ((width * frameHeight) >> 1) <= MAIN_BUS_SIZE);
+      VidShowPresentationFrame(frame, width, displayHeight, mode >= VDG_MODE_MPEG_INTERLACED, bChroma ? chroma : 0, frameHeight,
+        bLetterbox ? top : 0, bLetterbox ? height : 0);
+      UpdateOsd();
+      return;
+    }
   }
   VidShowPresentationFrame(frame, width, height, mode >= VDG_MODE_MPEG_INTERLACED);
   UpdateOsd();
@@ -1168,6 +1195,7 @@ void PE_Load(MPE &mpe)
   vdgOsdVend = 0;
   dmacMainBase = 0;
   dmacMainBase2 = 0;
+  dmacMainStep = 0;
   dmacOsdBase = 0;
   dmacSpBase = 0;
   dmacHighlightBase = 0;

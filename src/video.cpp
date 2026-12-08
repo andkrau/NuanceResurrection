@@ -29,6 +29,12 @@ vidTexInfo videoTexInfo;
 
 uint32 vdgCLUT[256];
 static const uint8* presentationOverlayPixels; // a presentation's overlay in host memory, or nullptr
+// A presentation's MPEG frame: its chroma map (0: after the luma map), its lines, and the display
+// lines it shows in (a letterbox), see VidShowPresentationFrame
+static uint32 presentationChroma;
+static uint32 presentationFrameHeight;
+static uint32 presentationTop;
+static uint32 presentationShownHeight;
 
 bool bMainChannelActive = false;
 bool bOverlayChannelActive = false;
@@ -811,12 +817,26 @@ void RenderVideo(const int winwidth, const int winheight)
       const uint32 h = (structMainChannel.src_height < ALLOCATED_TEXTURE_HEIGHT) ? structMainChannel.src_height : ALLOCATED_TEXTURE_HEIGHT;
       const uint32 stride = structMainChannel.src_width;
       const uint8* const luma = (const uint8*)nuonEnv.GetPointerToSystemMemory((uint32)structMainChannel.base);
-      const uint8* const chroma = luma + stride * structMainChannel.src_height;
+      const uint32 frameHeight = presentationFrameHeight ? presentationFrameHeight : structMainChannel.src_height;
+      const uint8* const chroma = presentationChroma ? (const uint8*)nuonEnv.GetPointerToSystemMemory(presentationChroma) : luma + stride * frameHeight;
       const bool interlaced = (structMainChannel.dmaflags & 1) != 0;
+      const uint32 top = presentationShownHeight ? presentationTop : 0;
+      const uint32 shown = presentationShownHeight ? presentationShownHeight : h;
       uint32* ptrMainDisplayBuffer = mainChannelBuffer;
 
-      for(uint32 row = 0; row < h; row++)
+      for(uint32 line = 0; line < h; line++)
       {
+        //letterbox: black outside the lines the frame shows in, the frame scaled to them
+        if(line < top || line >= top + shown)
+        {
+          for(uint32 col = 0; col < w; col++)
+            *ptrMainDisplayBuffer++ = (0xFFu << 24) | (0x80u << 16) | (0x80u << 8) | 0x10u;
+          continue;
+        }
+        uint32 row = (line - top) * frameHeight / shown;
+        //keep the field of the display line
+        if(interlaced && ((row ^ line) & 1))
+          row = (row + 1 < frameHeight) ? (row + 1) : (row - 1);
         //interlaced source: take the chroma line from the same field
         const uint32 crow = interlaced ? (((row >> 2) << 1) | (row & 1)) : (row >> 1);
         const uint8* const pY = luma + row * stride;
@@ -1215,8 +1235,14 @@ static void SetChannelsChanged(const bool bLayout)
   }
 }
 
-void VidShowPresentationFrame(const uint32 base, const uint32 width, const uint32 height, const bool bInterlaced)
+void VidShowPresentationFrame(const uint32 base, const uint32 width, const uint32 height, const bool bInterlaced,
+                              const uint32 chroma, const uint32 frameHeight, const uint32 top, const uint32 shownHeight)
 {
+  presentationChroma = chroma;
+  presentationFrameHeight = frameHeight;
+  presentationTop = top;
+  presentationShownHeight = shownHeight;
+
   if(!bPresentation)
   {
     presentationMainChannel = structMainChannel;
