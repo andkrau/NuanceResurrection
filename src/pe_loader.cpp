@@ -1,6 +1,9 @@
 #include "basetypes.h"
 #include <cstdio>
+#include <cstdlib>
+#include <cstdarg>
 #include <cstring>
+#include <string>
 #include "pe_loader.h"
 #include "Bios.h"
 #include "byteswap.h"
@@ -14,10 +17,31 @@
 #include "video.h"
 
 extern NuonEnvironment nuonEnv;
+extern std::string g_ISOPath; // disc image (2048 byte sectors) the program was loaded from
 
 namespace {
 
 bool bLoaded = false;
+
+// NUANCE_DRIVELOG=1 logs the HAL calls made without the PE and the CD drive activity to drivelog.txt
+bool DriveLogOn()
+{
+  static const bool bOn = (getenv("NUANCE_DRIVELOG") != nullptr);
+  return bOn;
+}
+void DriveLog(const char* const fmt, ...)
+{
+  if(!DriveLogOn())
+    return;
+  if(FILE* const f = fopen("drivelog.txt", "a"))
+  {
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(f, fmt, args);
+    va_end(args);
+    fclose(f);
+  }
+}
 
 // System RAM the PE image writes outside of its own memory (0x804E0000 up): the PE API jump table
 // and the HAL jump table
@@ -189,6 +213,15 @@ uint32 CDIDestination()
   return (cdiConfig >> 5) & 0x7FU;
 }
 
+// Audio input channel 2 (audio interface registers $204 and $208) as the interface to a CD drive:
+// ain2Data bits 16-22 name the MPE the data goes to; with cdiEnable (ain2Special bit 2) it reaches
+// that MPE through the CDI, so it arrives from the CDI's comm bus ID
+constexpr uint32 AIN2_DATA = 0x204;
+constexpr uint32 AIN2_SPECIAL = 0x208;
+constexpr uint32 AIN2_CDI_ENABLE = 4;
+uint32 ain2Data;
+uint32 ain2Special;
+
 // Drive: reads 2048 byte sectors of the disc file into the CDI as DVD data sectors of 2064
 // bytes: ID (sector information byte, 24 bit sector number), IED (2), CPR_MAI (6), the 2048
 // data bytes, EDC (4). The receiver checks the sector numbers against the ones it was asked to
@@ -202,14 +235,124 @@ FILE* disc;
 bool bReading;
 uint32 readSector;     // sector being sent
 uint32 readOffset;     // bytes of it already sent
-uint8 sector[RAW_SECTOR_SIZE];
 uint64 readStart;      // PE time at which reading started
+// CD drive (HAL $6320, used without the PE by programs that decode CD data on an MPE themselves):
+// the drive plays from an absolute sector address (sector number + 150) and its decoder sends the
+// raw 2352 byte sectors as they come off the disc - sync, header (address in BCD minutes, seconds,
+// frames; mode 1), the 2048 data bytes from the disc image, EDC, ECC - scrambled as on the disc and
+// in the byte order of 16-bit audio samples (each pair of bytes swapped), through audio input
+// channel 2. The program finds the sync and the headers in the stream.
+constexpr uint32 CD_RAW_SECTOR_SIZE = 2352;
+constexpr uint32 CD_ADDRESS_OFFSET = 150;          // address of sector 0
+// The stream is paced by the packets the receiving MPE executes, so that its program sees the data
+// rate of a real drive however fast the emulation runs: one 16 byte packet per CD_PACKET_CLOCKS
+constexpr uint64 CD_SPEED = 2;                     // 2x CD speed
+constexpr uint64 CD_PACKET_CLOCKS = 54000000 / (CD_SPEED * 75 * CD_RAW_SECTOR_SIZE / 16);
+constexpr uint64 CD_SEEK_CLOCKS = 54000000 / 30;   // from the play command to the first data
+uint64 cdClock;        // packets the target MPE has executed while the drive plays
+uint64 cdNextClock;    // cdClock at which the next packet is due
+bool bCD;              // reading is from the CD drive
+bool bCDPump;          // the CD drive turned the PE pump on
+FILE* cdImage;         // the disc image (2048 byte sectors) the CD data comes from
+uint8 sector[CD_RAW_SECTOR_SIZE];
 uint64 readDue;        // packets due by the last PE time update
 uint64 readSent;       // packets sent since reading started
 
 void StopReading()
 {
   bReading = false;
+  bCD = false;
+}
+
+// ECMA-130 scrambler sequence for bytes 12-2351 of a sector, and the EDC table
+uint8 cdScramble[CD_RAW_SECTOR_SIZE - 12];
+uint32 cdEDCTable[256];
+
+void InitCDTables()
+{
+  static bool bInit = false;
+  if(bInit)
+    return;
+  bInit = true;
+  uint32 lfsr = 1;
+  for(uint32 i = 0; i < sizeof(cdScramble); i++)
+  {
+    uint8 b = 0;
+    for(uint32 bit = 0; bit < 8; bit++)
+    {
+      b |= (uint8)((lfsr & 1U) << bit);
+      const uint32 feedback = (lfsr ^ (lfsr >> 1)) & 1U;
+      lfsr = (lfsr >> 1) | (feedback << 14);
+    }
+    cdScramble[i] = b;
+  }
+  for(uint32 i = 0; i < 256; i++)
+  {
+    uint32 edc = i;
+    for(uint32 bit = 0; bit < 8; bit++)
+      edc = (edc >> 1) ^ ((edc & 1U) ? 0xD8018001U : 0U);
+    cdEDCTable[i] = edc;
+  }
+}
+
+uint8 ToBCD(const uint32 v)
+{
+  return (uint8)(((v / 10) << 4) | (v % 10));
+}
+
+void StartReadingCD(const uint32 address)
+{
+  InitCDTables();
+  if(!cdImage && !g_ISOPath.empty())
+    cdImage = fopen(g_ISOPath.c_str(), "rb");
+  //PE time runs while the drive does (the PE, if loaded, keeps it running anyway)
+  if(!nuonEnv.bPEPump)
+  {
+    ResetPETime();
+    nuonEnv.bPEPump = true;
+    bCDPump = true;
+  }
+  bCD = true;
+  bReading = (cdImage != nullptr);
+  DriveLog("CD play from address %u (sector %d)%s, to MPE%u from $%02X\n", address, (int)address - (int)CD_ADDRESS_OFFSET,
+           bReading ? "" : " - no disc image", (ain2Data >> 16) & 0x7FU, (ain2Special & AIN2_CDI_ENABLE) ? COMM_ID_CDI : COMM_ID_AUDIO);
+  readSector = address;
+  readOffset = 0;
+  cdNextClock = cdClock + CD_SEEK_CLOCKS;
+  readDue = 0;
+  readSent = 0;
+}
+
+// the next raw CD sector into 'sector'; false past the end of the disc image
+bool ReadCDSector()
+{
+  uint8 raw[CD_RAW_SECTOR_SIZE];
+  memset(raw, 0, sizeof(raw));
+  memset(&raw[1], 0xFF, 10);
+  raw[12] = ToBCD(readSector / (75 * 60));
+  raw[13] = ToBCD((readSector / 75) % 60);
+  raw[14] = ToBCD(readSector % 75);
+  raw[15] = 1;
+  if(readSector >= CD_ADDRESS_OFFSET)
+  {
+    if(fseek(cdImage, (long)(readSector - CD_ADDRESS_OFFSET) * (long)SECTOR_SIZE, SEEK_SET) != 0)
+      return false;
+    if(fread(&raw[16], 1, SECTOR_SIZE, cdImage) != SECTOR_SIZE)
+      return false;
+  }
+  uint32 edc = 0;
+  for(uint32 i = 0; i < 16 + SECTOR_SIZE; i++)
+    edc = (edc >> 8) ^ cdEDCTable[(edc ^ raw[i]) & 0xFFU];
+  for(uint32 i = 0; i < 4; i++)
+    raw[16 + SECTOR_SIZE + i] = (uint8)(edc >> (i * 8));
+  for(uint32 i = 12; i < CD_RAW_SECTOR_SIZE; i++)
+    raw[i] ^= cdScramble[i - 12];
+  for(uint32 i = 0; i < CD_RAW_SECTOR_SIZE; i += 2)
+  {
+    sector[i] = raw[i + 1];
+    sector[i + 1] = raw[i];
+  }
+  return true;
 }
 
 void StartReading(const uint32 lba)
@@ -248,10 +391,50 @@ bool ReadSector()
 void PumpDisc(const bool bRefresh)
 {
   if(bRefresh)
-    readDue = ((PETime() - readStart) * DRIVE_BYTES_PER_SECOND) / (1000000 * 16) * RAW_SECTOR_SIZE / SECTOR_SIZE;
+  {
+    if(!bCD)
+      readDue = ((PETime() - readStart) * DRIVE_BYTES_PER_SECOND) / (1000000 * 16) * RAW_SECTOR_SIZE / SECTOR_SIZE;
+  }
+
+  if(bCD)
+  {
+    const uint32 cdTarget = (ain2Data >> 16) & 0x7FU;
+    if(cdTarget > 3)
+      return;
+    MPE& dst = nuonEnv.mpe[cdTarget];
+    //PE_Pump runs after each turn of the MPEs: the packets of the target's last turn
+    cdClock += dst.cycleCounter;
+    if(cdClock < cdNextClock)
+      return;
+    if(dst.commctl & (COMM_DISABLED_BITS | COMM_RECV_BUFFER_FULL_BIT))
+      return;
+    if(readOffset == 0 && !ReadCDSector())
+    {
+      StopReading();
+      return;
+    }
+    const uint8* const p = &sector[readOffset];
+    for(uint32 i = 0; i < 4; i++)
+      dst.commrecv[i] = ((uint32)p[i * 4] << 24) | ((uint32)p[i * 4 + 1] << 16) | ((uint32)p[i * 4 + 2] << 8) | (uint32)p[i * 4 + 3];
+    dst.comminfo &= 0xFFU;
+    dst.commctl &= ~(COMM_SOURCE_ID_BITS);
+    dst.commctl |= (COMM_RECV_BUFFER_FULL_BIT | (((ain2Special & AIN2_CDI_ENABLE) ? COMM_ID_CDI : COMM_ID_AUDIO) << 16));
+    dst.TriggerInterrupt(INT_COMMRECV);
+    cdNextClock += CD_PACKET_CLOCKS;
+    if(cdNextClock + 64 * CD_PACKET_CLOCKS < cdClock)
+      cdNextClock = cdClock; // no burst after a stall
+    readSent++;
+    readOffset += 16;
+    if(readOffset == CD_RAW_SECTOR_SIZE)
+    {
+      readOffset = 0;
+      readSector++;
+    }
+    return;
+  }
+
   if(readSent >= readDue)
     return;
-
   const uint32 target = CDIDestination();
   if(target > 3)
     return;
@@ -546,6 +729,12 @@ bool PE_IsLoaded()
   return bLoaded;
 }
 
+void PE_InitHALJumpTable()
+{
+  for(uint32 i = 0; i < HAL_ENTRIES; i++)
+    PatchJumptable(HAL_JUMPTABLE_START + (i << 3), ROM_HAL_BASE + (i << 3));
+}
+
 void PE_Load(MPE &mpe)
 {
   (void)mpe;
@@ -671,6 +860,22 @@ void PE_Unload()
 
 void PE_Reset()
 {
+  //the CD drive, used without the PE
+  if(bCDPump)
+  {
+    nuonEnv.bPEPump = false;
+    bCDPump = false;
+  }
+  if(bCD)
+    StopReading();
+  if(cdImage)
+  {
+    fclose(cdImage);
+    cdImage = nullptr;
+  }
+  ain2Data = 0;
+  ain2Special = 0;
+
   if(!bLoaded)
     return;
 
@@ -738,6 +943,8 @@ void PE_Pump()
 void PE_CallHal(MPE &mpe, const uint32 address)
 {
   const uint32 offset = (address - ROM_HAL_BASE);
+  if(!bLoaded)
+    DriveLog("HAL $%04X from MPE%u return %08X r0 %08X r1 %08X r2 %08X r3 %08X\n", 0x6000 + offset, mpe.mpeIndex, mpe.rz, mpe.regs[0], mpe.regs[1], mpe.regs[2], mpe.regs[3]);
   switch(offset)
   {
     case 0x118:
@@ -761,10 +968,22 @@ void PE_CallHal(MPE &mpe, const uint32 address)
       }
       mpe.regs[0] = 0;
       return;
+    case 0x320:
+      //CD: play from the absolute sector address in r1 (sector number + 150)
+      if(!bLoaded)
+        StartReadingCD(mpe.regs[1]);
+      mpe.regs[0] = 0;
+      return;
     case 0x328:
     case 0x330:
       //drive stop / pause
       StopReading();
+      mpe.regs[0] = 0;
+      return;
+    case 0x388:
+      //CD: pause
+      if(bCD)
+        StopReading();
       mpe.regs[0] = 0;
       return;
     case 0x378:
@@ -780,6 +999,24 @@ void PE_CallHal(MPE &mpe, const uint32 address)
 
 bool PE_CommDevice(const uint32 source, const uint32 target, const uint32 packet[4])
 {
+  //audio input channel 2 set-up, with or without the PE
+  if((target == COMM_ID_AUDIO) && (packet[0] >> 31))
+  {
+    const uint32 reg = packet[0] & 0xFFFFU;
+    if(reg == AIN2_DATA)
+    {
+      DriveLog("ain2Data %08X from MPE%u\n", packet[1], source);
+      ain2Data = packet[1];
+      return true;
+    }
+    if(reg == AIN2_SPECIAL)
+    {
+      DriveLog("ain2Special %08X from MPE%u\n", packet[1], source);
+      ain2Special = packet[1];
+      return true;
+    }
+  }
+
   if(!bLoaded)
     return false;
 

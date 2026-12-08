@@ -43,6 +43,8 @@ static const char* const kIsoBootPaths[] = {
   "NUON/nuon.run", "NUON/NUON.CD", "NUON/cd_app.cof",
   "nuon/nuon.run", "nuon/NUON.CD", "nuon/cd_app.cof",
   "Nuon/nuon.run", "Nuon/NUON.CD", "Nuon/cd_app.cof",
+  // CD discs may have the files in the root directory
+  "nuon.run", "NUON.CD", "cd_app.cof",
   nullptr
 };
 
@@ -63,6 +65,12 @@ bool HasExtensionICase(const std::string& s, const char* ext)
 bool IsIsoPath(const std::string& s)
 {
   return HasExtensionICase(s, ".iso") || HasExtensionICase(s, ".img");
+}
+
+// Raw CD images: whole sectors (2352 bytes, or 2448 with the subchannel data, as .mdf files have)
+bool IsRawCdPath(const std::string& s)
+{
+  return HasExtensionICase(s, ".mdf") || HasExtensionICase(s, ".bin");
 }
 
 bool IsZipPath(const std::string& s)
@@ -115,15 +123,19 @@ std::string ExtractIsoBootAndArmDataReads(const char* isoPath, const std::string
   }
 
   std::string ff(foundPath);
-  const std::string subdir   = ff.substr(0, ff.find('/'));
-  const std::string bootName = ff.substr(ff.find('/') + 1);
+  const size_t slash = ff.find('/');
+  const std::string subdir   = (slash != std::string::npos) ? ff.substr(0, slash) : std::string();
+  const std::string bootName = (slash != std::string::npos) ? ff.substr(slash + 1) : ff;
 
-  const std::string nuonDir = tempDir + PATH_SEP + subdir;
+  // (a boot file in the root directory goes to the temp folder itself)
+  const std::string nuonDir = subdir.empty() ? tempDir : tempDir + PATH_SEP + subdir;
+  if (!subdir.empty()) {
 #ifdef _WIN32
-  CreateDirectoryA(nuonDir.c_str(), NULL);
+    CreateDirectoryA(nuonDir.c_str(), NULL);
 #else
-  mkdir(nuonDir.c_str(), 0755);
+    mkdir(nuonDir.c_str(), 0755);
 #endif
+  }
 
   const std::string dstPath = nuonDir + PATH_SEP + bootName;
   const bool ok = reader.extractFile(foundPath, dstPath.c_str());
@@ -133,6 +145,37 @@ std::string ExtractIsoBootAndArmDataReads(const char* isoPath, const std::string
   g_ISOPath   = isoPath;
   g_ISOPrefix = subdir;
   return dstPath;
+}
+
+// Write the 2048 byte user data of each sector of a raw CD image (mode 1 or mode 2 form 1) to
+// <tempDir>/extracted.iso. The sector size is found from the sync pattern and the ISO9660 volume
+// descriptor in sector 16. Returns the ISO path, or "" if the image is not a raw CD data image.
+std::string ExtractRawCdToIso(const char* rawPath, const std::string& tempDir)
+{
+  FILE* in = fopen(rawPath, "rb");
+  if (!in) return std::string();
+  static const uint8_t sync[12] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
+  static const uint32_t sizes[] = { 2352, 2448 };
+  uint32_t sectorSize = 0, dataOffset = 0;
+  for (const uint32_t size : sizes) {
+    uint8_t s[2448];
+    if (fseek(in, (long)(16 * size), SEEK_SET) != 0 || fread(s, 1, size, in) != size) continue;
+    if (memcmp(s, sync, 12) != 0) continue;
+    const uint32_t offset = (s[15] == 2) ? 24 : 16;
+    if (memcmp(&s[offset + 1], "CD001", 5) == 0) { sectorSize = size; dataOffset = offset; break; }
+  }
+  if (!sectorSize) { fclose(in); return std::string(); }
+
+  const std::string isoPath = tempDir + PATH_SEP + "extracted.iso";
+  FILE* out = fopen(isoPath.c_str(), "wb");
+  if (!out) { fclose(in); return std::string(); }
+  fseek(in, 0, SEEK_SET);
+  std::vector<uint8_t> s(sectorSize);
+  while (fread(s.data(), 1, sectorSize, in) == sectorSize)
+    fwrite(&s[dataOffset], 1, 2048, out);
+  fclose(out);
+  fclose(in);
+  return isoPath;
 }
 
 std::string MakeTempDir()
@@ -494,6 +537,19 @@ std::string ResolveGameFile(const char* inputPath)
     g_tempPaths.push_back(tempDir);
     const std::string iso = ExtractChdToIso(inputPath, tempDir);
     if (iso.empty()) return std::string();
+    g_tempPaths.push_back(iso);
+    return ExtractIsoBootAndArmDataReads(iso.c_str(), tempDir);
+  }
+
+  // Raw CD images: the data track as a temp ISO, then as an ISO input. An image of 2048 byte
+  // sectors (a DVD .mdf) is an ISO already.
+  if (IsRawCdPath(input)) {
+    const std::string tempDir = MakeTempDir();
+    if (tempDir.empty()) return std::string();
+    g_tempPaths.push_back(tempDir);
+    const std::string iso = ExtractRawCdToIso(inputPath, tempDir);
+    if (iso.empty())
+      return ExtractIsoBootAndArmDataReads(inputPath, tempDir);
     g_tempPaths.push_back(iso);
     return ExtractIsoBootAndArmDataReads(iso.c_str(), tempDir);
   }
