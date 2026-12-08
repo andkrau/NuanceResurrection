@@ -143,6 +143,14 @@ struct RECT {
 #define VK_ESCAPE 0x1B
 #define VK_RETURN 0x0D
 #define VK_SPACE 0x20
+#define VK_BACK  0x08
+#define VK_PRIOR 0x21
+#define VK_NEXT  0x22
+#define VK_END   0x23
+#define VK_HOME  0x24
+#define VK_NUMPAD0 0x60
+#define VK_OEM_4 0xDB
+#define VK_OEM_6 0xDD
 
 // Window styles (stubs)
 #define WS_OVERLAPPED  0x00000000L

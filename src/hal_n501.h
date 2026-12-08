@@ -23,6 +23,12 @@ const char* HAL_EntryName(const uint32 offset);
 bool HAL_Call(MPE& mpe, const uint32 offset);
 // Emulator reset: settings back to the NVRAM contents
 void HAL_Reset();
+// The player's IR remote: a keyboard key (Windows virtual key code) pressed or released. Numpad
+// 0-9 are the digits, Enter ENTER, Backspace RETURN, Space PLAY, Home TITLE MENU, M DISC MENU,
+// End STOP, Page Up/Down previous/next chapter, [ and ] fast reverse/forward, U SUBTITLE, L AUDIO,
+// G ANGLE, I DISPLAY, Z ZOOM, P SETUP, C CLEAR. Returns true if the key is one of them and a
+// player firmware is running; the HAL's IR entries hand the remote's key codes to the player.
+bool RemoteKey(int vkey, bool bDown);
 // Disc type the drive reports (DRIVEGETDETECTEDDISKTYPE): 0 for the DVD image in the player, -2
 // for no disc. The N501 PE takes 1 as a dual layer DVD, 2 as a CD and 3 as a video CD.
 int32 HAL_DetectedDiscType();

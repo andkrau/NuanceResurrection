@@ -2,6 +2,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include "hal_n501.h"
 #include "byteswap.h"
@@ -316,6 +317,14 @@ constexpr uint32 HAL_SIGETSETTINGLENGTH = 0x220;
 constexpr uint32 HAL_SIGETSETTING = 0x228;
 constexpr uint32 HAL_SISETSETTING = 0x230;
 constexpr uint32 HAL_SILOADDEFAULTSETTINGS = 0x518;
+constexpr uint32 HAL_IRINSTALL = 0x2A0;
+constexpr uint32 HAL_IRRESET = 0x2A8;
+constexpr uint32 HAL_IRFLUSH = 0x2B0;
+constexpr uint32 HAL_IRSETPOLLRATE = 0x2B8;
+constexpr uint32 HAL_IRSETMODE = 0x2C0;
+constexpr uint32 HAL_IRGETMODE = 0x2C8;
+constexpr uint32 HAL_IRGETSTATUS = 0x2D0;
+constexpr uint32 HAL_IRGETKEY = 0x2D8;
 constexpr uint32 HAL_TRAYNUMOFDISC = 0x278;
 constexpr uint32 HAL_TRAYGETSTATUS = 0x280;
 constexpr uint32 HAL_DRIVEDETECTDISKTYPE = 0x338;
@@ -325,6 +334,55 @@ constexpr uint32 HAL_DRIVECONTROL = 0x358;
 // DRIVECONTROL commands with a reply: 4 reads 5 bytes of CD subcode Q into r1 ($FF: none, as on a DVD)
 constexpr uint32 DRIVE_CONTROL_SUBCODE = 4;
 constexpr uint32 DRIVE_SUBCODE_SIZE = 5;
+
+// IR remote. The HAL decodes the remote's signal into a key number (0-79, the same in every mode
+// the PE and the BIOS use): IRGETSTATUS says whether one is waiting, IRGETKEY stores it in 2 bytes
+// (flags, key number) and returns 0, or -1 without one. The BIOS takes flag bit 7 as a release.
+// Key numbers of the remote's keys:
+constexpr uint8 IR_KEY_DIGIT_0 = 0;  // to 9
+constexpr uint8 IR_KEY_STOP = 15;
+constexpr uint8 IR_KEY_PLAY = 16;
+constexpr uint8 IR_KEY_SKIP_PREV = 17;
+constexpr uint8 IR_KEY_SKIP_NEXT = 18;
+constexpr uint8 IR_KEY_FF = 19;
+constexpr uint8 IR_KEY_FR = 20;
+constexpr uint8 IR_KEY_DISPLAY = 24;
+constexpr uint8 IR_KEY_ENTER = 29;
+constexpr uint8 IR_KEY_CLEAR = 30;
+constexpr uint8 IR_KEY_RETURN = 31;
+constexpr uint8 IR_KEY_SETUP = 32;
+constexpr uint8 IR_KEY_TITLE_MENU = 33;
+constexpr uint8 IR_KEY_DISC_MENU = 34;
+constexpr uint8 IR_KEY_ANGLE = 35;
+constexpr uint8 IR_KEY_SUBTITLE = 36;
+constexpr uint8 IR_KEY_AUDIO = 37;
+constexpr uint8 IR_KEY_ZOOM = 45;
+constexpr uint32 IR_QUEUE_SIZE = 16;
+constexpr int VK_NUMPAD_0 = 0x60;
+const struct { int vkey; uint8 key; } remoteKeys[] =
+{
+  { 0x0D, IR_KEY_ENTER },       // Enter
+  { 0x08, IR_KEY_RETURN },      // Backspace
+  { 0x20, IR_KEY_PLAY },        // Space
+  { 0x24, IR_KEY_TITLE_MENU },  // Home
+  { 'M', IR_KEY_DISC_MENU },
+  { 0x23, IR_KEY_STOP },        // End
+  { 0x21, IR_KEY_SKIP_PREV },   // Page Up
+  { 0x22, IR_KEY_SKIP_NEXT },   // Page Down
+  { 0xDB, IR_KEY_FR },          // [
+  { 0xDD, IR_KEY_FF },          // ]
+  { 'U', IR_KEY_SUBTITLE },
+  { 'L', IR_KEY_AUDIO },
+  { 'G', IR_KEY_ANGLE },
+  { 'I', IR_KEY_DISPLAY },
+  { 'Z', IR_KEY_ZOOM },
+  { 'P', IR_KEY_SETUP },
+  { 'C', IR_KEY_CLEAR },
+};
+std::mutex irLock;            // keys come from the frontend's thread
+uint8 irQueue[IR_QUEUE_SIZE];
+uint32 irHead, irCount;
+uint32 irMode;
 
 // TRAYGETSTATUS: 1 open, 2 closed, 3 opening, 4 closing
 constexpr int32 TRAY_CLOSED = 2;
@@ -342,8 +400,35 @@ const char* HAL_EntryName(const uint32 offset)
   return ((offset & 7) == 0 && (offset >> 3) < HAL_NAMED_ENTRIES) ? entryNames[offset >> 3] : nullptr;
 }
 
+bool RemoteKey(const int vkey, const bool bDown)
+{
+  if(!PlayerROM_IsPlayerRunning())
+    return false;
+  int key = -1;
+  if(vkey >= VK_NUMPAD_0 && vkey <= VK_NUMPAD_0 + 9)
+    key = IR_KEY_DIGIT_0 + (vkey - VK_NUMPAD_0);
+  for(const auto& k : remoteKeys)
+    if(k.vkey == vkey)
+      key = k.key;
+  if(key < 0)
+    return false;
+  //a key press sends its code once
+  if(bDown)
+  {
+    std::lock_guard<std::mutex> lock(irLock);
+    if(irCount < IR_QUEUE_SIZE)
+      irQueue[(irHead + irCount++) % IR_QUEUE_SIZE] = (uint8)key;
+  }
+  return true;
+}
+
 void HAL_Reset()
 {
+  {
+    std::lock_guard<std::mutex> lock(irLock);
+    irCount = 0;
+  }
+  irMode = 0;
   bNVLoaded = false;
   HAL_SILoadSettings();
 }
@@ -466,6 +551,46 @@ bool HAL_Call(MPE& mpe, const uint32 offset)
       if(mpe.regs[0] == DRIVE_CONTROL_SUBCODE)
         memset(Guest(mpe, mpe.regs[1]), 0xFF, DRIVE_SUBCODE_SIZE);
       break;
+    case HAL_IRINSTALL:
+    case HAL_IRRESET:
+    case HAL_IRSETPOLLRATE:
+      break;
+    case HAL_IRFLUSH:
+    {
+      std::lock_guard<std::mutex> lock(irLock);
+      irCount = 0;
+      break;
+    }
+    case HAL_IRSETMODE:
+      if(mpe.regs[0] > 3)
+        result = -1;
+      else
+        irMode = mpe.regs[0];
+      break;
+    case HAL_IRGETMODE:
+      result = (int32)irMode;
+      break;
+    case HAL_IRGETSTATUS:
+    {
+      std::lock_guard<std::mutex> lock(irLock);
+      result = (irCount != 0) ? 1 : 0;
+      break;
+    }
+    case HAL_IRGETKEY:
+    {
+      std::lock_guard<std::mutex> lock(irLock);
+      if(irCount == 0)
+        result = -1;
+      else
+      {
+        uint8* const p = Guest(mpe, mpe.regs[0]);
+        p[0] = 0;
+        p[1] = irQueue[irHead];
+        irHead = (irHead + 1) % IR_QUEUE_SIZE;
+        irCount--;
+      }
+      break;
+    }
     case HAL_NVREAD:
     case HAL_NVWRITE:
     {

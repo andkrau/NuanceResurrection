@@ -19,6 +19,7 @@
 #include "NuanceUI.h"
 #include "video.h"
 #include "joystick.h"
+#include "hal_n501.h"
 
 extern bool Load(const char* file);
 extern vidTexInfo videoTexInfo;
@@ -236,6 +237,24 @@ static int XKeyToVKey(KeySym key)
     case XK_space: return VK_SPACE;
     case XK_Escape: return VK_ESCAPE;
     case XK_F1: return VK_F1;
+    case XK_BackSpace: return VK_BACK;
+    case XK_Prior: return VK_PRIOR;
+    case XK_Next: return VK_NEXT;
+    case XK_End: return VK_END;
+    case XK_Home: return VK_HOME;
+    case XK_bracketleft: return VK_OEM_4;
+    case XK_bracketright: return VK_OEM_6;
+    //keypad digits, with Num Lock on or off
+    case XK_KP_0: case XK_KP_Insert: return VK_NUMPAD0;
+    case XK_KP_1: case XK_KP_End: return VK_NUMPAD0 + 1;
+    case XK_KP_2: case XK_KP_Down: return VK_NUMPAD0 + 2;
+    case XK_KP_3: case XK_KP_Next: return VK_NUMPAD0 + 3;
+    case XK_KP_4: case XK_KP_Left: return VK_NUMPAD0 + 4;
+    case XK_KP_5: case XK_KP_Begin: return VK_NUMPAD0 + 5;
+    case XK_KP_6: case XK_KP_Right: return VK_NUMPAD0 + 6;
+    case XK_KP_7: case XK_KP_Home: return VK_NUMPAD0 + 7;
+    case XK_KP_8: case XK_KP_Up: return VK_NUMPAD0 + 8;
+    case XK_KP_9: case XK_KP_Prior: return VK_NUMPAD0 + 9;
     default: return key & 0xFF;
   }
 }
@@ -362,6 +381,7 @@ void GLWindow::MessagePump()
         if (uiCaptured) break;
         KeySym key = XLookupKeysym(&ev.xkey, 0);
         int vkey = XKeyToVKey(key);
+        RemoteKey(vkey, true);
         if (inputManager) inputManager->keyDown(applyControllerState, (int16)vkey);
         if (vkey == VK_F1 || (vkey == VK_ESCAPE && bFullScreen))
           ToggleFullscreen();
@@ -381,6 +401,7 @@ void GLWindow::MessagePump()
         }
         KeySym key = XLookupKeysym(&ev.xkey, 0);
         int vkey = XKeyToVKey(key);
+        RemoteKey(vkey, false);
         if (inputManager) inputManager->keyUp(applyControllerState, (int16)vkey);
         break;
       }
