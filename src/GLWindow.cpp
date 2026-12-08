@@ -9,8 +9,11 @@
 #include <GL/gl.h>
 #include "GLWindow.h"
 #include "NuanceMain.h"
+#include "NuonEnvironment.h"
+#include "joystick.h"
 #include "video.h"
 
+extern NuonEnvironment nuonEnv;
 extern bool Load(const char* file);
 
 /****************************************************************************
@@ -246,6 +249,18 @@ bool GLWindow::CreateWindowGL()
     LocalFree( lpMsgBuf );  
 
     return false;
+  }
+
+  // Spinner: relative mouse X from raw input, so movement keeps counting when
+  // the cursor reaches the edge of the screen and pointer acceleration is ignored
+  if (nuonEnv.bSpinner)
+  {
+    RAWINPUTDEVICE rid;
+    rid.usUsagePage = 0x01; // generic desktop
+    rid.usUsage = 0x02;     // mouse
+    rid.dwFlags = 0;        // only while the window has the focus
+    rid.hwndTarget = hWnd;
+    RegisterRawInputDevices(&rid, 1, sizeof(rid));
   }
 
   hDC = GetDC(hWnd);
@@ -644,6 +659,24 @@ LRESULT CALLBACK GLWindow::GLWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
       if (window->inputManager) window->inputManager->keyUp(window->applyControllerState, (int16)wParam);
       break;
 
+    case WM_INPUT:
+      {
+        RAWINPUT raw;
+        UINT size = sizeof(raw);
+        if ((GetRawInputData((HRAWINPUT)lParam, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) != (UINT)-1) &&
+            (raw.header.dwType == RIM_TYPEMOUSE) && !(raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE))
+          SpinnerAddCounts(raw.data.mouse.lLastX);
+      }
+      break;
+
+    case WM_SETCURSOR:
+      if (nuonEnv.bSpinner && (LOWORD(lParam) == HTCLIENT))
+      {
+        SetCursor(NULL); // the mouse is the spinner, so hide the pointer over the picture
+        return TRUE;
+      }
+      break;
+
     case WM_PAINT:
       BeginPaint(hWnd,&ps);
       if(window->paintHandler)
@@ -788,6 +821,7 @@ bool GLWindow::Create()
 void GLWindow::MessagePump()
 {
   if (inputManager) inputManager->UpdateState(applyControllerState, NULL, NULL);
+  SpinnerUpdate();
 
   if(!bUseSeparateThread)
   {

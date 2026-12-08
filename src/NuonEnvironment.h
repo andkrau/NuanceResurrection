@@ -289,6 +289,11 @@ public:
 
   bool bAlwaysOnTop; // keep the display window above all other windows once a program is loaded
 
+  // Quadrature spinner (CTRLR_QUADSPINNER1) on controller 1, driven by the host mouse X axis
+  bool bSpinner;
+  float spinnerScale;  // spinner steps per mouse count
+  bool bSpinnerInvert; // swap clockwise and counter-clockwise
+
   FILE *debugLogFile;
 
   char** kprintRingBuffer;
