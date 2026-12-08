@@ -1017,10 +1017,11 @@ process_overlay_buffer:
         }
 
         uint32 pixel = ((uint32)CB << 16) | ((uint32)CR << 8) | (uint32)Y;
-        //Color (0,0,0) is always transparent per Nuon architecture document
+        //Color (0,0,0) is always transparent per Nuon architecture document. The pixel shader
+        //takes alpha as the Nuon does (transparency), the fixed function blend as opacity.
         if(pixel)
         {
-          pixel |= (0xFFu - (uint32)A) << 24;
+          pixel |= (bShadersInstalled ? (uint32)A : (0xFFu - (uint32)A)) << 24;
         }
 
         *ptrMainDisplayBuffer = pixel;
@@ -1032,7 +1033,7 @@ process_overlay_buffer:
           //Color (0,0,0) is always transparent per Nuon architecture document
           if(pixel)
           {
-            pixel |= (0xFFu - (uint32)A2) << 24;
+            pixel |= (bShadersInstalled ? (uint32)A2 : (0xFFu - (uint32)A2)) << 24;
           }
 
           *ptrMainDisplayBuffer = pixel;
