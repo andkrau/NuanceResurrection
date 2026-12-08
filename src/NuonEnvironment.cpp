@@ -7,6 +7,7 @@
 
 #include "GLWindow.h"
 #include "audio.h"
+#include "liveaudio.h"
 #include "Bios.h"
 #include "file.h"
 #include "mpe.h"
@@ -188,6 +189,9 @@ void NuonEnvironment::ResetForReload()
 {
   // Drop audio device, the new game's BIOS calls will lazily re-create it
   CloseAudio();
+  // Stop live audio capture; the next program asks again through the mailbox
+  LiveAudio_Stop();
+  systemBusDRAM[LIVEAUDIO_MAILBOX & SYSTEM_BUS_VALID_MEMORY_MASK] = 0;
 
   // see Init()
   pNuonAudioBuffer = nullptr;
@@ -686,6 +690,7 @@ NuonEnvironment::~NuonEnvironment()
 
   //Close stream and shut down audio library
   CloseAudio();
+  LiveAudio_Stop();
 
   //Free up string memory
   delete[] dvdBase;
@@ -996,6 +1001,10 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
   fprintf_s(configFile, "%s\n\n", compilerOptions.bDumpBlocks ? "Enabled" : "Disabled");
 #endif
 
+  fprintf_s(configFile, "[LiveAudio]\n");
+  fprintf_s(configFile, "%s\n\n", LiveAudio_GetMode() == LiveAudioMode::Loopback ? "Loopback" :
+                                   LiveAudio_GetMode() == LiveAudioMode::Capture ? "Capture" : "Disabled");
+
   fprintf_s(configFile, "[CompilerDeadCodeElimination]\n");
   fprintf_s(configFile, "%s\n\n", compilerOptions.bDeadCodeElimination ? "Enabled" : "Disabled");
 
@@ -1202,6 +1211,13 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           compilerOptions.bDumpBlocks = !_stricmp(line,"Enabled");
         }
 #endif
+        else if(_strnicmp(&line[1],"LiveAudio]",sizeof("LiveAudio]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line,0,1024);
+          LiveAudio_SetMode(!_stricmp(line,"Capture") ? LiveAudioMode::Capture :
+                            !_stricmp(line,"Disabled") ? LiveAudioMode::Disabled : LiveAudioMode::Loopback);
+        }
         else if(_strnicmp(&line[1],"CompilerDeadCodeElimination]",sizeof("CompilerDeadCodeElimination]")) == 0)
         {
           tokenType = ReadConfigLine(configFile,line);
