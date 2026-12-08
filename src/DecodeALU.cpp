@@ -591,7 +591,8 @@ void MPE::DecodeInstruction_ALU32(const uint8 * const iPtr, InstructionCacheEntr
         case 0x02:
           //and #n, <>#m, Sk
           entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_HANDLER)] = Handler_ANDImmediate;
-          entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_SRC1)] = ((int32)(field_3E00000 << 27)) >> 27; //#n "0..31" -> -16..15
+          //#n "0..31" -> -16..15; after an immediate extension (llama writes one for #n > 15) the extension and n, unsigned
+          entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_SRC1)] = (*immExt == 0) ? (((int32)(field_3E00000 << 27)) >> 27) : (int32)((*immExt << 5) | field_3E00000);
           entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_SRC2)] = field_1F0000;
           entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_DEST)] = field_1F0000;
           entry->scalarInputDependencies[SLOT_ALU] = SCALAR_REG_DEPENDENCY_MASK(field_1F0000);
@@ -699,7 +700,8 @@ void MPE::DecodeInstruction_ALU32(const uint8 * const iPtr, InstructionCacheEntr
         case 0x02:
           //ftst #n, <>#m, Sk
           entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_HANDLER)] = Handler_FTSTImmediate;
-          entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_SRC1)] = ((int32)(field_3E00000 << 27)) >> 27; //#n "0..31" -> -16..15
+          //#n "0..31" -> -16..15; after an immediate extension (llama writes one for #n > 15) the extension and n, unsigned
+          entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_SRC1)] = (*immExt == 0) ? (((int32)(field_3E00000 << 27)) >> 27) : (int32)((*immExt << 5) | field_3E00000);
           entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_SRC2)] = field_1F0000;
           entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_DEST)] = field_1F0000;
           entry->scalarInputDependencies[SLOT_ALU] = SCALAR_REG_DEPENDENCY_MASK(field_1F0000);
@@ -806,7 +808,8 @@ void MPE::DecodeInstruction_ALU32(const uint8 * const iPtr, InstructionCacheEntr
           //or #n, <>#m, Sk
           entry->packetInfo |= orImmediateFlags;
           entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_HANDLER)] = Handler_ORImmediate;
-          entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_SRC1)] = ((int32)(field_3E00000 << 27)) >> 27; //#n "0..31" -> -16..15
+          //#n "0..31" -> -16..15; after an immediate extension (llama writes one for #n > 15) the extension and n, unsigned
+          entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_SRC1)] = (*immExt == 0) ? (((int32)(field_3E00000 << 27)) >> 27) : (int32)((*immExt << 5) | field_3E00000);
           entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_SRC2)] = field_1F0000;
           entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_DEST)] = field_1F0000;
           entry->scalarInputDependencies[SLOT_ALU] = SCALAR_REG_DEPENDENCY_MASK(field_1F0000);
@@ -922,7 +925,8 @@ void MPE::DecodeInstruction_ALU32(const uint8 * const iPtr, InstructionCacheEntr
           //eor #n, <>#m, Sk
           entry->packetInfo |= eorImmediateFlags;
           entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_HANDLER)] = Handler_EORImmediate;
-          entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_SRC1)] = ((int32)(field_3E00000 << 27)) >> 27; //#n "0..31" -> -16..15
+          //#n "0..31" -> -16..15; after an immediate extension (llama writes one for #n > 15) the extension and n, unsigned
+          entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_SRC1)] = (*immExt == 0) ? (((int32)(field_3E00000 << 27)) >> 27) : (int32)((*immExt << 5) | field_3E00000);
           entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_SRC2)] = field_1F0000;
           entry->nuances[FIXED_FIELD(SLOT_ALU,FIELD_ALU_DEST)] = field_1F0000;
           entry->scalarInputDependencies[SLOT_ALU] = SCALAR_REG_DEPENDENCY_MASK(field_1F0000);
