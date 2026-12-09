@@ -1256,12 +1256,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     {
       cycles++;
 
-      for(int i = 3; i >= 0; --i)
-        if(i != 3 || nuonEnv.MPE3wait_fieldCounter == 0) // is MPE3 'stuck' in the VidSync call?
-          nuonEnv.mpe[i].FetchDecodeExecute(); // execute a single cycle
-
-      if(nuonEnv.pendingCommRequests)
-        DoCommBusController();
+      nuonEnv.ExecuteCycle();
 
       // handle the sysTimer0, sysTimer1 and vidTimer (video refresh at 50/60Hz)
       // note that these all run at the real hostCPU time rate, NOT the actual emulated time/cycles!
@@ -1312,16 +1307,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         {
         if (new_time >= last_time2 + nuonEnv.timer_rate[2])
         {
-          IncrementVideoFieldCounter();
-          nuonEnv.TriggerVideoInterrupt();
-          nuonEnv.trigger_render_video = true;
+          nuonEnv.OnVideoField();
           LiveAudio_Poll();   // live audio injection mailbox (liveaudio.h)
-
-          // check if the vsync that has passed allows the MPE3 now to continue (if it was blocked by VidSync)
-          const uint32 fieldCounter = SwapBytes(*((uint32*)&nuonEnv.systemBusDRAM[VIDEO_FIELD_COUNTER_ADDRESS & SYSTEM_BUS_VALID_MEMORY_MASK]));
-          if (fieldCounter >= nuonEnv.MPE3wait_fieldCounter)
-            nuonEnv.MPE3wait_fieldCounter = 0;
-
           last_time2 = new_time;
         }
         } else last_time2 = new_time;
@@ -1331,10 +1318,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         // skip and try again next loop iteration
         if (nuonEnv.timer_rate[2] > 0)
         {
-        if (nuonEnv.pNuonAudioBuffer && // was nuon audio setup already?
-        (new_time >= last_time3 + nuonEnv.timer_rate[2]) && // did enough time pass for new audio data to be ready?
-        ((nuonEnv.nuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT)) != (nuonEnv.oldNuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT))) && // was a new audio interrupt requested?
-        ((((nuonEnv.mpe[0].intsrc & nuonEnv.mpe[0].inten1) | (nuonEnv.mpe[1].intsrc & nuonEnv.mpe[1].inten1) | (nuonEnv.mpe[2].intsrc & nuonEnv.mpe[2].inten1) | (nuonEnv.mpe[3].intsrc & nuonEnv.mpe[3].inten1)) & INT_AUDIO) == 0)) // & (INT_AUDIO | INT_COMMXMIT | INT_VIDTIMER) // are any audio interrupts still pending?
+        if ((new_time >= last_time3 + nuonEnv.timer_rate[2]) && // did enough time pass for new audio data to be ready?
+            nuonEnv.AudioPeriodRequested())
         {
           if (nuonEnv.TryPushAudioPeriod())
             last_time3 = new_time;

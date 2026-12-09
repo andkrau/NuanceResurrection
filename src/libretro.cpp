@@ -1175,12 +1175,7 @@ static void RunEmulation(const bool bThreaded)
                 // Video field counter update: use timer_rate[2] if set, otherwise default ~60Hz (16667us)
                 const uint64 vidRate = (nuonEnv.timer_rate[2] > 0) ? (uint64)nuonEnv.timer_rate[2] : 16667;
                 if (new_time >= last_time2 + vidRate) {
-                    IncrementVideoFieldCounter();
-                    nuonEnv.TriggerVideoInterrupt();
-                    nuonEnv.trigger_render_video = true;
-                    const uint32 fieldCounter = SwapBytes(*((uint32*)&nuonEnv.systemBusDRAM[VIDEO_FIELD_COUNTER_ADDRESS & SYSTEM_BUS_VALID_MEMORY_MASK]));
-                    if (fieldCounter >= nuonEnv.MPE3wait_fieldCounter)
-                        nuonEnv.MPE3wait_fieldCounter = 0;
+                    nuonEnv.OnVideoField();
                     last_time2 = new_time;
                 }
             }
@@ -1195,10 +1190,7 @@ static void RunEmulation(const bool bThreaded)
             // throttles the whole frontend -> slowdown) and underruns for <4K.
             const uint64 audioIntervalUs = nuonEnv.AudioPeriodIntervalUs();
             if (audioIntervalUs > 0) {
-                if (nuonEnv.pNuonAudioBuffer &&
-                    (new_time >= last_time3 + audioIntervalUs) &&
-                    ((nuonEnv.nuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT)) != (nuonEnv.oldNuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT))) &&
-                    ((((nuonEnv.mpe[0].intsrc & nuonEnv.mpe[0].inten1) | (nuonEnv.mpe[1].intsrc & nuonEnv.mpe[1].inten1) | (nuonEnv.mpe[2].intsrc & nuonEnv.mpe[2].inten1) | (nuonEnv.mpe[3].intsrc & nuonEnv.mpe[3].inten1)) & INT_AUDIO) == 0)) {
+                if ((new_time >= last_time3 + audioIntervalUs) && nuonEnv.AudioPeriodRequested()) {
                     if (nuonEnv.TryPushAudioPeriod()) {
                         // Keep to the schedule, not to when this check happened to run:
                         // the check is only made every few thousand emulation steps and

@@ -786,6 +786,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - libretro: keep the flash memory (game saves) per game in the frontend's save directory, as `<game>.nuonsave`
 - libretro: a second game loaded in the same process now starts cleanly, and the display starts clean for each game
 - libretro: export the game's frame count for frontends that show a frame rate
+- The Windows, Linux and libretro frontends share one step of the emulation loop (`NuonEnvironment::ExecuteCycle`, `OnVideoField` and `AudioPeriodRequested`); no change in behaviour
 - libretro: unpack disc images into TMPDIR when it is set (Android has no /tmp)
 - Add `MaxFrameRate` option to nuance.cfg: a cap on how fast a game draws (use 30 for Tempest 3000, which plays faster when it draws faster)
 - Read ahead on disc reads, so a game no longer stalls while it streams music
