@@ -2,9 +2,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdarg>
+#include <cctype>
 #include <cstring>
 #include <string>
 #include "pe_loader.h"
+#include "archive.h"
 #include "Bios.h"
 #include "byteswap.h"
 #include "comm.h"
@@ -300,11 +302,34 @@ uint8 ToBCD(const uint32 v)
   return (uint8)(((v / 10) << 4) | (v % 10));
 }
 
+// Started from a folder, the disc is that folder (the one above it, if the program is in NUON):
+// an image of it is made the first time the drive plays
+FILE* OpenFolderImage()
+{
+  static std::string imageFolder, image;
+  std::string folder = nuonEnv.GetDVDBase();
+  while(folder.size() > 1 && (folder.back() == '/' || folder.back() == '\\'))
+    folder.pop_back();
+  const size_t sep = folder.find_last_of("/\\");
+  std::string last = (sep == std::string::npos) ? folder : folder.substr(sep + 1);
+  for(char& c : last)
+    c = (char)toupper((unsigned char)c);
+  if(last == "NUON" && sep != std::string::npos && sep > 0)
+    folder.resize(sep);
+  if(folder != imageFolder)
+  {
+    imageFolder = folder;
+    image = BuildIsoFromFolder(folder);
+    DriveLog("CD image of the folder %s: %s\n", folder.c_str(), image.empty() ? "failed" : image.c_str());
+  }
+  return image.empty() ? nullptr : fopen(image.c_str(), "rb");
+}
+
 void StartReadingCD(const uint32 address)
 {
   InitCDTables();
-  if(!cdImage && !g_ISOPath.empty())
-    cdImage = fopen(g_ISOPath.c_str(), "rb");
+  if(!cdImage)
+    cdImage = g_ISOPath.empty() ? OpenFolderImage() : fopen(g_ISOPath.c_str(), "rb");
   //PE time runs while the drive does (the PE, if loaded, keeps it running anyway)
   if(!nuonEnv.bPEPump)
   {

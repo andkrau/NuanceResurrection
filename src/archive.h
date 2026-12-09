@@ -23,4 +23,9 @@ std::string ResolveGameFile(const char* inputPath);
 // Call once at shutdown, but safe to call multiple times
 void CleanupArchives();
 
+// A temp ISO image (2048 byte sectors) of a folder and everything in it, as the root of a disc;
+// removed by CleanupArchives(). Returns an empty string if the folder can't be read or holds
+// more than a CD
+std::string BuildIsoFromFolder(const std::string& folder);
+
 #endif
