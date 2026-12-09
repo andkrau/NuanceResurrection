@@ -21,6 +21,12 @@ void DeInitTimingMethod();
 
 uint64 useconds_since_start();
 
+// Deterministic timing: with a non-zero cyclesPerUs, useconds_since_start() counts emulation loop cycles
+// (NuonEnvironment::loopCycles / cyclesPerUs) instead of host time, so the timers, the video field rate,
+// _TimeElapsed and _TimeOfDay advance with the emulation and a run repeats exactly. 0 = host clock (default)
+void SetDeterministicTiming(const uint32 cyclesPerUs);
+uint32 GetDeterministicTiming();
+
 void TimeElapsed(MPE &mpe);
 void TimeOfDay(MPE &mpe);
 void TimerInit(const uint32 whichTimer, const uint32 rate);

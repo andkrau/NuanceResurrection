@@ -347,6 +347,46 @@ The emulator cannot currently execute instructions out of ROM.  Please note that
 is not perfect and can cause corrupted bytes to be output in a repetitive fashion when running the
 Samsung BIOS update program.
 
+## Headless runner (nuance-cli)
+
+`nuance-cli` runs a program without any window, sound device or input, for automated testing. It is
+built with `-DNUANCE_BUILD_CLI=ON` (Linux, needs EGL for screenshots):
+
+```bash
+cmake .. -DCMAKE_BUILD_TYPE=Release -DNUANCE_BUILD_CLI=ON
+make -j$(nproc) nuance-cli
+./nuance-cli --frames 1800 --shot-every 600 --out shots instructiontest.cof
+```
+
+It runs with deterministic timing: emulated time advances with executed emulation loop cycles
+(`--cycles-per-us`, default 20) instead of the host clock, so a run with the same program, options
+and script repeats exactly, screenshots included. A *frame* is 1/60 s of emulated time.
+
+Screenshots are drawn with the same shaders as the frontends, into an offscreen EGL context, so they
+work without a display (`DISPLAY` unset, CI). `--no-video` skips GL entirely. At the end a JSON report
+goes to stdout: the result, frame and cycle counts, the screenshots, and each MPE's `pcexec`, `mpectl`
+and `cc` (`--regs` adds the registers). kprintf output goes to stderr, or to `--kprintf FILE`.
+
+Exit codes: 0 ran all frames, 2 load failed, 3 all MPEs halted, 4 breakpoint (`--break ADDR`),
+5 timeout (`--timeout SECONDS`), 6 bad script. `nuance-cli --help` lists all options.
+
+### Scripts
+
+`--script FILE` replays controller input and takes screenshots at given frames. One command per line,
+`#` starts a comment:
+
+```
+# Tempest 3000: past the controller notice to the title menu
+600  shot  boot              # save <out>/boot.png
+660  press START             # hold START for 2 frames (press <button> <n> for n frames)
+900  hold  RIGHT A           # hold until released
+960  release all
+1000 shot  title
+1500 end                     # stop here
+```
+
+Buttons: `UP DOWN LEFT RIGHT A B START NUON L R C_UP C_DOWN C_LEFT C_RIGHT`.
+
 ## printf Debugging (kprintf) Support
 
 The Nuon rombios library implements a function `kprintf` which isn't included
@@ -828,6 +868,8 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Windows x64: the Visual Studio project now builds the asmjit dynamic compiler (x64 builds interpreted every packet)
 - Generate the AC-3 tables of the MPE 0 data ROM, which AC-3 decoders read
 - Clang/GCC builds now enforce SSSE3
+- Add optional deterministic timing (`SetDeterministicTiming`): emulated time follows the executed emulation loop cycles instead of the host clock, so a run can be repeated exactly
+- Add `nuance-cli` (`-DNUANCE_BUILD_CLI=ON`, Linux): runs a program without a window, with deterministic timing, scripted controller input and screenshots, for automated tests (see Headless runner (nuance-cli))
 - Add `make bios` to rebuild bios.cof, minibios.cof and minibiosX.cof from their sources with the VM Labs SDK (see Building the BIOS)
 - BIOS: the comm receive handler queues packets for `CommRecvInfo`, `CommRecvInfoQuery`, `_comm_recv` and `_comm_query` instead of keeping only the latest one (Iron Soldier 3 no longer hangs at the end of a movie)
 - BIOS: the comm receive interrupt handler saves and restores `commctl` and `comminfo`, as the level 1 handler does (fixes a hang in Iron Soldier 3's levels)

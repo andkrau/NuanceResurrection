@@ -248,6 +248,7 @@ public:
   FlashEEPROM flashEEPROM;
 
   uint32 cycleCounter;
+  uint64 loopCycles; // ExecuteCycle() calls since Init(), the clock of deterministic timing (see timer.h)
   uint32 pendingCommRequests;
   uint32 mainChannelUpperLimit, mainChannelLowerLimit;
   uint32 overlayChannelUpperLimit, overlayChannelLowerLimit;
