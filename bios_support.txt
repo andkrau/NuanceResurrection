@@ -43,6 +43,7 @@ _MediaOpen
 _MediaRead
 _MediaShutdownMPE
 _MediaWrite
+_MemAdd
 _MemAlloc
 _MemFree
 _MemInit

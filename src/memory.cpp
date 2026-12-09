@@ -23,6 +23,15 @@ void MemLocalScratch(MPE &mpe)
   }
 }
 
+void MemAdd(MPE &mpe)
+{
+  const uint32 address = mpe.regs[0];
+  const uint32 numBytes = mpe.regs[1];
+  const uint32 flags = mpe.regs[2];
+
+  nuonEnv.nuonMemoryManager.Add(address, numBytes, flags);
+}
+
 void MemAlloc(MPE &mpe)
 {
   const uint32 requestedBytes = mpe.regs[0];
