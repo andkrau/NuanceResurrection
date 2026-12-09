@@ -30,6 +30,15 @@ static constexpr int8 pixel_type_width[16] = {
 
 extern NuonEnvironment nuonEnv;
 
+//Byte offset of a bilinear address: the pixel offset scaled by the pixel width. MPEG and 4-bit
+//pixels (negative widths) take the byte address, as the pixel loads do (a negative shift count
+//would move the offset into the top address bits)
+static inline uint32 BilinearByteOffset(const uint32 offset, const uint32 control)
+{
+  const int8 pixwidth = BilinearInfo_PixelWidth(pixel_type_width, control);
+  return (pixwidth >= 0) ? (offset << pixwidth) : (offset >> 1);
+}
+
 static uint16 mirrorLookup[65536]; // = bit-reversal
 
 static uint8 satColY[1024];
@@ -913,7 +922,7 @@ void Execute_LoadByteLinear(MPE &mpe, const uint32 pRegs[48], const Nuance &nuan
 void Execute_LoadByteBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[UVC_REG],pRegs[INDEX_REG+REG_U],pRegs[INDEX_REG+REG_V]);
-  address = (mpe.uvbase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[UVC_REG]));
+  address = (mpe.uvbase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[UVC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_HANDLER] = (size_t)Execute_LoadByteAbsolute;
   newNuance.fields[FIELD_MEM_POINTER] = (size_t)nuonEnv.GetPointerToMemory(mpe.mpeIndex,address);
@@ -925,7 +934,7 @@ void Execute_LoadByteBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance &
 void Execute_LoadByteBilinearXY(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[XYC_REG],pRegs[INDEX_REG+REG_X],pRegs[INDEX_REG+REG_Y]);
-  address = (mpe.xybase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[XYC_REG]));
+  address = (mpe.xybase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[XYC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_HANDLER] = (size_t)Execute_LoadByteAbsolute;
   newNuance.fields[FIELD_MEM_POINTER] = (size_t)nuonEnv.GetPointerToMemory(mpe.mpeIndex,address);
@@ -953,7 +962,7 @@ void Execute_LoadWordLinear(MPE &mpe, const uint32 pRegs[48], const Nuance &nuan
 void Execute_LoadWordBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[UVC_REG],pRegs[INDEX_REG+REG_U],pRegs[INDEX_REG+REG_V]);
-  address = (mpe.uvbase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[UVC_REG]));
+  address = (mpe.uvbase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[UVC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_HANDLER] = (size_t)Execute_LoadWordAbsolute;
   newNuance.fields[FIELD_MEM_POINTER] = (size_t)nuonEnv.GetPointerToMemory(mpe.mpeIndex,address);
@@ -965,7 +974,7 @@ void Execute_LoadWordBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance &
 void Execute_LoadWordBilinearXY(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[XYC_REG],pRegs[INDEX_REG+REG_X],pRegs[INDEX_REG+REG_Y]);
-  address = (mpe.xybase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[XYC_REG]));
+  address = (mpe.xybase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[XYC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_HANDLER] = (size_t)Execute_LoadWordAbsolute;
   newNuance.fields[FIELD_MEM_POINTER] = (size_t)nuonEnv.GetPointerToMemory(mpe.mpeIndex,address);
@@ -977,7 +986,7 @@ void Execute_LoadWordBilinearXY(MPE &mpe, const uint32 pRegs[48], const Nuance &
 void Execute_LoadScalarBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[UVC_REG],pRegs[INDEX_REG+REG_U],pRegs[INDEX_REG+REG_V]);
-  address = (mpe.uvbase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[UVC_REG]));
+  address = (mpe.uvbase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[UVC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_HANDLER] = (size_t)Execute_LoadScalarAbsolute;
   newNuance.fields[FIELD_MEM_POINTER] = (size_t)nuonEnv.GetPointerToMemory(mpe.mpeIndex,address);
@@ -989,7 +998,7 @@ void Execute_LoadScalarBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance
 void Execute_LoadScalarBilinearXY(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[XYC_REG],pRegs[INDEX_REG+REG_X],pRegs[INDEX_REG+REG_Y]);
-  address = (mpe.xybase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[XYC_REG]));
+  address = (mpe.xybase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[XYC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_HANDLER] = (size_t)Execute_LoadScalarAbsolute;
   newNuance.fields[FIELD_MEM_POINTER] = (size_t)nuonEnv.GetPointerToMemory(mpe.mpeIndex,address);
@@ -1039,7 +1048,7 @@ void Execute_LoadShortVectorLinear(MPE &mpe, const uint32 pRegs[48], const Nuanc
 void Execute_LoadShortVectorBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[UVC_REG],pRegs[INDEX_REG+REG_U],pRegs[INDEX_REG+REG_V]);
-  address = (mpe.uvbase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[UVC_REG]));
+  address = (mpe.uvbase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[UVC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_HANDLER] = (size_t)Execute_LoadShortVectorAbsolute;
   newNuance.fields[FIELD_MEM_POINTER] = (size_t)nuonEnv.GetPointerToMemory(mpe.mpeIndex,address);
@@ -1051,7 +1060,7 @@ void Execute_LoadShortVectorBilinearUV(MPE &mpe, const uint32 pRegs[48], const N
 void Execute_LoadShortVectorBilinearXY(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[XYC_REG],pRegs[INDEX_REG+REG_X],pRegs[INDEX_REG+REG_Y]);
-  address = (mpe.xybase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[XYC_REG]));
+  address = (mpe.xybase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[XYC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_HANDLER] = (size_t)Execute_LoadShortVectorAbsolute;
   newNuance.fields[FIELD_MEM_POINTER] = (size_t)mpe.GetPointerToMemoryBank(address);
@@ -1086,7 +1095,7 @@ void Execute_LoadVectorLinear(MPE &mpe, const uint32 pRegs[48], const Nuance &nu
 void Execute_LoadVectorBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[UVC_REG],pRegs[INDEX_REG+REG_U],pRegs[INDEX_REG+REG_V]);
-  address = (mpe.uvbase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[UVC_REG]));
+  address = (mpe.uvbase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[UVC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_HANDLER] = (size_t)Execute_LoadVectorAbsolute;
   newNuance.fields[FIELD_MEM_POINTER] = (size_t)nuonEnv.GetPointerToMemory(mpe.mpeIndex,address);
@@ -1098,7 +1107,7 @@ void Execute_LoadVectorBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance
 void Execute_LoadVectorBilinearXY(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[XYC_REG],pRegs[INDEX_REG+REG_X],pRegs[INDEX_REG+REG_Y]);
-  address = (mpe.xybase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[XYC_REG]));
+  address = (mpe.xybase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[XYC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_HANDLER] = (size_t)Execute_LoadVectorAbsolute;
   newNuance.fields[FIELD_MEM_POINTER] = (size_t)nuonEnv.GetPointerToMemory(mpe.mpeIndex,address);
@@ -1174,7 +1183,7 @@ void Execute_LoadPixelZLinear(MPE &mpe, const uint32 pRegs[48], const Nuance &nu
 void Execute_LoadPixelZBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[UVC_REG],pRegs[INDEX_REG+REG_U],pRegs[INDEX_REG+REG_V]);
-  address = (mpe.uvbase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[UVC_REG]));
+  address = (mpe.uvbase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[UVC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_INFO] = MEM_INFO_BILINEAR_UV;
   newNuance.fields[FIELD_MEM_TO] = nuance.fields[FIELD_MEM_TO];
@@ -1186,7 +1195,7 @@ void Execute_LoadPixelZBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance
 void Execute_LoadPixelZBilinearXY(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[XYC_REG],pRegs[INDEX_REG+REG_X],pRegs[INDEX_REG+REG_Y]);
-  address = (mpe.xybase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[XYC_REG]));
+  address = (mpe.xybase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[XYC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_INFO] = MEM_INFO_BILINEAR_XY;
   newNuance.fields[FIELD_MEM_TO] = nuance.fields[FIELD_MEM_TO];
@@ -1248,7 +1257,7 @@ void Execute_StoreScalarLinear(MPE &mpe, const uint32 pRegs[48], const Nuance &n
 void Execute_StoreScalarBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[UVC_REG],pRegs[INDEX_REG+REG_U],pRegs[INDEX_REG+REG_V]);
-  address = (mpe.uvbase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[UVC_REG]));
+  address = (mpe.uvbase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[UVC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_INFO] = MEM_INFO_BILINEAR_UV;
   newNuance.fields[FIELD_MEM_FROM] = nuance.fields[FIELD_MEM_FROM];
@@ -1260,7 +1269,7 @@ void Execute_StoreScalarBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuanc
 void Execute_StoreScalarBilinearXY(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[XYC_REG],pRegs[INDEX_REG+REG_X],pRegs[INDEX_REG+REG_Y]);
-  address = (mpe.xybase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[XYC_REG]));
+  address = (mpe.xybase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[XYC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_INFO] = MEM_INFO_BILINEAR_XY;
   newNuance.fields[FIELD_MEM_FROM] = nuance.fields[FIELD_MEM_FROM];
@@ -1535,7 +1544,7 @@ void Execute_StoreShortVectorLinear(MPE &mpe, const uint32 pRegs[48], const Nuan
 void Execute_StoreShortVectorBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[UVC_REG],pRegs[INDEX_REG+REG_U],pRegs[INDEX_REG+REG_V]);
-  address = (mpe.uvbase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[UVC_REG]));
+  address = (mpe.uvbase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[UVC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_INFO] = MEM_INFO_BILINEAR_UV;
   newNuance.fields[FIELD_MEM_FROM] = nuance.fields[FIELD_MEM_FROM];
@@ -1547,7 +1556,7 @@ void Execute_StoreShortVectorBilinearUV(MPE &mpe, const uint32 pRegs[48], const 
 void Execute_StoreShortVectorBilinearXY(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[XYC_REG],pRegs[INDEX_REG+REG_X],pRegs[INDEX_REG+REG_Y]);
-  address = (mpe.xybase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[XYC_REG]));
+  address = (mpe.xybase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[XYC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_INFO] = MEM_INFO_BILINEAR_XY;
   newNuance.fields[FIELD_MEM_FROM] = nuance.fields[FIELD_MEM_FROM];
@@ -1611,7 +1620,7 @@ void Execute_StoreVectorLinear(MPE &mpe, const uint32 pRegs[48], const Nuance &n
 void Execute_StoreVectorBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[UVC_REG],pRegs[INDEX_REG+REG_U],pRegs[INDEX_REG+REG_V]);
-  address = (mpe.uvbase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[UVC_REG]));
+  address = (mpe.uvbase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[UVC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_INFO] = MEM_INFO_BILINEAR_UV;
   newNuance.fields[FIELD_MEM_FROM] = nuance.fields[FIELD_MEM_FROM];
@@ -1623,7 +1632,7 @@ void Execute_StoreVectorBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuanc
 void Execute_StoreVectorBilinearXY(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[XYC_REG],pRegs[INDEX_REG+REG_X],pRegs[INDEX_REG+REG_Y]);
-  address = (mpe.xybase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[XYC_REG]));
+  address = (mpe.xybase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[XYC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_INFO] = MEM_INFO_BILINEAR_XY;
   newNuance.fields[FIELD_MEM_FROM] = nuance.fields[FIELD_MEM_FROM];
@@ -1646,7 +1655,7 @@ void Execute_StorePixelLinear(MPE &mpe, const uint32 pRegs[48], const Nuance &nu
 void Execute_StorePixelBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[UVC_REG],pRegs[INDEX_REG+REG_U],pRegs[INDEX_REG+REG_V]);
-  address = (mpe.uvbase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[UVC_REG]));
+  address = (mpe.uvbase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[UVC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_INFO] = MEM_INFO_BILINEAR_UV;
   newNuance.fields[FIELD_MEM_FROM] = nuance.fields[FIELD_MEM_FROM];
@@ -1658,7 +1667,7 @@ void Execute_StorePixelBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance
 void Execute_StorePixelBilinearXY(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[XYC_REG],pRegs[INDEX_REG+REG_X],pRegs[INDEX_REG+REG_Y]);
-  address = (mpe.xybase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[XYC_REG]));
+  address = (mpe.xybase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[XYC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_INFO] = MEM_INFO_BILINEAR_XY;
   newNuance.fields[FIELD_MEM_FROM] = nuance.fields[FIELD_MEM_FROM];
@@ -1681,7 +1690,7 @@ void Execute_StorePixelZLinear(MPE &mpe, const uint32 pRegs[48], const Nuance &n
 void Execute_StorePixelZBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[UVC_REG],pRegs[INDEX_REG+REG_U],pRegs[INDEX_REG+REG_V]);
-  address = (mpe.uvbase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[UVC_REG]));
+  address = (mpe.uvbase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[UVC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_INFO] = MEM_INFO_BILINEAR_UV;
   newNuance.fields[FIELD_MEM_FROM] = nuance.fields[FIELD_MEM_FROM];
@@ -1693,7 +1702,7 @@ void Execute_StorePixelZBilinearUV(MPE &mpe, const uint32 pRegs[48], const Nuanc
 void Execute_StorePixelZBilinearXY(MPE &mpe, const uint32 pRegs[48], const Nuance &nuance)
 {
   uint32 address = CalculateBilinearAddress(mpe,pRegs[XYC_REG],pRegs[INDEX_REG+REG_X],pRegs[INDEX_REG+REG_Y]);
-  address = (mpe.xybase & 0xFFFFFFFC) + (address << BilinearInfo_PixelWidth(pixel_type_width,pRegs[XYC_REG]));
+  address = (mpe.xybase & 0xFFFFFFFC) + BilinearByteOffset(address, pRegs[XYC_REG]);
   Nuance newNuance;
   newNuance.fields[FIELD_MEM_INFO] = MEM_INFO_BILINEAR_XY;
   newNuance.fields[FIELD_MEM_FROM] = nuance.fields[FIELD_MEM_FROM];
