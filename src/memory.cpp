@@ -29,13 +29,9 @@ void MemAlloc(MPE &mpe)
   const uint32 requestedAlignment = mpe.regs[1];
   const uint32 flags = mpe.regs[2];
   const uint32 result = nuonEnv.nuonMemoryManager.Alloc(requestedBytes, requestedAlignment, flags);
+  //A failed allocation returns 0, as in the VM Labs BIOS. Programs probe the free memory
+  //this way (requests that halve in size until one fits), so it is not an error.
   mpe.regs[0] = result;
-  if(!result) // allocation failed
-  {
-#ifdef ENABLE_EMULATION_MESSAGEBOXES
-    MessageBox(NULL,"WARNING WILL ROBINSON", "WARNING WILL ROBINSON", MB_OK);
-#endif
-  }
 }
 
 void MemFree(MPE &mpe)
