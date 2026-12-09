@@ -1129,15 +1129,19 @@ ld_s commctl,r6
 nop
 btst #14,r6
 
-;if failed bit is set, branch back to xmit_failed
+;if failed bit is set, send again
 {
-bra ne,csd_xmit_failed,nop
+bra ne,csd_wait_for_xmit_clear,nop
 btst #5,r6
 }
 
-;if bit 5 of commctl is set, the xmit was interrupted and failed in the ISR so branch back to to xmit_failed
+;if bit 5 of commctl is set, the xmit was interrupted and failed in the ISR: send again. An
+;interrupt between the commctl write and the commxmit write above also sets it (from the
+;previous failure); the packet then went to target bit 5 and may still be in the transmit
+;buffer, so wait for the buffer to empty before sending again, as a second write while it is
+;full can be lost
 {
-bra ne,csd_xmit_failed,nop
+bra ne,csd_wait_for_xmit_clear,nop
 btst #15,r6
 }
 
