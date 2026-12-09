@@ -29,6 +29,8 @@ bool PE_IsLoaded();
 #define HAL_ENTRIES (256U)
 inline bool PE_IsHalAddress(const uint32 address) { return (address >= ROM_HAL_BASE) && (address < ROM_HAL_BASE + (HAL_ENTRIES << 3)); }
 void PE_CallHal(MPE &mpe, const uint32 address);
+// HAL jump table entries to the HAL support (the drive), at boot
+void PE_InitHALJumpTable();
 
 // Communication bus packet from an MPE to the miscellaneous IO interface ($45), the DMA
 // controller ($47) or the CDI ($4A) while the PE is loaded. Returns false if the packet is not handled here.

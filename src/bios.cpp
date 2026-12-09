@@ -645,6 +645,7 @@ void InitBios(MPE &mpe)
 
   //DVD JUMP TABLE INITIALIZATION
   InitDVDJumpTable();
+  PE_InitHALJumpTable();
 
   //DEFAULT VIDCHANNEL INITIALIZATION
   memset(&structMainChannel,0,sizeof(VidChannel));

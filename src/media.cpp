@@ -553,7 +553,7 @@ static uint32 ReadDiscBlocks(const std::string &fileName, const std::string &iso
       ISO9660Reader isoReader;
       if(isoReader.open(isoImage.c_str()))
       {
-        const std::string isoPath = isoPrefix + '/' + fname;
+        const std::string isoPath = isoPrefix.empty() ? fname : isoPrefix + '/' + fname;
         uint32_t lba, fsize;
         if(isoReader.findFile(isoPath.c_str(), lba, fsize))
         {

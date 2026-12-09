@@ -6,6 +6,10 @@
 #include <cstdlib>
 #include <vector>
 #include <string>
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <ctime>
 #ifdef NUANCE_NO_SUBPROCESS
   // Not <filesystem>: its declarations are marked unavailable below iOS 13, and the deployment target here is lower than that
   #include <ftw.h>
@@ -22,6 +26,7 @@
   #define strcasecmp _stricmp
 #else
   #include <sys/stat.h>
+  #include <dirent.h>
   #include <unistd.h>
   #include <strings.h>
   #define PATH_SEP '/'
@@ -43,6 +48,8 @@ static const char* const kIsoBootPaths[] = {
   "NUON/nuon.run", "NUON/NUON.CD", "NUON/cd_app.cof",
   "nuon/nuon.run", "nuon/NUON.CD", "nuon/cd_app.cof",
   "Nuon/nuon.run", "Nuon/NUON.CD", "Nuon/cd_app.cof",
+  // CD discs may have the files in the root directory
+  "nuon.run", "NUON.CD", "cd_app.cof",
   nullptr
 };
 
@@ -63,6 +70,12 @@ bool HasExtensionICase(const std::string& s, const char* ext)
 bool IsIsoPath(const std::string& s)
 {
   return HasExtensionICase(s, ".iso") || HasExtensionICase(s, ".img");
+}
+
+// Raw CD images: whole sectors (2352 bytes, or 2448 with the subchannel data, as .mdf files have)
+bool IsRawCdPath(const std::string& s)
+{
+  return HasExtensionICase(s, ".mdf") || HasExtensionICase(s, ".bin");
 }
 
 bool IsZipPath(const std::string& s)
@@ -115,15 +128,19 @@ std::string ExtractIsoBootAndArmDataReads(const char* isoPath, const std::string
   }
 
   std::string ff(foundPath);
-  const std::string subdir   = ff.substr(0, ff.find('/'));
-  const std::string bootName = ff.substr(ff.find('/') + 1);
+  const size_t slash = ff.find('/');
+  const std::string subdir   = (slash != std::string::npos) ? ff.substr(0, slash) : std::string();
+  const std::string bootName = (slash != std::string::npos) ? ff.substr(slash + 1) : ff;
 
-  const std::string nuonDir = tempDir + PATH_SEP + subdir;
+  // (a boot file in the root directory goes to the temp folder itself)
+  const std::string nuonDir = subdir.empty() ? tempDir : tempDir + PATH_SEP + subdir;
+  if (!subdir.empty()) {
 #ifdef _WIN32
-  CreateDirectoryA(nuonDir.c_str(), NULL);
+    CreateDirectoryA(nuonDir.c_str(), NULL);
 #else
-  mkdir(nuonDir.c_str(), 0755);
+    mkdir(nuonDir.c_str(), 0755);
 #endif
+  }
 
   const std::string dstPath = nuonDir + PATH_SEP + bootName;
   const bool ok = reader.extractFile(foundPath, dstPath.c_str());
@@ -133,6 +150,37 @@ std::string ExtractIsoBootAndArmDataReads(const char* isoPath, const std::string
   g_ISOPath   = isoPath;
   g_ISOPrefix = subdir;
   return dstPath;
+}
+
+// Write the 2048 byte user data of each sector of a raw CD image (mode 1 or mode 2 form 1) to
+// <tempDir>/extracted.iso. The sector size is found from the sync pattern and the ISO9660 volume
+// descriptor in sector 16. Returns the ISO path, or "" if the image is not a raw CD data image.
+std::string ExtractRawCdToIso(const char* rawPath, const std::string& tempDir)
+{
+  FILE* in = fopen(rawPath, "rb");
+  if (!in) return std::string();
+  static const uint8_t sync[12] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
+  static const uint32_t sizes[] = { 2352, 2448 };
+  uint32_t sectorSize = 0, dataOffset = 0;
+  for (const uint32_t size : sizes) {
+    uint8_t s[2448];
+    if (fseek(in, (long)(16 * size), SEEK_SET) != 0 || fread(s, 1, size, in) != size) continue;
+    if (memcmp(s, sync, 12) != 0) continue;
+    const uint32_t offset = (s[15] == 2) ? 24 : 16;
+    if (memcmp(&s[offset + 1], "CD001", 5) == 0) { sectorSize = size; dataOffset = offset; break; }
+  }
+  if (!sectorSize) { fclose(in); return std::string(); }
+
+  const std::string isoPath = tempDir + PATH_SEP + "extracted.iso";
+  FILE* out = fopen(isoPath.c_str(), "wb");
+  if (!out) { fclose(in); return std::string(); }
+  fseek(in, 0, SEEK_SET);
+  std::vector<uint8_t> s(sectorSize);
+  while (fread(s.data(), 1, sectorSize, in) == sectorSize)
+    fwrite(&s[dataOffset], 1, 2048, out);
+  fclose(out);
+  fclose(in);
+  return isoPath;
 }
 
 std::string MakeTempDir()
@@ -498,6 +546,19 @@ std::string ResolveGameFile(const char* inputPath)
     return ExtractIsoBootAndArmDataReads(iso.c_str(), tempDir);
   }
 
+  // Raw CD images: the data track as a temp ISO, then as an ISO input. An image of 2048 byte
+  // sectors (a DVD .mdf) is an ISO already.
+  if (IsRawCdPath(input)) {
+    const std::string tempDir = MakeTempDir();
+    if (tempDir.empty()) return std::string();
+    g_tempPaths.push_back(tempDir);
+    const std::string iso = ExtractRawCdToIso(inputPath, tempDir);
+    if (iso.empty())
+      return ExtractIsoBootAndArmDataReads(inputPath, tempDir);
+    g_tempPaths.push_back(iso);
+    return ExtractIsoBootAndArmDataReads(iso.c_str(), tempDir);
+  }
+
   // ISO and ZIP are read in-process on every platform: the ISO9660 reader, and miniz
   if (IsIsoPath(input) || IsZipPath(input)) {
     const std::string tempDir = MakeTempDir();
@@ -574,4 +635,263 @@ void CleanupArchives()
   }
   g_tempPaths.clear();
 #endif
+}
+
+// A disc image of a folder: programs that read the disc through the CD drive with their own MPE
+// driver and ISO9660 reader (not through the BIOS file calls) need one when started from a folder
+
+namespace {
+
+struct IsoNode {
+  std::string name;      // name on the disc: upper case, ";1" after a file name
+  std::string path;      // host path
+  bool bDir = false;
+  uint64_t size = 0;     // file size, or the size of the directory's extent
+  uint32_t lba = 0;
+  uint32_t number = 0;   // directory number in the path table (the root is 1)
+  uint32_t parent = 0;   // number of the parent directory
+  std::vector<IsoNode> children;
+};
+
+constexpr uint32_t ISO_SECTOR = 2048;
+constexpr uint64_t ISO_MAX_BYTES = 900ull * 1024 * 1024; // more than any CD holds
+constexpr int ISO_MAX_DEPTH = 8;
+
+std::string IsoName(const std::string& name, const bool bDir)
+{
+  std::string s;
+  for (const char c : name)
+    s += (char)toupper((unsigned char)c);
+  return bDir ? s : s + ";1";
+}
+
+uint32_t IsoRecordLength(const size_t nameLength)
+{
+  return (uint32_t)(33 + nameLength + ((nameLength & 1) ? 0 : 1));
+}
+
+// the folder's files and directories, sorted by name; adds the file sizes in whole sectors to total
+bool IsoScan(IsoNode& dir, const int depth, uint64_t& total)
+{
+#ifdef _WIN32
+  WIN32_FIND_DATAA fd;
+  const HANDLE h = FindFirstFileA((dir.path + "\\*").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  do {
+    const std::string name = fd.cFileName;
+    if (name == "." || name == ".." || (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)))
+      continue;
+    IsoNode n;
+    n.path = dir.path + PATH_SEP + name;
+    n.bDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    n.size = n.bDir ? 0 : (((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow);
+    n.name = IsoName(name, n.bDir);
+    dir.children.push_back(n);
+  } while (FindNextFileA(h, &fd));
+  FindClose(h);
+#else
+  DIR* const d = opendir(dir.path.c_str());
+  if (!d) return false;
+  while (const struct dirent* const e = readdir(d)) {
+    const std::string name = e->d_name;
+    if (name.empty() || name[0] == '.')
+      continue;
+    IsoNode n;
+    n.path = dir.path + PATH_SEP + name;
+    struct stat st;
+    if (stat(n.path.c_str(), &st) != 0 || (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)))
+      continue;
+    n.bDir = S_ISDIR(st.st_mode);
+    n.size = n.bDir ? 0 : (uint64_t)st.st_size;
+    n.name = IsoName(name, n.bDir);
+    dir.children.push_back(n);
+  }
+  closedir(d);
+#endif
+  std::sort(dir.children.begin(), dir.children.end(), [](const IsoNode& a, const IsoNode& b) { return a.name < b.name; });
+  for (IsoNode& c : dir.children) {
+    if (c.bDir) {
+      if (depth < ISO_MAX_DEPTH && !IsoScan(c, depth + 1, total))
+        return false;
+    }
+    else {
+      if (c.size >= 0xFFFFFFFFull) return false;
+      total += (c.size + ISO_SECTOR - 1) / ISO_SECTOR * ISO_SECTOR;
+      if (total > ISO_MAX_BYTES) return false;
+    }
+  }
+  return true;
+}
+
+void Put16(uint8_t* const p, const uint32_t v, const bool bBig)
+{
+  p[0] = (uint8_t)(bBig ? v >> 8 : v);
+  p[1] = (uint8_t)(bBig ? v : v >> 8);
+}
+
+void Put32(uint8_t* const p, const uint32_t v, const bool bBig)
+{
+  for (int i = 0; i < 4; i++)
+    p[i] = (uint8_t)(v >> (bBig ? (24 - 8 * i) : (8 * i)));
+}
+
+void PutBoth16(uint8_t* const p, const uint32_t v) { Put16(p, v, false); Put16(p + 2, v, true); }
+void PutBoth32(uint8_t* const p, const uint32_t v) { Put32(p, v, false); Put32(p + 4, v, true); }
+
+// a directory record at p; returns its length
+uint32_t IsoRecord(uint8_t* const p, const std::string& name, const uint32_t lba, const uint32_t size, const bool bDir)
+{
+  const uint32_t length = IsoRecordLength(name.size());
+  memset(p, 0, length);
+  p[0] = (uint8_t)length;
+  PutBoth32(p + 2, lba);
+  PutBoth32(p + 10, size);
+  const time_t now = time(nullptr);
+  const struct tm* const t = gmtime(&now);
+  if (t) {
+    p[18] = (uint8_t)t->tm_year; p[19] = (uint8_t)(t->tm_mon + 1); p[20] = (uint8_t)t->tm_mday;
+    p[21] = (uint8_t)t->tm_hour; p[22] = (uint8_t)t->tm_min; p[23] = (uint8_t)t->tm_sec;
+  }
+  p[25] = bDir ? 2 : 0;
+  PutBoth16(p + 28, 1);
+  p[32] = (uint8_t)name.size();
+  memcpy(p + 33, name.data(), name.size());
+  return length;
+}
+
+// size of a directory's extent: records don't cross a sector boundary
+uint32_t IsoDirSize(const IsoNode& dir)
+{
+  uint32_t sectors = 1, used = 2 * IsoRecordLength(1);
+  for (const IsoNode& c : dir.children) {
+    const uint32_t length = IsoRecordLength(c.name.size());
+    if (used + length > ISO_SECTOR) { sectors++; used = 0; }
+    used += length;
+  }
+  return sectors * ISO_SECTOR;
+}
+
+void IsoWriteDir(uint8_t* const p, const IsoNode& dir, const IsoNode& parent)
+{
+  uint32_t pos = 0;
+  pos += IsoRecord(p + pos, std::string(1, '\0'), dir.lba, (uint32_t)dir.size, true);
+  pos += IsoRecord(p + pos, std::string(1, '\1'), parent.lba, (uint32_t)parent.size, true);
+  for (const IsoNode& c : dir.children) {
+    const uint32_t length = IsoRecordLength(c.name.size());
+    if ((pos % ISO_SECTOR) + length > ISO_SECTOR)
+      pos = (pos / ISO_SECTOR + 1) * ISO_SECTOR;
+    pos += IsoRecord(p + pos, c.name, c.lba, (uint32_t)c.size, c.bDir);
+  }
+}
+
+} // anonymous namespace
+
+std::string BuildIsoFromFolder(const std::string& folder)
+{
+  IsoNode root;
+  root.path = folder;
+  while (root.path.size() > 1 && (root.path.back() == '/' || root.path.back() == '\\'))
+    root.path.pop_back();
+  root.bDir = true;
+  uint64_t fileBytes = 0;
+  if (!IsoScan(root, 0, fileBytes)) {
+    fprintf(stderr, "No disc image made of %s (unreadable, or more than a CD holds)\n", root.path.c_str());
+    return std::string();
+  }
+
+  // directories in path table order (by level, then parent, then name), and their numbers
+  std::vector<IsoNode*> dirs(1, &root);
+  std::vector<const IsoNode*> parents(1, &root);
+  root.number = root.parent = 1;
+  for (size_t i = 0; i < dirs.size(); i++)
+    for (IsoNode& c : dirs[i]->children)
+      if (c.bDir) {
+        c.number = (uint32_t)dirs.size() + 1;
+        c.parent = dirs[i]->number;
+        dirs.push_back(&c);
+        parents.push_back(dirs[i]);
+      }
+  uint32_t pathTableSize = 0;
+  for (const IsoNode* const d : dirs) {
+    const size_t n = (d == &root) ? 1 : d->name.size();
+    pathTableSize += (uint32_t)(8 + n + (n & 1));
+  }
+
+  // layout: volume descriptors at 16 and 17, the path tables (little-endian, then big-endian),
+  // the directories, then the files
+  const uint32_t pathTableSectors = (pathTableSize + ISO_SECTOR - 1) / ISO_SECTOR;
+  uint32_t lba = 18 + 2 * pathTableSectors;
+  for (IsoNode* const d : dirs) {
+    d->size = IsoDirSize(*d);
+    d->lba = lba;
+    lba += (uint32_t)(d->size / ISO_SECTOR);
+  }
+  const uint32_t headSectors = lba;
+  std::vector<IsoNode*> files;
+  for (IsoNode* const d : dirs)
+    for (IsoNode& c : d->children)
+      if (!c.bDir) {
+        c.lba = lba;
+        lba += (uint32_t)((c.size + ISO_SECTOR - 1) / ISO_SECTOR);
+        files.push_back(&c);
+      }
+  const uint32_t totalSectors = lba;
+
+  std::vector<uint8_t> head((size_t)headSectors * ISO_SECTOR, 0);
+  uint8_t* const pvd = &head[16 * ISO_SECTOR];
+  memcpy(pvd, "\1CD001\1", 7);
+  memset(pvd + 8, ' ', 64);
+  memcpy(pvd + 40, "NUON", 4);
+  PutBoth32(pvd + 80, totalSectors);
+  PutBoth16(pvd + 120, 1);
+  PutBoth16(pvd + 124, 1);
+  PutBoth16(pvd + 128, ISO_SECTOR);
+  PutBoth32(pvd + 132, pathTableSize);
+  Put32(pvd + 140, 18, false);
+  Put32(pvd + 148, 18 + pathTableSectors, true);
+  IsoRecord(pvd + 156, std::string(1, '\0'), root.lba, (uint32_t)root.size, true);
+  memset(pvd + 190, ' ', 813 - 190);
+  for (int i = 0; i < 4; i++)
+    memcpy(pvd + 813 + 17 * i, "0000000000000000", 16);
+  pvd[881] = 1;
+  memcpy(&head[17 * ISO_SECTOR], "\377CD001\1", 7);
+  for (int big = 0; big < 2; big++) {
+    uint8_t* p = &head[(18 + big * pathTableSectors) * ISO_SECTOR];
+    for (const IsoNode* const d : dirs) {
+      const std::string name = (d == &root) ? std::string(1, '\0') : d->name;
+      p[0] = (uint8_t)name.size();
+      Put32(p + 2, d->lba, big != 0);
+      Put16(p + 6, d->parent, big != 0);
+      memcpy(p + 8, name.data(), name.size());
+      p += 8 + name.size() + (name.size() & 1);
+    }
+  }
+  for (size_t i = 0; i < dirs.size(); i++)
+    IsoWriteDir(&head[(size_t)dirs[i]->lba * ISO_SECTOR], *dirs[i], *parents[i]);
+
+  const std::string tempDir = MakeTempDir();
+  if (tempDir.empty()) return std::string();
+  g_tempPaths.push_back(tempDir);
+  const std::string isoPath = tempDir + PATH_SEP + "folder.iso";
+  FILE* const out = fopen(isoPath.c_str(), "wb");
+  if (!out) return std::string();
+  bool bOK = fwrite(head.data(), 1, head.size(), out) == head.size();
+  std::vector<uint8_t> buf(64 * ISO_SECTOR);
+  for (const IsoNode* const f : files) {
+    FILE* const in = fopen(f->path.c_str(), "rb");
+    uint64_t left = (f->size + ISO_SECTOR - 1) / ISO_SECTOR * ISO_SECTOR;
+    while (bOK && left) {
+      const size_t n = (size_t)((left < buf.size()) ? left : buf.size());
+      memset(buf.data(), 0, n);
+      if (in) fread(buf.data(), 1, n, in); // a file that can't be read is left as zeros
+      bOK = fwrite(buf.data(), 1, n, out) == n;
+      left -= n;
+    }
+    if (in) fclose(in);
+  }
+  if (fclose(out) != 0 || !bOK) {
+    remove(isoPath.c_str());
+    return std::string();
+  }
+  return isoPath;
 }
