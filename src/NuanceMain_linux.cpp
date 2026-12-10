@@ -262,6 +262,8 @@ int main(int argc, char* argv[])
               last_time3 = new_time;
           }
         } else last_time3 = new_time;
+
+        nuonEnv.PumpSampleAudio(new_time);
       }
 
       nuonEnv.TriggerScheduledInterrupts();

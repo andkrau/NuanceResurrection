@@ -144,6 +144,12 @@ public:
   // ring, without an audio interrupt. Returns false if the ring isn't ready or has no free slot.
   bool PushAudioPeriod(const uint8* pPeriod);
 
+  // Audio DMA with the sample interrupt (ENABLE_SAMP_INT, used by libSYNTH). The interrupt comes each time
+  // the DMA fetches AUDIO_DMA_FETCH_BYTES (8 stereo samples), so 4000 times a second at 32 kHz. Programs
+  // count these interrupts to follow the DMA pointer: none may be lost, and the fetches must keep pace
+  // with playback. Call with the current time at each timer check; plays and signals at most one fetch
+  void PumpSampleAudio(const uint64 now);
+
   // Drain up to maxFrames stereo frames from the host audio ring into dst
   // (already little-endian int16 interleaved L/R). Returns the number of frames
   // written. Used by the libretro core's audio_batch_cb path; the standalone
@@ -161,6 +167,13 @@ public:
   bool IsAudioSampleInterruptEnabled() const
   {
     return (nuonAudioChannelMode & ENABLE_SAMP_INT);
+  }
+
+  // Is the audio DMA running with the sample interrupt? (PumpSampleAudio() then plays the buffer)
+  bool IsSampleAudioActive() const
+  {
+    return pNuonAudioBuffer && nuonAudioBufferSize && nuonAudioPlaybackRate &&
+      ((nuonAudioChannelMode & (ENABLE_AUDIO_DMA | ENABLE_SAMP_INT)) == (ENABLE_AUDIO_DMA | ENABLE_SAMP_INT));
   }
 
   // Wall-clock duration, in microseconds, that one pushed audio period
@@ -267,6 +280,8 @@ public:
   uint32 nuonSupportedPlaybackRates;
   //Selected playback rate stored as (channel) samples per second
   uint32 nuonAudioPlaybackRate;
+  //Sample interrupt mode (see PumpSampleAudio): offset of the next DMA fetch in the Nuon audio buffer
+  uint32 sampleAudioOffset;
 
   bool bInterlaced;
   bool bProcessorStartStopChange;
@@ -274,8 +289,6 @@ public:
 
   volatile bool trigger_render_video;
 
-  uint32 cyclesPerAudioInterrupt;
-  uint32 audioInterruptCycleCount;
   uint64 videoDisplayCycleCount;
   uint32 GetBufferSize(uint32 channelMode);
   CompilerOptions compilerOptions;
@@ -351,6 +364,13 @@ private:
   static constexpr uint32 AUDIO_RING_SLOTS = 4;
   static constexpr uint32 AUDIO_RING_MIN_MS = 100;
   static constexpr uint32 AUDIO_PRIME_MS = 50;  // after an underrun, output resumes once this much is buffered
+  static constexpr uint32 AUDIO_DMA_FETCH_BYTES = 32; // see PumpSampleAudio
+  uint64 sampleAudioStart;    // PumpSampleAudio: time its schedule counts from, 0 = not running
+  uint64 sampleAudioFetches;  // fetches since sampleAudioStart
+  uint64 sampleAudioLastCall; // time of the last call
+  uint64 sampleAudioRunTime;  // time the MPEs ran since the last fetch, in us
+  bool IsAudioInterruptPending() const;
+  bool WriteAudioRing(const uint8* pData, const uint32 numBytes); // false if the ring isn't ready or has no room
   uint8* audioRing;                      // AUDIO_RING_SLOTS * (nuonAudioBufferSize >> 1), at least AUDIO_RING_MIN_MS
   uint32 audioRingSize;                  // total bytes (multiple of period bytes, never zero when ring is alive)
   uint32 audioRingPeriodBytes;           // (nuonAudioBufferSize >> 1) at allocation time
