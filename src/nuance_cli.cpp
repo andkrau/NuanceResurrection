@@ -604,6 +604,10 @@ int main(int argc, char *argv[])
       }
       else lastTime3 = now;
 
+      nuonEnv.PumpSampleAudio(now);
+      if (nuonEnv.IsSampleAudioActive())
+        audioFrames += nuonEnv.DrainAudioRing(audioScratch.data(), (uint32)(audioScratch.size() / 2));
+
       while (now >= nextFrameUs && frame < opt.frames && !scriptEnd)
       {
         frame++;

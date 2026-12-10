@@ -241,7 +241,8 @@ void NuonEnvironment::ResetForReload()
   oldNuonAudioChannelMode = nuonAudioChannelMode = 0;
   nuonAudioPlaybackRate = 0;
   nuonAudioBufferSize = 0;
-  audioInterruptCycleCount = cyclesPerAudioInterrupt;
+  sampleAudioOffset = 0;
+  sampleAudioStart = 0;
   whichAudioInterrupt = false;
   audioMuted.store(false, std::memory_order_relaxed);
 
@@ -283,8 +284,7 @@ void NuonEnvironment::MuteAudio(const bool mute)
 
 void NuonEnvironment::SetAudioPlaybackRate()
 {
-  if (nuonAudioChannelMode & ENABLE_SAMP_INT)
-    cyclesPerAudioInterrupt = 54000000 / nuonAudioPlaybackRate;
+  sampleAudioStart = 0; // the schedule of PumpSampleAudio depends on the rate
 
   if(!audioDevice)
     InitAudio();
@@ -323,33 +323,79 @@ void NuonEnvironment::SetAudioVolume(uint32 volume)
 #endif
 }
 
-bool NuonEnvironment::PushAudioPeriod(const uint8* pPeriod)
+bool NuonEnvironment::WriteAudioRing(const uint8* pData, const uint32 numBytes)
 {
   if(!audioRing)
     return false;
 
-  const uint32 periodBytes = audioRingPeriodBytes;
-  const uint32 ringSize    = audioRingSize;
-  const uint32 w           = audioRingWritePos.load(std::memory_order_relaxed);
-  const uint32 r           = audioRingReadPos.load(std::memory_order_acquire);
-  if((w - r) + periodBytes > ringSize) // ring is full - back-pressure
+  const uint32 ringSize = audioRingSize;
+  const uint32 w        = audioRingWritePos.load(std::memory_order_relaxed);
+  const uint32 r        = audioRingReadPos.load(std::memory_order_acquire);
+  if((w - r) + numBytes > ringSize) // ring is full - back-pressure
     return false;
 
-  ConvertNuonAudioData(pPeriod, audioRing + (w % ringSize), periodBytes);
-  audioRingWritePos.store(w + periodBytes, std::memory_order_release);
+  // Periods and DMA fetches may both have been written, so the data may cross the end of the ring
+  const uint32 ringStart = w % ringSize;
+  const uint32 firstChunk = (ringStart + numBytes <= ringSize) ? numBytes : (ringSize - ringStart);
+  ConvertNuonAudioData(pData, audioRing + ringStart, firstChunk);
+  if(firstChunk < numBytes)
+    ConvertNuonAudioData(pData + firstChunk, audioRing, numBytes - firstChunk);
+  audioRingWritePos.store(w + numBytes, std::memory_order_release);
   return true;
+}
+
+bool NuonEnvironment::PushAudioPeriod(const uint8* pPeriod)
+{
+  return WriteAudioRing(pPeriod, audioRingPeriodBytes);
+}
+
+void NuonEnvironment::PumpSampleAudio(const uint64 now)
+{
+  if(!IsSampleAudioActive())
+  {
+    sampleAudioStart = 0;
+    return;
+  }
+
+  // Time in which the emulation stood still (drawing the picture, other programs) shows as a long gap
+  // between two calls. The MPEs did not run in it, so it counts as no more than a part of the interval
+  const uint64 interval = ((AUDIO_DMA_FETCH_BYTES >> 2) * 1000000ull) / nuonAudioPlaybackRate;
+  const uint64 sinceLastCall = now - sampleAudioLastCall;
+  sampleAudioRunTime += (sinceLastCall < (interval >> 1)) ? sinceLastCall : (interval >> 1);
+  sampleAudioLastCall = now;
+
+  // Each fetch is due at its own time since the start, so late checks are caught up and the average rate
+  // is exact. When far behind (emulation paused or too slow), only the schedule starts again: the offset
+  // moves with the interrupts alone, as the program's own count does
+  const uint64 due = sampleAudioStart + (sampleAudioFetches * (AUDIO_DMA_FETCH_BYTES >> 2) * 1000000ull) / nuonAudioPlaybackRate;
+  if(sampleAudioStart == 0 || (now > due + 50000))
+  {
+    sampleAudioStart = now;
+    sampleAudioFetches = 0;
+  }
+  else if(now < due)
+    return;
+  // Catch up at 4/3 of the normal rate at most: the program renders its next block in the time that a
+  // number of interrupts take, and would miss blocks if late interrupts came in a burst
+  else if(sampleAudioRunTime < interval - (interval >> 2))
+    return;
+
+  // the program has not seen the last interrupt yet
+  if(IsAudioInterruptPending())
+    return;
+
+  if(!WriteAudioRing(pNuonAudioBuffer + sampleAudioOffset, AUDIO_DMA_FETCH_BYTES))
+    return;
+
+  sampleAudioOffset = (sampleAudioOffset + AUDIO_DMA_FETCH_BYTES) & (nuonAudioBufferSize - 1);
+  sampleAudioFetches++;
+  sampleAudioRunTime = 0;
+  TriggerAudioInterrupt();
 }
 
 bool NuonEnvironment::TryPushAudioPeriod()
 {
   if(!pNuonAudioBuffer || !audioRing)
-    return false;
-
-  const uint32 periodBytes = audioRingPeriodBytes;
-  const uint32 ringSize    = audioRingSize;
-  const uint32 w           = audioRingWritePos.load(std::memory_order_relaxed);
-  const uint32 r           = audioRingReadPos.load(std::memory_order_acquire);
-  if((w - r) + periodBytes > ringSize) // ring is full - back-pressure
     return false;
 
   // Compute which half of the Nuon DMA buffer to consume from the CURRENT
@@ -364,10 +410,8 @@ bool NuonEnvironment::TryPushAudioPeriod()
   const uint32 offsetThisPush = (nuonAudioChannelMode & ENABLE_HALF_INT) ? 0 : (nuonAudioBufferSize >> 1); //!! check if Tetris would sound better with ENABLE_WRAP_INT here! (as previously the inversion was better for Tetris)
 
   // Copy + byte-swap one Nuon period into the ring slot.
-  ConvertNuonAudioData(pNuonAudioBuffer + offsetThisPush,
-                       audioRing + (w % ringSize),
-                       periodBytes);
-  audioRingWritePos.store(w + periodBytes, std::memory_order_release);
+  if(!PushAudioPeriod(pNuonAudioBuffer + offsetThisPush))
+    return false;
 
   oldNuonAudioChannelMode = nuonAudioChannelMode;
   TriggerAudioInterrupt();
@@ -581,11 +625,17 @@ void NuonEnvironment::OnVideoField()
     MPE3wait_fieldCounter = 0;
 }
 
+bool NuonEnvironment::IsAudioInterruptPending() const
+{
+  return (((mpe[0].intsrc & mpe[0].inten1) | (mpe[1].intsrc & mpe[1].inten1) | (mpe[2].intsrc & mpe[2].inten1) | (mpe[3].intsrc & mpe[3].inten1)) & INT_AUDIO) != 0;
+}
+
 bool NuonEnvironment::AudioPeriodRequested() const
 {
   return pNuonAudioBuffer && // was nuon audio setup already?
+    !IsSampleAudioActive() && // PumpSampleAudio() plays the buffer
     ((nuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT)) != (oldNuonAudioChannelMode & (ENABLE_WRAP_INT | ENABLE_HALF_INT))) && // was a new audio interrupt requested?
-    ((((mpe[0].intsrc & mpe[0].inten1) | (mpe[1].intsrc & mpe[1].inten1) | (mpe[2].intsrc & mpe[2].inten1) | (mpe[3].intsrc & mpe[3].inten1)) & INT_AUDIO) == 0); // are any audio interrupts still pending?
+    !IsAudioInterruptPending(); // are any audio interrupts still pending?
 }
 
 void NuonEnvironment::Init()
@@ -683,8 +733,11 @@ void NuonEnvironment::Init()
     RATE_48_KHZ |
     RATE_96_KHZ;
 
-  cyclesPerAudioInterrupt = 1728000;
-  audioInterruptCycleCount = cyclesPerAudioInterrupt;
+  sampleAudioOffset = 0;
+  sampleAudioStart = 0;
+  sampleAudioFetches = 0;
+  sampleAudioLastCall = 0;
+  sampleAudioRunTime = 0;
   videoDisplayCycleCount = 120000;
   whichAudioInterrupt = false;
 

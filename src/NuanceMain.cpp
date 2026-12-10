@@ -1325,6 +1325,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             last_time3 = new_time;
         }
         } else last_time3 = new_time;
+
+        nuonEnv.PumpSampleAudio(new_time);
       }
 
       nuonEnv.TriggerScheduledInterrupts();

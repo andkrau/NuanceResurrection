@@ -1117,7 +1117,8 @@ static void RunEmulation(const bool bThreaded)
         if (nuonEnv.pendingCommRequests)
             DoCommBusController();
 
-        if ((cycles % 5000) == 0 || bIdleRound)
+        // (the sample audio interrupt comes every 250 us or less: look more often)
+        if ((cycles % (nuonEnv.IsSampleAudioActive() ? 500 : 5000)) == 0 || bIdleRound)
         {
             if (bIdleRound && bThreaded) {
                 a64DebugBlockRunning = 3; // asleep, for the time split in the NUANCE_PERF report
@@ -1205,6 +1206,8 @@ static void RunEmulation(const bool bThreaded)
                     }
                 }
             } else last_time3 = new_time;
+
+            nuonEnv.PumpSampleAudio(new_time);
         }
 
         nuonEnv.TriggerScheduledInterrupts();

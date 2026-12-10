@@ -565,10 +565,11 @@ game as the "player died" sound never "finishes" causing a wait loop to execute 
 
 ### SYNTH support
 
-At this point in time, libSYNTH is not supported.  Unlike libNISE, the synth code
-configures the audio DAC to interrupt after each sample.  This is impossible to
-emulate using a timer based approach.  It may be possible to use a performance timer
-(e.g. timestamp counter) but this method of timing is not currently supported.
+libSYNTH is supported.  Unlike libNISE, which asks for an interrupt at each half of the audio
+buffer, the synth code uses the sample interrupt.  It comes each time the audio DMA fetches
+32 bytes (8 stereo samples), so 4000 times a second at 32 kHz, and the synth counts these
+interrupts to know which part of the buffer is being played.  The synth has 4 ms to render each
+block: if the emulation is too slow for that, it misses blocks and the sound is distorted.
 
 ### Sound support
 
