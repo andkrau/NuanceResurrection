@@ -594,10 +594,10 @@ and then tested on real Nuon HW.
 The emulator supports BIOS calls but not all BIOS functions are implemented
 at this time.  It is safe to call unimplemented BIOS functions but they will
 not perform any useful actions.  Please read bios_support.txt for a list of
-implemented BIOS calls.  The current BIOS implementation does not pass
-pointer parameters that point to a remote MPE address.  For example, if
-MPE3 makes a BIOS call that takes a pointer parameter, the pointer must point
-to local memory on MPE3.
+implemented BIOS calls.  Pointer parameters may point to SDRAM, system RAM, the
+local memory of the calling MPE ($20000000 and up) or that of another MPE ($20800000 and up
+for MPE1, $21000000 for MPE2, $21800000 for MPE3).  MPE0 has no address of its own here, as
+$20000000 always means the calling MPE.
 
 ### MINIbios
 
