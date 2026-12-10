@@ -91,6 +91,12 @@ SPECIAL FEATURES, *Enhanced NUON Features* opens the program's own menu with a v
   88 Schematics); each drawing is shown, then zoomed into.
 - **Scene Selection**: the chapters, each previewed in the window as it is selected.
 - DISPLAY shows the program's own information panel (title, chapter, time, angle, audio, subtitle).
+- During the film, ZOOM shows the program's zoom control and the NUON key its NUON menu (Exit
+  Enhanced Mode, Available Applications).
+
+Dr. Dolittle 2 runs the same program with its own `nuon.dat`: MENU skips the trailers to the
+menu, and SPECIAL FEATURES, *NUON Enhanced Features* has Scene Selection, Viddies (seven), Gamma
+Zooms and Hyper Slides (captioned stills); all of them work.
 
 The PE decodes these in emulated time only with the NUON's own clock: run with `--cycles-per-us 54`
 (nuance-cli), or the sound has gaps.
@@ -337,7 +343,8 @@ tables (#123).
   more than one highlight band, a highlight starting below the subpicture's first line.
 - CSS: encrypted discs.
 - Video CDs, audio CDs and MP3 discs.
-- The NUON features of Bedazzled, Dr. Dolittle 2 and Planet of the Apes (no images with their
-  `NUON` directories tried yet).
+- The NUON features of Bedazzled and Planet of the Apes (no images of them tried yet).
+- Zooming in during the film: the zoom control shows, but one press of UP does not zoom (a real
+  remote repeats a key while it is held; the model sends one key number for each press).
 - The libretro core option for `[PlayerROM]`.
 - Speed: single threaded, the PE runs slower than real time (see #124).
