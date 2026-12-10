@@ -373,6 +373,9 @@ public:
   uint32 interpretNextPacket;
   uint32 invalidateRegionStart;
   uint32 invalidateRegionEnd;
+  // Code was loaded into the first iramCodeLength bytes of IRAM, so only these identify an overlay. Programs
+  // may keep their stack in the rest (libSYNTH does): hashed along, it would make every lookup a new overlay
+  uint32 iramCodeLength;
   uint32 interpreterInvalidateRegionStart;
   uint32 interpreterInvalidateRegionEnd;
 
@@ -580,6 +583,12 @@ public:
   }
 
   void UpdateInvalidateRegion(const uint32 start, const uint32 length);
+  // Code runs beyond iramCodeLength (the MPE stored it there itself): identify overlays by the whole IRAM
+  void UseWholeIramAsCode()
+  {
+    iramCodeLength = overlayLengths[mpeIndex];
+    UpdateInvalidateRegion(MPE_IRAM_BASE, overlayLengths[mpeIndex]);
+  }
 
   void PrintInstructionCachePacket(char *buffer, size_t bufSize, const uint32 address);
   void PrintInstructionCachePacket(char *buffer, size_t bufSize, const InstructionCacheEntry &entry);

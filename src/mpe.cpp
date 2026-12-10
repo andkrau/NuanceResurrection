@@ -865,6 +865,7 @@ void MPE::Reset()
 
   invalidateRegionStart = MPE_IRAM_BASE;
   invalidateRegionEnd = MPE_IRAM_BASE + MPE::overlayLengths[mpeIndex] - 1;
+  iramCodeLength = 0;
   interpreterInvalidateRegionStart = 0;
   interpreterInvalidateRegionEnd = 0xFFFFFFFFU;
 
@@ -1849,6 +1850,12 @@ void MPE::UpdateInvalidateRegion(const uint32 start, const uint32 length)
   if(start < invalidateRegionStart) invalidateRegionStart = start;
   if(end > invalidateRegionEnd) invalidateRegionEnd = end;
 
+  if((start < MPE_IRAM_BASE + overlayLengths[mpeIndex]) && (end >= MPE_IRAM_BASE + iramCodeLength))
+  {
+    const uint32 codeLength = end + 1 - MPE_IRAM_BASE;
+    iramCodeLength = (codeLength < overlayLengths[mpeIndex]) ? codeLength : overlayLengths[mpeIndex];
+  }
+
   if(start < interpreterInvalidateRegionStart) interpreterInvalidateRegionStart = start;
   if(end > interpreterInvalidateRegionEnd) interpreterInvalidateRegionEnd = end;
 }
@@ -1944,6 +1951,9 @@ bool MPE::FetchDecodeExecute()
 
     if((pcexec < (MPE_IRAM_BASE + MPE::overlayLengths[mpeIndex])) && (pcexec >= MPE_IRAM_BASE))
     {
+      if(pcexec >= MPE_IRAM_BASE + iramCodeLength)
+        UseWholeIramAsCode();
+
 #if 0
       //invalidated region is within local MPE IRAM address space
       if((MPE_IRAM_BASE <= invalidateRegionEnd) && ((MPE_IRAM_BASE + MPE::overlayLengths[mpeIndex] - 1) >= invalidateRegionStart)) //!! very conservative, BUT not 100% clear to me if this is needed, e.g. in case only a part of the IRAM region was updated
@@ -1958,7 +1968,7 @@ bool MPE::FetchDecodeExecute()
 #ifdef USE_A64_JIT
         if(A64_COUNTING) a64DebugBlockRunning = A64STATE_OVERLAY;
 #endif
-        overlayMask = overlayManager.FindOverlay(bInvalidateOverlayRegion);
+        overlayMask = overlayManager.FindOverlay(bInvalidateOverlayRegion, iramCodeLength);
         a64OverlayLookups++;
 #ifdef USE_A64_JIT
         if(A64_COUNTING) a64DebugBlockRunning = A64STATE_FLUSH;
@@ -2124,6 +2134,10 @@ bool MPE::FetchDecodeExecute()
           {
             pNativeCodeCacheEntry = nativeCodeCache.pageMap.FindEntry(pcexecLookupValue);
             assert(pNativeCodeCacheEntry && pNativeCodeCacheEntry->virtualAddress == pcexecLookupValue);
+
+            // does the block run on beyond the code that identifies this overlay?
+            if((pcexec >= MPE_IRAM_BASE) && (pcexec < MPE_IRAM_BASE + iramCodeLength) && (pNativeCodeCacheEntry->nextVirtualAddress > MPE_IRAM_BASE + iramCodeLength))
+              UseWholeIramAsCode();
 
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
             if(nuonEnv.compilerOptions.bDumpBlocks)
