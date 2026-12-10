@@ -369,6 +369,7 @@ bool bDiscImage;      // the file is a whole disc: the lead-in has the control d
 FILE* disc;
 bool bReading;
 uint32 readSector;     // sector being sent
+uint32 readFirst;      // sector the read started at
 uint32 readOffset;     // bytes of it already sent
 uint64 readStart;      // PE time at which reading started
 // CD drive (HAL $6320, used without the PE by programs that decode CD data on an MPE themselves):
@@ -523,6 +524,7 @@ void StartReading(const uint32 lba, const uint32 sectors = 0)
   bReadLimited = (sectors != 0);
   readRemaining = sectors;
   readSector = lba;
+  readFirst = lba;
   readOffset = 0;
   readStart = PETime();
   readDue = 0;
@@ -1473,9 +1475,13 @@ void PE_CallHal(MPE &mpe, const uint32 address)
       //sector of the next one (the demultiplexer knows a block is complete when that sector
       //arrives), $1000 leaves the CDI alone (the drive moves, the CDI keeps what it was told).
       //The command completes at once ($6350 returns 0).
+      //While it waits for the first sector, the PE gives the same command again every 100 us or so:
+      //the drive is there already and goes on reading (starting over, the sector would never come).
       if((mpe.regs[2] & 0x1000U) == 0)
       {
-        if(mpe.regs[2] & 1U)
+        if((mpe.regs[2] & 3U) == 1U && bReading && !bReadLimited && !bCD && (mpe.regs[1] == readFirst) && (readSector == readFirst))
+          ;
+        else if(mpe.regs[2] & 1U)
           StartReading(mpe.regs[1], (mpe.regs[2] & 2U) ? (mpe.regs[3] << 4) + 1 : 0);
         else
           StopReading();
