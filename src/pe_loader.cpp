@@ -243,11 +243,23 @@ constexpr uint32 DMAC_OFFSET = 0xB;
 // in a window of 180 lines a field (VDG $13-$14).
 constexpr uint32 DMAC_STEP = 0xD;
 constexpr uint32 DMAC_STEP_ONE = 0x4000;
+// Main channel register 8 bits 0-9: the frame's line length in units of 16 bytes (45, 720 pixels).
+// Register $B: bits 0-13 the pixels fetched from each line in pairs, bits 14-17 the column the
+// fetch starts at in units of 8 (pan-scan and zoom show part of the frame's width; the VDG's
+// $02 scales it across the display: frame columns for each column shown, in 1/$800).
+constexpr uint32 DMAC_LINE = 8;
+constexpr uint32 DMAC_FETCH = 0xB;
+constexpr uint32 VDG2_MAIN_HSTEP = 0x02;
 // First line of a field the full display shows
 constexpr uint32 VDG_FIRST_LINE = 0x17;
+// The full display's first column, in quarter pixels, as the main channel's (VDG $0D), OSD's and
+// subpicture's are given
+constexpr uint32 VDG_FIRST_COLUMN = 0x21F;
 uint32 dmacMainBase;
 uint32 dmacMainBase2;
 uint32 dmacMainStep;
+uint32 dmacMainLine;
+uint32 dmacMainFetch;
 uint32 dmacOsdBase;
 uint32 dmacSpBase;
 uint32 dmacHighlightBase;
@@ -798,6 +810,10 @@ void SetDMACRegister(const uint32 command)
     dmacMainBase2 = data;
   else if(channel == DMAC_MAIN && reg == DMAC_STEP)
     dmacMainStep = data;
+  else if(channel == DMAC_MAIN && reg == DMAC_LINE)
+    dmacMainLine = data;
+  else if(channel == DMAC_MAIN && reg == DMAC_FETCH)
+    dmacMainFetch = data;
   else if(channel == DMAC_OSD && reg == DMAC_BASE)
     dmacOsdBase = data;
   else if(channel == DMAC_SP && reg == DMAC_BASE)
@@ -844,7 +860,7 @@ void SetDMACRegister(const uint32 command)
 // there already.
 void DrawSpField(const SpField& field, const uint32 bottom, uint32* const pixels)
 {
-  const uint32 mainHstart = vdgRegs2[VDG2_MAIN_HSTART];
+  const uint32 mainHstart = VDG_FIRST_COLUMN;
   if(!field.bValid || (field.hstart < mainHstart) || (field.hend <= field.hstart) || (field.vstart < VDG_FIRST_LINE) || (field.vend < field.vstart))
     return;
   const uint8* const data = MainBus(field.address, 4);
@@ -929,7 +945,7 @@ bool ComposeSp(const uint32 osdBase, const uint32 osdWidth, const uint32 osdHeig
     const uint8* const osd = MainBus(osdBase, bytes * osdHeight);
     if(!osd)
       return false;
-    const uint32 x0 = (vdgOsdHstart > vdgRegs2[VDG2_MAIN_HSTART]) ? ((vdgOsdHstart - vdgRegs2[VDG2_MAIN_HSTART]) >> 2) : 0;
+    const uint32 x0 = (vdgOsdHstart > VDG_FIRST_COLUMN) ? ((vdgOsdHstart - VDG_FIRST_COLUMN) >> 2) : 0;
     const uint32 y0 = (vdgOsdVstart > VDG_FIRST_LINE) ? ((vdgOsdVstart - VDG_FIRST_LINE) << 1) : 0;
     for(uint32 y = 0; y < osdHeight && y0 + y < SP_HEIGHT; y++)
       for(uint32 x = 0; x < osdWidth && x0 + x < SP_WIDTH; x++)
@@ -1017,15 +1033,30 @@ void UpdateDisplay()
     const uint32 top = (vdgPixVstart > VDG_FIRST_LINE) ? ((vdgPixVstart - VDG_FIRST_LINE) << 1) : 0;
     const bool bLetterbox = (frameHeight != height) || top;
     const uint32 displayHeight = bLetterbox ? std::max(SP_HEIGHT, top + height) : height;
+    //part of the frame's width scaled across the display (pan-scan, zoom)
+    const uint32 stride = (dmacMainLine & 0x3FFU) << 4;
+    const uint32 hstep = vdgRegs2[VDG2_MAIN_HSTEP];
+    const uint32 hstart = vdgRegs2[VDG2_MAIN_HSTART];
+    PresentationColumns columns = {};
+    uint32 frameWidth = width;
+    if(stride && (stride <= ALLOCATED_TEXTURE_WIDTH) && hstep && (stride != width || hstep != PRESENTATION_STEP_ONE || (hstart && hstart != VDG_FIRST_COLUMN)))
+    {
+      columns.stride = stride;
+      columns.left = ((dmacMainFetch >> 14) & 0xFU) << 3;
+      columns.shownWidth = std::min(width, stride - std::min(stride, columns.left));
+      columns.step = hstep;
+      columns.x = ((int32)hstart - (int32)VDG_FIRST_COLUMN) / 4;
+      frameWidth = stride;
+    }
     frame = dmacMainBase << 7;
     const uint32 chroma = dmacMainBase2 << 7;
-    if((frame < MAIN_BUS_BASE) || ((frame - MAIN_BUS_BASE) + ((width * frameHeight * 3) >> 1) > MAIN_BUS_SIZE) || (displayHeight > ALLOCATED_TEXTURE_HEIGHT))
+    if((frame < MAIN_BUS_BASE) || ((frame - MAIN_BUS_BASE) + ((frameWidth * frameHeight * 3) >> 1) > MAIN_BUS_SIZE) || (displayHeight > ALLOCATED_TEXTURE_HEIGHT))
       frame = 0;
     if(frame)
     {
-      const bool bChroma = (chroma >= MAIN_BUS_BASE) && ((chroma - MAIN_BUS_BASE) + ((width * frameHeight) >> 1) <= MAIN_BUS_SIZE);
-      VidShowPresentationFrame(frame, width, displayHeight, mode >= VDG_MODE_MPEG_INTERLACED, bChroma ? chroma : 0, frameHeight,
-        bLetterbox ? top : 0, bLetterbox ? height : 0);
+      const bool bChroma = (chroma >= MAIN_BUS_BASE) && ((chroma - MAIN_BUS_BASE) + ((frameWidth * frameHeight) >> 1) <= MAIN_BUS_SIZE);
+      VidShowPresentationFrame(frame, frameWidth, displayHeight, mode >= VDG_MODE_MPEG_INTERLACED, bChroma ? chroma : 0, frameHeight,
+        bLetterbox ? top : 0, bLetterbox ? height : 0, columns);
       UpdateOsd();
       return;
     }
@@ -1200,6 +1231,8 @@ void PE_Load(MPE &mpe)
   dmacMainBase = 0;
   dmacMainBase2 = 0;
   dmacMainStep = 0;
+  dmacMainLine = 0;
+  dmacMainFetch = 0;
   dmacOsdBase = 0;
   dmacSpBase = 0;
   dmacHighlightBase = 0;

@@ -110,8 +110,15 @@ void VidSetCLUTRange(MPE &mpe);
 // The frame's chroma map is at chroma (0: right after the luma map). A frame of frameHeight
 // lines (0: height) can show scaled into lines top to top + shownHeight - 1 of the display
 // (shownHeight 0: all of it), with black above and below (letterbox).
+// columns (all 0: the frame's width x height as it is) gives the columns of the frame that show
+// across the display width: the frame's lines are stride bytes apart, and its columns left to
+// left + shownWidth - 1 show from display column x on (negative: left of the display), step
+// frame columns for each column shown in units of 1/PRESENTATION_STEP_ONE (pan-scan, zoom).
+constexpr uint32 PRESENTATION_STEP_ONE = 0x800;
+struct PresentationColumns { uint32 stride, left, shownWidth, step; int32 x; };
 void VidShowPresentationFrame(uint32 base, uint32 width, uint32 height, bool bInterlaced,
-                              uint32 chroma = 0, uint32 frameHeight = 0, uint32 top = 0, uint32 shownHeight = 0);
+                              uint32 chroma = 0, uint32 frameHeight = 0, uint32 top = 0, uint32 shownHeight = 0,
+                              const PresentationColumns& columns = {});
 // The presentation's OSD channel, NUON pixel type pixType (base 0: no OSD). With pixels, the
 // channel shows those instead: width x height 32-bit pixels (pixel type 4) in host memory, which
 // the caller keeps until the next call.

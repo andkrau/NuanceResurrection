@@ -35,6 +35,7 @@ static uint32 presentationChroma;
 static uint32 presentationFrameHeight;
 static uint32 presentationTop;
 static uint32 presentationShownHeight;
+static PresentationColumns presentationColumns;
 
 bool bMainChannelActive = false;
 bool bOverlayChannelActive = false;
@@ -815,7 +816,8 @@ void RenderVideo(const int winwidth, const int winheight)
       //with one pair per 2x2 luma pixels (4:2:0). The whole frame buffer is the source.
       const uint32 w = (structMainChannel.src_width < ALLOCATED_TEXTURE_WIDTH) ? structMainChannel.src_width : ALLOCATED_TEXTURE_WIDTH;
       const uint32 h = (structMainChannel.src_height < ALLOCATED_TEXTURE_HEIGHT) ? structMainChannel.src_height : ALLOCATED_TEXTURE_HEIGHT;
-      const uint32 stride = structMainChannel.src_width;
+      const PresentationColumns& columns = presentationColumns;
+      const uint32 stride = columns.stride ? columns.stride : structMainChannel.src_width;
       const uint8* const luma = (const uint8*)nuonEnv.GetPointerToSystemMemory((uint32)structMainChannel.base);
       const uint32 frameHeight = presentationFrameHeight ? presentationFrameHeight : structMainChannel.src_height;
       const uint8* const chroma = presentationChroma ? (const uint8*)nuonEnv.GetPointerToSystemMemory(presentationChroma) : luma + stride * frameHeight;
@@ -841,6 +843,23 @@ void RenderVideo(const int winwidth, const int winheight)
         const uint32 crow = interlaced ? (((row >> 2) << 1) | (row & 1)) : (row >> 1);
         const uint8* const pY = luma + row * stride;
         const uint8* const pC = chroma + crow * stride;
+        if(columns.shownWidth)
+        {
+          //the frame's columns left to left + shownWidth - 1 scaled across the display from x
+          const uint32 end = columns.left + columns.shownWidth;
+          for(uint32 col = 0; col < w; col++)
+          {
+            const int32 shown = (int32)col - columns.x;
+            const uint32 src = columns.left + (uint32)(((uint64)(shown < 0 ? 0 : shown) * columns.step) / PRESENTATION_STEP_ONE);
+            if(shown < 0 || src >= end || src >= stride)
+            {
+              *ptrMainDisplayBuffer++ = (0xFFu << 24) | (0x80u << 16) | (0x80u << 8) | 0x10u;
+              continue;
+            }
+            *ptrMainDisplayBuffer++ = (0xFFu << 24) | ((uint32)pC[src | 1U] << 16) | ((uint32)pC[src & ~1U] << 8) | (uint32)pY[src];
+          }
+          continue;
+        }
         for(uint32 col = 0; col < w; col++)
         {
           const uint8 Y  = pY[col];
@@ -1236,8 +1255,10 @@ static void SetChannelsChanged(const bool bLayout)
 }
 
 void VidShowPresentationFrame(const uint32 base, const uint32 width, const uint32 height, const bool bInterlaced,
-                              const uint32 chroma, const uint32 frameHeight, const uint32 top, const uint32 shownHeight)
+                              const uint32 chroma, const uint32 frameHeight, const uint32 top, const uint32 shownHeight,
+                              const PresentationColumns& columns)
 {
+  presentationColumns = columns;
   presentationChroma = chroma;
   presentationFrameHeight = frameHeight;
   presentationTop = top;
