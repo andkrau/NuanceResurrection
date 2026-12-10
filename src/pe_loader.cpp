@@ -315,7 +315,8 @@ struct SpField
 } spField[2],          // top and bottom field as the PE sets them up
   spShown[2];          // the last complete ones
 // The PE sets up the SP DMA for every field it shows a subpicture in: a field it has stopped
-// setting up (a menu's buttons once the film plays) shows none
+// setting up (a menu's buttons once the film plays) shows none. Counted in PE fields, as display
+// refreshes on host time can come more often than the PE's fields.
 constexpr uint32 SP_STALE_FIELDS = 4;
 uint32 spFieldsSinceSetup[2];
 std::vector<uint32> spPixels[2]; // composed OSD and SP, shown alternately
@@ -994,7 +995,7 @@ void UpdateOsd()
   const bool bOsd = (vdgCtrl1 & VDG_CTRL1_OSD_ENABLE) && base && width && height &&
     (width <= ALLOCATED_TEXTURE_WIDTH) && (height <= ALLOCATED_TEXTURE_HEIGHT);
   for(uint32 i = 0; i < 2; i++)
-    if(!(vdgRegs2[VDG2_SP_CTRL] & VDG_SP_ENABLE) || (++spFieldsSinceSetup[i] > SP_STALE_FIELDS))
+    if(!(vdgRegs2[VDG2_SP_CTRL] & VDG_SP_ENABLE) || (spFieldsSinceSetup[i] > SP_STALE_FIELDS))
       spField[i].bValid = spShown[i].bValid = false;
   if(spShown[0].bValid || spShown[1].bValid)
   {
@@ -1452,6 +1453,8 @@ void PE_Pump()
     if(bRefresh && (field != displayField))
     {
       displayField = field;
+      for(uint32 i = 0; i < 2; i++)
+        spFieldsSinceSetup[i]++;
       UpdateDisplay();
     }
   }
