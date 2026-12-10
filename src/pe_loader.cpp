@@ -260,7 +260,7 @@ uint32 dmacHighlightBase;
 // entries $F0-$FF (the program chain's palette) and their opacity. A menu button's highlight is
 // a band of lines (VDG $34-$35) in which a highlight entry from DMA channel 3 (address bits 4-7 in
 // its register $B, bits 0-3 in VDG $2E bits 9-12) gives other colours and contrasts from one x
-// to another: contrast, colour, first x, x after the last, 16 bits each. VDG $33 counts its long
+// to another: first x, colours, contrasts, x after the last, 16 bits each. VDG $33 counts its long
 // words. The PE writes the band's registers at the band's first line, so each field's bands are
 // kept as they arrive, and a field is shown once the PE starts the next field of its parity.
 // Vertical ends are the line after the last; the horizontal end is 1 quarter pixel after the
@@ -287,8 +287,12 @@ struct SpHighlight
 {
   uint32 vstart, vend;
   uint32 entries;
-  uint16 entry[4][4]; // contrast, colour, first x, x after the last
+  uint16 entry[4][4]; // first x, colours, contrasts (as VDG $36 and $37), x after the last
 };
+constexpr uint32 HL_FIRST_X = 0;
+constexpr uint32 HL_COLOR = 1;
+constexpr uint32 HL_CONTRAST = 2;
+constexpr uint32 HL_END_X = 3;
 struct SpField
 {
   bool bValid;
@@ -893,10 +897,10 @@ void DrawSpField(const SpField& field, const uint32 bottom, uint32* const pixels
         uint32 contrast = field.contrast;
         if(hl)
           for(uint32 e = 0; e < hl->entries; e++)
-            if(sx >= hl->entry[e][2] && sx < hl->entry[e][3])
+            if(sx >= hl->entry[e][HL_FIRST_X] && sx < hl->entry[e][HL_END_X])
             {
-              contrast = hl->entry[e][0];
-              color = hl->entry[e][1];
+              contrast = hl->entry[e][HL_CONTRAST];
+              color = hl->entry[e][HL_COLOR];
             }
         const uint32 k = (contrast >> (value << 2)) & 0xFU;
         if(k == 0 || row[sx])
