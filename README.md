@@ -680,9 +680,10 @@ A simple memory manager is implemented that supports the necessary functionality
 for the MemAlloc and MemFree BIOS calls.  Alignment requests may be any power
 of two including one.  MemAlloc requests for kernel memory are not currently
 allowed.  This should not be an issue because user applications are not
-supposed to request kernel memory.  As with the real Nuon BIOS, the 64K range
-starting at `$80000000` and the 640K range at `$80760000` is not made available to
-user programs.
+supposed to request kernel memory.  As with the VM Labs BIOS, MemAlloc hands out
+main bus DRAM only: system RAM belongs to the program (its code and data, the C
+library's heap up to `$80750000`, the stack) and joins the pool only through
+MemAdd. A request that allows both tries system RAM first.
 
 The current implementation of MemLocalScratch always returns `$20100D00` and a
 size of 512 bytes.  This is due to a flaw in some commercially compiled versions
@@ -855,6 +856,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Recompile a packet whose compiled code was dropped from the native code cache, instead of interpreting it until the next full flush
 - Fix The Next Tetris' audio skipping and crashes: the memory manager now records a block allocated above all existing ones (MemFree could not find it), and the program's interrupt handlers, comm receive handlers and async media callbacks now run on their own stack, so they no longer overwrite registers that compiled code keeps below r31
 - Implement the BIOS call `_MemLoadCoffX` (load a COFF image from memory); Iron Soldier 3 boot-looped without it
+- MemAlloc no longer hands out system RAM (it gave a program's own code and data away, starting at `$80010000`): as in the VM Labs BIOS, system RAM joins the pool only through `_MemAdd`, which is now implemented
 - `_MemLoadCoffX` reads the flags of each section from the right field, so sections without data (bss) are no longer filled from the start of the image, and an image whose bss is larger than the file loads
 - Async media reads now progress while the program waits in `VidSync` (loading screens that poll this way no longer crawl)
 - DMA started through `odmacptr`/`mdmacptr` now raises the DMA done and ready interrupts

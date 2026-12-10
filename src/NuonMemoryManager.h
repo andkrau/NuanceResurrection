@@ -13,6 +13,7 @@ public:
   uint32 Alloc(const uint32 requestedBytes, const uint32 requestedAlignment, const uint32 flags);
   void Free(uint32 address);
   void Init();
+  void Add(const uint32 address, const uint32 numBytes, const uint32 flags);
 
 private:
   MemoryManager mainBusMemoryManager;
