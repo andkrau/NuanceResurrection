@@ -641,7 +641,8 @@ void DMALinear(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32
       if(bRead)
       {
         assert(((baseaddr >> 23) & 0x1Fu) < 4);
-        const uint32 directValue = SwapBytes(nuonEnv.mpe[(baseaddr >> 23) & 0x1Fu].ReadControlRegister((baseaddr & 0x207FFFFC) - MPE_CTRL_BASE, mpe.reg_union));
+        MPE& source = nuonEnv.mpe[(baseaddr >> 23) & 0x1Fu];
+        const uint32 directValue = SwapBytes(source.ReadControlRegister((baseaddr & 0x207FFFFC) - MPE_CTRL_BASE, source.reg_union));
         if((intaddr & MPE_CTRL_BASE) == MPE_CTRL_BASE)
           m.WriteControlRegister((intaddr & 0x207FFFFC) - MPE_CTRL_BASE, directValue);
         else
@@ -656,7 +657,7 @@ void DMALinear(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32
         if(bRemote)
         {
           if((intaddr & 0xF0700000) == MPE_CTRL_BASE)
-            directValue = m.ReadControlRegister((intaddr & 0x207FFFFC) - MPE_CTRL_BASE, mpe.reg_union);
+            directValue = m.ReadControlRegister((intaddr & 0x207FFFFC) - MPE_CTRL_BASE, m.reg_union);
           else
           {
             const uint32* const intMemory = (uint32*)nuonEnv.GetPointerToMemory(bRemote ? (intaddr >> 23) & 0x1Fu : mpe.mpeIndex, (intaddr & 0x207FFFFC));
@@ -666,7 +667,7 @@ void DMALinear(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32
         else
         {
           if((intaddr & MPE_CTRL_BASE) == MPE_CTRL_BASE)
-            directValue = m.ReadControlRegister((intaddr & 0x207FFFFC) - MPE_CTRL_BASE, mpe.reg_union);
+            directValue = m.ReadControlRegister((intaddr & 0x207FFFFC) - MPE_CTRL_BASE, m.reg_union);
           else
           {
             const uint32* const intMemory = (uint32*)nuonEnv.GetPointerToMemory(bRemote ? (intaddr >> 23) & 0x1Fu : mpe.mpeIndex, (intaddr & 0x207FFFFC));

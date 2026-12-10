@@ -365,9 +365,10 @@ void MPEReadRegister(MPE &mpe)
     //on the target processor (this will always be the case when a single
     //thread handles emulation of all four processors)
 
-    nuonEnv.mpe[which].SaveRegisters();
+    MPE &target = nuonEnv.mpe[which];
+    target.SaveRegisters();
 
-    mpe.regs[0] = nuonEnv.mpe[which].ReadControlRegister(mpeaddr - MPE_CTRL_BASE, mpe.reg_union);
+    mpe.regs[0] = target.ReadControlRegister(mpeaddr - MPE_CTRL_BASE, target.reg_union);
   }
 }
 
