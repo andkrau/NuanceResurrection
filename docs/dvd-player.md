@@ -17,8 +17,10 @@ was learned about the firmware and the hardware it drives.
    ```
 
 3. Load a DVD-Video disc image (`.iso`, or anything Nuance unpacks to one). A disc with a
-   `VIDEO_TS` directory and no `NUON` directory starts the player instead of a game. Loading the
-   ROM file itself starts the player without a disc.
+   `VIDEO_TS` directory starts the player instead of a game, unless its `NUON` directory holds a
+   game: a NUON enhanced movie starts the player too, and the player starts the movie's NUON
+   program (see *NUON enhanced movies*). Loading the ROM file itself starts the player without a
+   disc.
 
 The player keeps its settings (menu language, parental level and password, TV type and so on) in a
 file next to the ROM, `<rom>.nv`, the 256 byte EEPROM of the board. Without one it starts with the
@@ -60,6 +62,41 @@ The keyboard also works the player's IR remote, while the player runs (both wind
 | C | CLEAR |
 
 The remote's arrow keys are the controller's D-pad.
+
+### NUON enhanced movies
+
+Four DVDs came out with NUON features: The Adventures of Buckaroo Banzai Across the 8th Dimension,
+Bedazzled, Dr. Dolittle 2 and Planet of the Apes. Each holds `NUON/nuon.run` next to `VIDEO_TS`: VM
+Labs' own DVD navigator (the same player code as the N501's application, with the NUON features
+added), signed with a "Bles" header like a game's. Byte 6 of that header is 1 for an enhanced movie
+and 0 for a game; the player reads it after mounting the disc, shows "NUON Enhanced Movie" and
+calls the BIOS's `LoadGame("/udf/NUON/nuon.run")`. Nuance's `LoadGame` (`PlayerROM_LoadGame`) reads
+the file from the disc image, stops the PE and the other MPEs, resets the BIOS as at boot and starts
+the program, keeping the player's firmware: the program's `LoadPE` gets the ROM's PE, which mounts
+the disc again. The program reads `/udf/NUON/nuon.dat` (its menus, in the format of the player's
+`ui.dat`) with `FileOpen`, which Nuance serves from the disc image.
+
+It takes the remote through the HAL entry `IRGETEXTCONTROLEVENT`, which polls `IRGETKEY` and turns
+the key into one of the navigator's control events with `IRGENERATEEXTCONTROLEVENT`. Nuance runs the
+ROM HAL's own code for those two (`HAL_InstallROMEntries`: the HAL's sections from `$80760940` up,
+and the two entries of its jump table); what they call goes to the HAL model.
+
+Buckaroo Banzai's NUON features, all of which work: the menus show a centred 4:3 part of the 16:9
+menus (pan-scan, the player's default TV setting), the remote and the controller work them, and from
+SPECIAL FEATURES, *Enhanced NUON Features* opens the program's own menu with a video window:
+
+- **Viddies**: three short programmes cut from the film (Jet Car 5:10, Gadgets & Gizmos 2:40,
+  Commentary Digest 18:00), played in the window with captions.
+- **Gamma Zooms**: three sets of production drawings (Jet Car Designs, Tour Bus Schematics, Complex
+  88 Schematics); each drawing is shown, then zoomed into.
+- **Scene Selection**: the chapters, each previewed in the window as it is selected.
+- DISPLAY shows the program's own information panel (title, chapter, time, angle, audio, subtitle).
+
+The PE decodes these in emulated time only with the NUON's own clock: run with `--cycles-per-us 54`
+(nuance-cli), or the sound has gaps.
+
+Rips made by copying the files and writing a new image (genisoimage) play, but the image must hold
+the `NUON` directory: a copy of `VIDEO_TS` alone plays as a plain DVD.
 
 ### Test discs
 
@@ -141,6 +178,7 @@ Modelled:
 | `DRIVEDETECTDISKTYPE`, `DRIVEGETSTATUS` | done, ready (0; >0 is busy) |
 | `DRIVECONTROL` | command 4 (5 bytes of CD subcode Q) gives `$FF`, as a DVD does |
 | `DRIVESEEKPHYSICAL` | DVD sectors through the CDI (PE support, below) |
+| `IRGETEXTCONTROLEVENT`, `IRGENERATEEXTCONTROLEVENT` | the ROM HAL's own code (*NUON enhanced movies*) |
 | `HALGETTIMER`, `HALSETUP` | the PE's clock (from #124) |
 
 Every other entry answers 0 and is reported once on stderr.
@@ -208,6 +246,9 @@ as 2064 bytes (ID, IED, CPR_MAI, 2048 data bytes, EDC) to the MPE the CDI config
   bit 1 stops after `blocks` ECC blocks of 16 sectors, `$1000` moves the drive and leaves the CDI
   as it is. The HAL programs the CDI with register 0 = count, register 4 = mode (`$04` counted,
   `$24` continuous), register 3 = 2 (start).
+  While it waits for the first sector of a continuous read, the PE gives the same command again
+  about every 100 µs; the drive goes on reading (starting over each time, no sector would ever
+  arrive and the PE gives up with `VOBS_Mgr::TooManyRetries() read error`).
 - The demultiplexer on MPE 1 (overlay `iram1dB`/`over1dB`, receive handler at `$20300412`)
   compares each sector's number (ID bits 0-23) with the one it expects (MPE 3 sends command
   `$E6`), and finishes a read when the sector after the last one arrives: a counted read gets
@@ -243,6 +284,13 @@ and the DMA controller (`$47`).
   lines a field from line `$35`, register `$D` is `$5555`, and the PE moves the fetch on line by
   line (registers 8, 9, `$A` source line, `$C` interpolation phase). Nuance scales the frame into
   the window as a whole, with black above and below.
+- Pan-scan (a 16:9 picture filling a 4:3 display) and zoom show part of the frame's width: main
+  channel register 8 bits 0-9 give the frame's line length in 16 byte units (45: 720 pixels), register
+  `$B` bits 0-13 the pixels fetched from each line in pairs and bits 14-17 the column the fetch
+  starts at in units of 8, and VDG `$02` scales them across the display (frame columns for each
+  column shown, in 1/`$800`; `$600` for pan-scan) from the column VDG `$0D` gives (`$21F`, quarter
+  pixels, is the display's first column). A centred pan-scan of a 720 pixel frame fetches 560 pixels
+  from column 80.
 - The BIOS's `VidConfig` (`$8078EDB8`) builds the same register lists from `VidChannel`s, which is
   where the meanings above come from.
 - The PE keeps a list of register writes sorted by video line and sends each at its line, moving
@@ -271,8 +319,8 @@ from `$4018C200`). In every field the PE writes, at the subpicture's first line:
 | DMA channel 3 register 0, register `$B` bits 14-17, VDG `$2E` bits 9-12 | address of the highlight entries |
 
 The program chain's 16 colours go to CLUT entries `$F0`-`$FF`. A highlight entry (16 bits each:
-contrast, colour, first x, x after the last) gives a selected or activated button its colours
-inside the band; the PE keeps it in the last 16 bytes of an SP track buffer and sends the band's
+first x, colours, contrasts as in VDG `$36` and `$37`, x after the last) gives a selected or
+activated button its colours inside the band; the PE keeps it in the last 16 bytes of an SP track buffer and sends the band's
 registers at the band's first line. Nuance keeps the registers of each field as they arrive, and
 draws a field's subpicture once the PE starts the next field of the same parity.
 
@@ -288,6 +336,8 @@ tables (#123).
 - Subpicture details not seen on the test discs: wide-screen (letterbox, pan-scan) subpictures,
   more than one highlight band, a highlight starting below the subpicture's first line.
 - CSS: encrypted discs.
-- NUON enhanced discs started from the player, video CDs, audio CDs and MP3 discs.
+- Video CDs, audio CDs and MP3 discs.
+- The NUON features of Bedazzled, Dr. Dolittle 2 and Planet of the Apes (no images with their
+  `NUON` directories tried yet).
 - The libretro core option for `[PlayerROM]`.
 - Speed: single threaded, the PE runs slower than real time (see #124).
