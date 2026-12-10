@@ -29,6 +29,10 @@ the flash shows the ROM and the save contents stay aside.
 
 Only discs without CSS play: decrypted copies, or discs authored without encryption.
 
+The libretro core takes `[PlayerROM]` from the `nuance.cfg` in the system folder's `nuance/`
+subfolder, next to the BIOS files. The controller drives the player there, and the movies' NUON
+programs too; the remote's other keys (DISPLAY, ZOOM, the disc menu and so on) have no button.
+
 ### Controls
 
 The player takes the NUON controller, so Nuance's controller mapping drives it:
@@ -346,5 +350,5 @@ tables (#123).
 - The NUON features of Bedazzled and Planet of the Apes (no images of them tried yet).
 - Zooming in during the film: the zoom control shows, but one press of UP does not zoom (a real
   remote repeats a key while it is held; the model sends one key number for each press).
-- The libretro core option for `[PlayerROM]`.
+- A libretro core option for `[PlayerROM]` (nuance.cfg only), and the remote's keys in libretro.
 - Speed: single threaded, the PE runs slower than real time (see #124).

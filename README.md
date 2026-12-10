@@ -544,7 +544,8 @@ A disc image with a `VIDEO_TS` directory then starts the player instead of a gam
 movies (Buckaroo Banzai, Dr. Dolittle 2 and the other two) start the player too, and the player starts
 the movie's own NUON program with its menus, Viddies, Gamma Zooms and Scene Selection. Only discs
 without CSS encryption play. The controller drives the player's menus, and the keyboard works its IR
-remote. `nuance-cli --player-rom FILE` does the same without a window.
+remote. `nuance-cli --player-rom FILE` does the same without a window. The libretro core reads
+`[PlayerROM]` from the nuance.cfg next to its BIOS files.
 
 [docs/dvd-player.md](docs/dvd-player.md) has the keys, the movies' NUON features, and what was learned
 about the firmware and the hardware it drives.

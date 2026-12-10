@@ -847,16 +847,15 @@ bool retro_load_game(const struct retro_game_info *game)
         log_printf("libretro: HW render OK\n"); fflush(stderr);
     }
 
-    // Find game file
-    log_printf("libretro: ResolveGameFile(%s)...\n", game->path); fflush(stderr);
-    std::string gamePath = ResolveGameFile(game->path);
-    log_printf("libretro: ResolveGameFile returned: '%s'\n", gamePath.c_str()); fflush(stderr);
-    if (gamePath.empty()) {
-        log_printf("libretro: cannot find NUON game in %s\n", game->path);
-        return false;
+    // The game file is looked up once nuance.cfg has been read ([PlayerROM] decides where a video
+    // disc goes). The directory changes to the BIOS files' before that, so a relative path is made
+    // absolute here
+    std::string gameArg = game->path;
+    if (!gameArg.empty() && gameArg[0] != '/' && gameArg[0] != '\\' && gameArg.find(':') == std::string::npos) {
+        char cwd[1024] = {};
+        if (getcwd(cwd, sizeof(cwd)))
+            gameArg = std::string(cwd) + "/" + gameArg;
     }
-
-    log_printf("libretro: game file found: %s\n", gamePath.c_str()); fflush(stderr);
 
     // Initialize emulator
     // Find bios files - check system directory BEFORE Init (bios.cof is loaded during Init)
@@ -980,6 +979,17 @@ bool retro_load_game(const struct retro_game_info *game)
         log_printf("libretro: Arm64 JIT available but off (set NUANCE_ARM64_JIT=1 or [Arm64NativeCode] to try it)\n");
     }
 #endif
+
+    // Find game file
+    log_printf("libretro: ResolveGameFile(%s)...\n", gameArg.c_str()); fflush(stderr);
+    std::string gamePath = ResolveGameFile(gameArg.c_str());
+    log_printf("libretro: ResolveGameFile returned: '%s'\n", gamePath.c_str()); fflush(stderr);
+    if (gamePath.empty()) {
+        log_printf("libretro: cannot find NUON game in %s\n", game->path);
+        return false;
+    }
+
+    log_printf("libretro: game file found: %s\n", gamePath.c_str()); fflush(stderr);
 
     // Load game
     bool ok = nuonEnv.mpe[3].LoadNuonRomFile(gamePath.c_str());
