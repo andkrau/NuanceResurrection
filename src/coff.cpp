@@ -206,11 +206,15 @@ uint32 MPE::LoadCoffImage(const uint32 coffbase)
 // Section flag of a player firmware's COFF files: the section holds a raw deflate stream, and its
 // size is the size of that stream
 constexpr uint32 STYP_DEFLATED = 0x00010000;
+// Section flag of uninitialised data
+constexpr uint32 STYP_BSS = 0x00000080;
 
 // Loads a COFF image from memory. Sections in local MPE memory go into this MPE, all others to
 // their bus address. Deflated sections (STYP_DEFLATED) are inflated as the firmware's loader does.
+// Sections named in skipSections (a list ending with nullptr) are left out; uninitialised data
+// sections are cleared then.
 // Returns the entry point, or 0 if the image can't be loaded.
-uint32 MPE::LoadCoffBuffer(const uint8* const image, const uint32 imageSize)
+uint32 MPE::LoadCoffBuffer(const uint8* const image, const uint32 imageSize, const char* const* const skipSections)
 {
   if(imageSize < sizeof(FILHDR) + 4 || ReadBE16(image) != 0x0120)
     return 0;
@@ -230,6 +234,18 @@ uint32 MPE::LoadCoffBuffer(const uint8* const image, const uint32 imageSize)
     uint32 size = ReadBE32(sh + 16);
     const uint32 scnptr = ReadBE32(sh + 20);
     const uint32 flags = ReadBE32(sh + 40);
+
+    bool bSkip = false;
+    for(const char* const* name = skipSections; name && *name && !bSkip; name++)
+      bSkip = (strncmp((const char*)sh, *name, 8) == 0);
+    if(bSkip)
+      continue;
+
+    if(skipSections && (flags & STYP_BSS) && size && (paddr >= SYSTEM_BUS_BASE) && (size <= SYSTEM_BUS_SIZE - (paddr & SYSTEM_BUS_VALID_MEMORY_MASK)))
+    {
+      memset(nuonEnv.systemBusDRAM + (paddr & SYSTEM_BUS_VALID_MEMORY_MASK), 0, size);
+      continue;
+    }
 
     //same rule as LoadCoffFile: skip sections that are not loaded
     if((flags & 0x000000282) != 0 || size == 0)

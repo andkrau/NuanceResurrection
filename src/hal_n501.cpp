@@ -325,6 +325,8 @@ constexpr uint32 HAL_IRSETMODE = 0x2C0;
 constexpr uint32 HAL_IRGETMODE = 0x2C8;
 constexpr uint32 HAL_IRGETSTATUS = 0x2D0;
 constexpr uint32 HAL_IRGETKEY = 0x2D8;
+constexpr uint32 HAL_IRGETEXTCONTROLEVENT = 0x510;
+constexpr uint32 HAL_IRGENERATEEXTCONTROLEVENT = 0x520;
 constexpr uint32 HAL_TRAYNUMOFDISC = 0x278;
 constexpr uint32 HAL_TRAYGETSTATUS = 0x280;
 constexpr uint32 HAL_DRIVEDETECTDISKTYPE = 0x338;
@@ -520,7 +522,49 @@ void PutDefaultSettings()
   Put16(0x3C, 0xFFFF);
   Put8(0x3E, 0x00);
 }
+
+uint32 ReadBE16(const uint8* const p)
+{
+  return ((uint32)p[0] << 8) | p[1];
+}
+
+uint32 ReadBE32(const uint8* const p)
+{
+  return ((uint32)p[0] << 24) | ((uint32)p[1] << 16) | ((uint32)p[2] << 8) | p[3];
+}
 } // namespace
+
+void HAL_InstallROMEntries(MPE& mpe)
+{
+  //the HAL's jump table, as its init copies it to $80006000, is in its section romtext; the HAL
+  //goes to $80760000 up, where the emulator's BIOS keeps its own code in place of romtext
+  constexpr uint32 ROMTEXT_TABLE = 0x100;
+  static const uint32 entries[] = { HAL_IRGETEXTCONTROLEVENT, HAL_IRGENERATEEXTCONTROLEVENT };
+  static const char* const skip[] = { "romtext", "HALtab", nullptr };
+
+  uint32 size;
+  const uint8* const hal = PlayerROM_File("hal", size);
+  if(!hal || size < 20)
+    return;
+  const uint8* romtext = nullptr;
+  uint32 romtextSize = 0;
+  const uint32 nscns = ReadBE16(hal + 2);
+  for(uint32 i = 0, sh = 20 + ReadBE16(hal + 16); i < nscns && sh + 44 <= size; i++, sh += 44)
+  {
+    const uint32 sectionSize = ReadBE32(hal + sh + 16);
+    const uint32 scnptr = ReadBE32(hal + sh + 20);
+    if(strncmp((const char*)hal + sh, "romtext", 8) == 0 && !(ReadBE32(hal + sh + 40) & 0x00010000) &&
+       scnptr <= size && sectionSize <= size - scnptr)
+    {
+      romtext = hal + scnptr;
+      romtextSize = sectionSize;
+    }
+  }
+  if(!romtext || romtextSize < ROMTEXT_TABLE + (HAL_NAMED_ENTRIES << 3) || !mpe.LoadCoffBuffer(hal, size, skip))
+    return;
+  for(const uint32 offset : entries)
+    memcpy(nuonEnv.GetPointerToMemory(mpe.mpeIndex, HAL_TABLE_START + offset), romtext + ROMTEXT_TABLE + offset, 8);
+}
 
 bool HAL_Call(MPE& mpe, const uint32 offset)
 {

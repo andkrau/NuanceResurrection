@@ -1,5 +1,7 @@
 #include "basetypes.h"
 #include "player_rom.h"
+#include "Bios.h"
+#include "iso9660.h"
 #include "mpe.h"
 #include "hal_n501.h"
 #include "pe_loader.h"
@@ -128,6 +130,60 @@ bool PlayerROM_Boot(MPE& mpe, const char* path)
   if(!discImage.empty())
     PE_SetDiscImage(discImage);
   return true;
+}
+
+bool PlayerROM_ReadDiscFile(const char* path, std::vector<uint8>& data)
+{
+  ISO9660Reader reader;
+  uint32_t lba, size;
+  if(discImage.empty() || !reader.open(discImage.c_str()) || !reader.findFile(path, lba, size))
+    return false;
+  data.resize(size);
+  return reader.readFileStart(path, data.data(), size) == size;
+}
+
+//LoadGame(path): the player application starts the program of a NUON disc, "/udf/NUON/nuon.run"
+//for an enhanced movie. The file is signed: a Bles header, then the COFF file at the offset in
+//header bytes $52-$53. The program starts as it would at boot, except that the player's firmware
+//stays: LoadPE gives it the ROM's PE, which mounts the same disc.
+void PlayerROM_LoadGame(MPE& mpe)
+{
+  constexpr uint32 BLES_HEADER = 0x54;
+  const char* const path = (const char*)nuonEnv.GetPointerToMemory(mpe.mpeIndex, mpe.regs[0]);
+  std::vector<uint8> file;
+  if(!bPlayerRunning || !path || strncmp(path, "/udf/", 5) != 0 || !PlayerROM_ReadDiscFile(path + 5, file) ||
+     file.size() < BLES_HEADER || memcmp(file.data(), "Bles", 4) != 0)
+  {
+    mpe.regs[0] = (uint32)-1;
+    return;
+  }
+  const uint32 offset = ((uint32)file[0x52] << 8) | file[0x53];
+  if(offset >= file.size())
+  {
+    mpe.regs[0] = (uint32)-1;
+    return;
+  }
+
+  PE_Unload();
+  for(uint32 i = 0; i < 4; i++)
+    nuonEnv.mpe[i].Reset();
+  nuonEnv.pendingCommRequests = 0;
+  MPE& mpe3 = nuonEnv.mpe[3];
+  InitBios(mpe3);
+  const uint32 entryPoint = mpe3.LoadCoffBuffer(file.data() + offset, (uint32)(file.size() - offset));
+  if(!entryPoint)
+    return;
+
+  //the BIOS call returns to rz: there the program starts
+  mpe3.pcexec = entryPoint;
+  mpe3.rz = entryPoint;
+  uint32 regs[4];
+  memcpy(regs, mpe3.regs, sizeof(regs));
+  memset(mpe3.regs, 0, sizeof(regs));
+  VidConfig(mpe3);
+  memcpy(mpe3.regs, regs, sizeof(regs));
+  PE_SetDiscImage(discImage);
+  mpe3.Go();
 }
 
 bool PlayerROM_IsPlayerRunning()

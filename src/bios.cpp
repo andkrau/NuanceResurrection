@@ -20,6 +20,7 @@
 #include "pe_loader.h"
 #include "PresentationEngine.h"
 #include "hal_n501.h"
+#include "player_rom.h"
 #include "timer.h"
 #include "video.h"
 
@@ -512,7 +513,7 @@ MediaWrite, //_MediaWrite (94)
 MediaIoctl, //_MediaIoctl (95)
 SpinWait, //_spinwait (96)
 UnimplementedCacheHandler, //_CacheConfigX (97)
-NullBiosHandler, //_LoadGame (98)
+PlayerROM_LoadGame, //_LoadGame (98)
 PE_Load, //_LoadPE (99)
 DMAWait, //_Dma_wait (100)
 DMADo, //_Dma_do (101)

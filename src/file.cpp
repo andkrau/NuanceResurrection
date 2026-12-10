@@ -8,6 +8,9 @@
 #include <share.h> // _SH_DENYNO
 #endif
 #include <cstdlib>
+#include <map>
+#include <string>
+#include <vector>
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -68,6 +71,8 @@ struct RomFile
   uint32 pos;
 };
 static RomFile romFiles[8];
+// Files of the disc in the player ("/udf/<path>"), read whole when they are first opened
+static std::map<std::string, std::vector<uint8>> discFiles;
 
 static RomFile* FindRomFile(const uint32 fd)
 {
@@ -75,12 +80,8 @@ static RomFile* FindRomFile(const uint32 fd)
   return (i < (uint32)_countof(romFiles) && romFiles[i].data) ? &romFiles[i] : nullptr;
 }
 
-static int32 OpenRomFile(const char* const name)
+static int32 OpenRomFile(const uint8* const data, const uint32 size)
 {
-  uint32 size;
-  const uint8* const data = PlayerROM_File(name, size);
-  if(!data)
-    return -1;
   for(uint32 i = 0; i < _countof(romFiles); i++)
     if(!romFiles[i].data)
     {
@@ -193,7 +194,25 @@ void FileOpen(MPE &mpe)
     char* pPath = (char*)nuonEnv.GetPointerToMemory(mpe.mpeIndex, path);
     if(!strncmp("/rom/",pPath,5))
     {
-      const int32 fd = OpenRomFile(pPath + 5);
+      uint32 size;
+      const uint8* const data = PlayerROM_File(pPath + 5, size);
+      const int32 fd = data ? OpenRomFile(data, size) : -1;
+      if(fd >= 0)
+      {
+        mpe.regs[0] = fd;
+        return;
+      }
+    }
+    else if(!strncmp("/udf/",pPath,5) && !PlayerROM_Disc().empty())
+    {
+      auto it = discFiles.find(pPath + 5);
+      if(it == discFiles.end())
+      {
+        std::vector<uint8> data;
+        if(PlayerROM_ReadDiscFile(pPath + 5, data))
+          it = discFiles.emplace(pPath + 5, std::move(data)).first;
+      }
+      const int32 fd = (it != discFiles.end()) ? OpenRomFile(it->second.data(), (uint32)it->second.size()) : -1;
       if(fd >= 0)
       {
         mpe.regs[0] = fd;

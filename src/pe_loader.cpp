@@ -1277,6 +1277,8 @@ void PE_Load(MPE &mpe)
 
   for(uint32 i = 0; i < HAL_ENTRIES; i++)
     PatchJumptable(HAL_JUMPTABLE_START + (i << 3), ROM_HAL_BASE + (i << 3));
+  if(PlayerROM_IsImage(file.c_str()))
+    HAL_InstallROMEntries(mpe3);
 
   //the program's audio buffer is not played while the PE is loaded
   savedAudio = { nuonEnv.nuonAudioPlaybackRate, nuonEnv.nuonAudioBufferSize, nuonEnv.nuonAudioChannelMode,

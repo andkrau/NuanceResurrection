@@ -3,6 +3,7 @@
 
 #include "basetypes.h"
 #include <string>
+#include <vector>
 
 class MPE;
 
@@ -19,6 +20,8 @@ class MPE;
 //
 // With the ROM configured, a video disc (VIDEO_TS, no NUON directory) starts the player instead
 // of a game: ResolveGameFile returns the ROM's path and LoadNuonRomFile boots the player from it.
+// So does a NUON enhanced movie: the player mounts the disc, finds NUON/nuon.run signed as an
+// enhanced movie, and starts it with the BIOS call LoadGame (PlayerROM_LoadGame).
 
 constexpr uint32 PLAYER_ROM_SIZE = 0x200000;
 constexpr uint32 PLAYER_ROM_DIRECTORY = 0x30000;
@@ -41,6 +44,11 @@ bool PlayerROM_IsPlayerRunning();
 // The disc in the player: a DVD image, or none ("")
 void PlayerROM_SetDisc(const std::string& image);
 const std::string& PlayerROM_Disc();
+// A file of the disc in the player by its path on the disc ("NUON/nuon.dat"), read whole;
+// false if there is no such file
+bool PlayerROM_ReadDiscFile(const char* path, std::vector<uint8>& data);
+// The BIOS call LoadGame(path): the player starts the program of a NUON disc
+void PlayerROM_LoadGame(MPE& mpe);
 // Back to game mode (emulator reset or another program loaded)
 void PlayerROM_Reset();
 

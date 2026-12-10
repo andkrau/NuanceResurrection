@@ -23,6 +23,11 @@ const char* HAL_EntryName(const uint32 offset);
 bool HAL_Call(MPE& mpe, const uint32 offset);
 // Emulator reset: settings back to the NVRAM contents
 void HAL_Reset();
+// Loads the HAL of the player firmware ROM and points the entries the model leaves to it at its
+// code: IRGETEXTCONTROLEVENT and IRGENERATEEXTCONTROLEVENT, which turn the remote's keys into the
+// control events of VM Labs' DVD navigator (the program of a NUON enhanced movie). They call the
+// other entries, the model's, through the jump table.
+void HAL_InstallROMEntries(MPE& mpe);
 // The player's IR remote: a keyboard key (Windows virtual key code) pressed or released. Numpad
 // 0-9 are the digits, Enter ENTER, Backspace RETURN, Space PLAY, Home TITLE MENU, M DISC MENU,
 // End STOP, Page Up/Down previous/next chapter, [ and ] fast reverse/forward, U SUBTITLE, L AUDIO,

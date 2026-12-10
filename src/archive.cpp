@@ -125,17 +125,26 @@ std::string ExtractIsoBootAndArmDataReads(const char* isoPath, const std::string
     if (reader.findFile(*f, lba, fsize)) { foundPath = *f; break; }
   }
 
-  if (!foundPath) {
-    // A video disc: the DVD player's firmware ROM, if one is configured, plays it
-    const std::string& rom = nuonEnv.playerROMFile;
-    const bool bVideo = reader.findFile("VIDEO_TS/VIDEO_TS.IFO", lba, fsize);
-    reader.close();
-    if (bVideo && !rom.empty() && PlayerROM_IsImage(rom.c_str())) {
+  // A video disc: the DVD player's firmware ROM, if one is configured, plays it. So does a NUON
+  // enhanced movie: its nuon.run is signed as one (byte 6 of the Bles header is 1, 0 for a game)
+  // and the player starts it once it has mounted the disc.
+  const std::string& rom = nuonEnv.playerROMFile;
+  if (!rom.empty() && reader.findFile("VIDEO_TS/VIDEO_TS.IFO", lba, fsize)) {
+    uint8_t bles[8] = {};
+    const bool bEnhanced = foundPath &&
+      (reader.readFileStart(foundPath, bles, sizeof(bles)) == sizeof(bles)) &&
+      (memcmp(bles, "Bles", 4) == 0) && (bles[6] == 1);
+    if ((!foundPath || bEnhanced) && PlayerROM_IsImage(rom.c_str())) {
+      reader.close();
       g_ISOPath   = isoPath;
       g_ISOPrefix = "VIDEO_TS";
       PlayerROM_SetDisc(isoPath);
       return rom;
     }
+  }
+
+  if (!foundPath) {
+    reader.close();
     return std::string();
   }
 
