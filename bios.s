@@ -1453,25 +1453,16 @@ mv_s r4, r0
 ;check for an exception
 
 ;call BIOS ReadRegister routine
-mv_s #addrof(excephalten), r1
-jsr $80000358, nop
-
-{
-mv_s r0, r2
-copy r4, r0
-}
-
-;call BIOS ReadRegister routine
 mv_s #addrof(excepsrc), r1
 jsr $80000358, nop
 
+;bit 0 is the halt instruction, the normal way to stop. If any other bit
+;is set, an exception caused the halt and MPEWait should return -1
+cmp #1, r0
 {
-and r1, r2
+bra gt, mpewait_epilogue, nop
 mv_s #-1, r0
 }
-;if (excepsrc & excephalten) is non-zero, an exception caused the
-;halt and MPEWait should return -1
-bra ne, mpewait_epilogue, nop
 
 ;no exception returned: return value in remote MPEs r0
 
@@ -1491,6 +1482,17 @@ nop
 st_s r29, rz
 rts
 add #$10, r31
+nop
+
+;not reached: keeps the code below at the addresses in Bios.h
+nop
+nop
+nop
+nop
+nop
+nop
+nop
+nop
 nop
 
 ;**********************************************************************
