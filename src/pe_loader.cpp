@@ -314,6 +314,10 @@ struct SpField
   std::vector<SpHighlight> highlights;
 } spField[2],          // top and bottom field as the PE sets them up
   spShown[2];          // the last complete ones
+// The PE sets up the SP DMA for every field it shows a subpicture in: a field it has stopped
+// setting up (a menu's buttons once the film plays) shows none
+constexpr uint32 SP_STALE_FIELDS = 4;
+uint32 spFieldsSinceSetup[2];
 std::vector<uint32> spPixels[2]; // composed OSD and SP, shown alternately
 uint32 spPixelsShown;
 bool bDisplayFrameKnown; // the PE image is the one PE_DISPLAY_FRAME belongs to
@@ -829,6 +833,7 @@ void SetDMACRegister(const uint32 command)
     if(channel == DMAC_SP)
     {
       spShown[&field - spField] = field;
+      spFieldsSinceSetup[&field - spField] = 0;
       field.bValid = true;
       field.address = ((dmacSpBase << 7) & ~0xFFU) | (((data >> 14) & 0xFU) << 4) | ((vdgRegs2[VDG2_SP_ADDRESS] >> 4) & 0xFU);
       field.hstart = vdgRegs2[VDG2_SP_HSTART];
@@ -988,10 +993,10 @@ void UpdateOsd()
   const uint32 base = dmacOsdBase << 7;
   const bool bOsd = (vdgCtrl1 & VDG_CTRL1_OSD_ENABLE) && base && width && height &&
     (width <= ALLOCATED_TEXTURE_WIDTH) && (height <= ALLOCATED_TEXTURE_HEIGHT);
-  if(!(vdgRegs2[VDG2_SP_CTRL] & VDG_SP_ENABLE))
-    for(uint32 i = 0; i < 2; i++)
+  for(uint32 i = 0; i < 2; i++)
+    if(!(vdgRegs2[VDG2_SP_CTRL] & VDG_SP_ENABLE) || (++spFieldsSinceSetup[i] > SP_STALE_FIELDS))
       spField[i].bValid = spShown[i].bValid = false;
-  else if(spShown[0].bValid || spShown[1].bValid)
+  if(spShown[0].bValid || spShown[1].bValid)
   {
     std::vector<uint32>& pixels = spPixels[spPixelsShown ^ 1];
     pixels.resize(SP_WIDTH * SP_HEIGHT);
@@ -1244,6 +1249,7 @@ void PE_Load(MPE &mpe)
     spField[i].bValid = spShown[i].bValid = false;
     spField[i].highlights.clear();
     spShown[i].highlights.clear();
+    spFieldsSinceSetup[i] = 0;
   }
   bDisplayTaken = false;
   displayField = ~0ull;
