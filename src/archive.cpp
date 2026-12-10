@@ -1,5 +1,7 @@
 #include "archive.h"
 #include "iso9660.h"
+#include "NuonEnvironment.h"
+#include "player_rom.h"
 
 #include <cstdio>
 #include <cstring>
@@ -36,6 +38,7 @@
 // MediaRead() reads runtime data files directly from the ISO via this
 extern std::string g_ISOPath;
 extern std::string g_ISOPrefix;
+extern NuonEnvironment nuonEnv;
 
 namespace {
 
@@ -120,6 +123,24 @@ std::string ExtractIsoBootAndArmDataReads(const char* isoPath, const std::string
   const char* foundPath = nullptr;
   for (const char* const* f = kIsoBootPaths; *f; f++) {
     if (reader.findFile(*f, lba, fsize)) { foundPath = *f; break; }
+  }
+
+  // A video disc: the DVD player's firmware ROM, if one is configured, plays it. So does a NUON
+  // enhanced movie: its nuon.run is signed as one (byte 6 of the Bles header is 1, 0 for a game)
+  // and the player starts it once it has mounted the disc.
+  const std::string& rom = nuonEnv.playerROMFile;
+  if (!rom.empty() && reader.findFile("VIDEO_TS/VIDEO_TS.IFO", lba, fsize)) {
+    uint8_t bles[8] = {};
+    const bool bEnhanced = foundPath &&
+      (reader.readFileStart(foundPath, bles, sizeof(bles)) == sizeof(bles)) &&
+      (memcmp(bles, "Bles", 4) == 0) && (bles[6] == 1);
+    if ((!foundPath || bEnhanced) && PlayerROM_IsImage(rom.c_str())) {
+      reader.close();
+      g_ISOPath   = isoPath;
+      g_ISOPrefix = "VIDEO_TS";
+      PlayerROM_SetDisc(isoPath);
+      return rom;
+    }
   }
 
   if (!foundPath) {
@@ -531,6 +552,7 @@ std::string ResolveGameFile(const char* inputPath)
 {
   if (!inputPath || !*inputPath) return std::string();
   const std::string input(inputPath);
+  PlayerROM_SetDisc(std::string()); // a video disc sets it again
 
   // CHD: decompress to a temp ISO with the vendored libchdr and then handle
   // the produced ISO exactly like a regular ISO input. Same code path on

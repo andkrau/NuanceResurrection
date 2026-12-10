@@ -9,6 +9,7 @@
 #include <GL/gl.h>
 #include "GLWindow.h"
 #include "NuanceMain.h"
+#include "hal_n501.h"
 #include "NuonEnvironment.h"
 #include "joystick.h"
 #include "video.h"
@@ -647,6 +648,7 @@ LRESULT CALLBACK GLWindow::GLWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
       break;
 
     case WM_KEYDOWN:
+      RemoteKey((int)wParam, true);
       if (window->inputManager) window->inputManager->keyDown(window->applyControllerState, (int16)wParam);
 
       if((int)wParam == VK_F1 || ((int)wParam == VK_ESCAPE && window->bFullScreen))
@@ -656,6 +658,7 @@ LRESULT CALLBACK GLWindow::GLWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
       break;
 
     case WM_KEYUP:
+      RemoteKey((int)wParam, false);
       if (window->inputManager) window->inputManager->keyUp(window->applyControllerState, (int16)wParam);
       break;
 

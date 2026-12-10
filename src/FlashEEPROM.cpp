@@ -1,5 +1,6 @@
 #include "basetypes.h"
 #include <cstdio>
+#include <cstring>
 #include "FlashEEPROM.h"
 
 void FlashEEPROM::WriteData(uint32 address, uint32 data1)
@@ -284,10 +285,11 @@ void FlashEEPROM::LoadFromFile(const char * const fileName)
       fileLength = DEFAULT_EEPROM_SIZE;
     }
 
+    uint8 * const contents = savedContents ? savedContents : eeprom;
     fseek(inFile,0,SEEK_SET);
     for(uint32 i = 0; i < fileLength; i++)
     {
-      eeprom[i] = (uint8)(fgetc(inFile));
+      contents[i] = (uint8)(fgetc(inFile));
     }
     fclose(inFile);
   }
@@ -320,13 +322,35 @@ void FlashEEPROM::SaveIfChanged()
 
 void FlashEEPROM::SaveToFile(const char * const fileName)
 {
+  const uint8 * const contents = savedContents ? savedContents : eeprom;
   FILE *outFile;
   if(fopen_s(&outFile,fileName,"wb") == 0)
   {
     for(uint32 i = 0; i < DEFAULT_EEPROM_SIZE; i++)
     {
-      fputc((int)(eeprom[i]),outFile);
+      fputc((int)(contents[i]),outFile);
     }
     fclose(outFile);
   }
+}
+
+void FlashEEPROM::ShowImage(const uint8 * const image)
+{
+  if(!savedContents)
+  {
+    savedContents = new uint8[DEFAULT_EEPROM_SIZE];
+    memcpy(savedContents, eeprom, DEFAULT_EEPROM_SIZE);
+  }
+  memcpy(eeprom, image, DEFAULT_EEPROM_SIZE);
+  Reset();
+}
+
+void FlashEEPROM::EndImage()
+{
+  if(!savedContents)
+    return;
+  memcpy(eeprom, savedContents, DEFAULT_EEPROM_SIZE);
+  delete[] savedContents;
+  savedContents = nullptr;
+  Reset();
 }

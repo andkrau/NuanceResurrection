@@ -528,6 +528,28 @@ long live_read(short *left, short *right, long max)
 }
 ```
 
+## DVD player mode
+
+With the firmware ROM of a NUON DVD player, the Samsung DVD-N501 (a 2 MB flash image you have to
+supply yourself), Nuance plays DVD-Video disc images: the player's own application draws its menus,
+its presentation engine decodes the MPEG-2 video, AC-3 audio and subpictures, and Nuance models the
+drive, the video hardware and the HAL below them. Name the ROM in nuance.cfg:
+
+```
+[PlayerROM]
+c:/nuon/dvd-n501.nic11
+```
+
+A disc image with a `VIDEO_TS` directory then starts the player instead of a game. The NUON enhanced
+movies (Buckaroo Banzai, Dr. Dolittle 2 and the other two) start the player too, and the player starts
+the movie's own NUON program with its menus, Viddies, Gamma Zooms and Scene Selection. Only discs
+without CSS encryption play. The controller drives the player's menus, and the keyboard works its IR
+remote. `nuance-cli --player-rom FILE` does the same without a window. The libretro core reads
+`[PlayerROM]` from the nuance.cfg next to its BIOS files.
+
+[docs/dvd-player.md](docs/dvd-player.md) has the keys, the movies' NUON features, and what was learned
+about the firmware and the hardware it drives.
+
 ## Known Issues
 
 ### Compiler issues
@@ -852,6 +874,9 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Add a spinner on controller 1, driven by the mouse's left and right movement (`Spinner`, `SpinnerScale` and `SpinnerInvert` in nuance.cfg, see Spinner); Tempest 3000 can be played with a mouse or a USB spinner
 - Emulate the MPEG decode hardware (MPE2's bitstream decoder, MPE1's VLD DMA, motion compensation and the MPEG frame display), so Iron Soldier 3 plays its movies
 - Add `PresentationEngine` option to nuance.cfg: a presentation engine image, supplied by the user, that runs when a program calls `LoadPE`; Freefall 3050 plays its intro and story clips with it
+- Add DVD player mode: with a NUON DVD player's firmware ROM (`[PlayerROM]` in nuance.cfg, supplied by the user), DVD-Video disc images play in the player's own application, with subpictures, menu highlights, letterbox and pan-scan, and the keyboard as its IR remote (see DVD player mode)
+- DVD player mode: the NUON enhanced movies start their own NUON program (`LoadGame`), so Buckaroo Banzai's and Dr. Dolittle 2's NUON features work
+- nuance-cli: add `--player-rom FILE`
 - Implement system timer 2 (`TimerInit(2, rate)` and its interrupt); Iron Soldier 3's levels hung on a black screen without it
 - Recompile a packet whose compiled code was dropped from the native code cache, instead of interpreting it until the next full flush
 - Fix The Next Tetris' audio skipping and crashes: the memory manager now records a block allocated above all existing ones (MemFree could not find it), and the program's interrupt handlers, comm receive handlers and async media callbacks now run on their own stack, so they no longer overwrite registers that compiled code keeps below r31

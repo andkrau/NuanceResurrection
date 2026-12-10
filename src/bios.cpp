@@ -19,6 +19,8 @@
 #include "NuonMemoryMap.h"
 #include "pe_loader.h"
 #include "PresentationEngine.h"
+#include "hal_n501.h"
+#include "player_rom.h"
 #include "timer.h"
 #include "video.h"
 
@@ -229,6 +231,14 @@ void BiosResume(MPE &mpe)
   ResetMPEFlags(mpe);
   *((uint32 *)nuonEnv.GetPointerToMemory(mpe.mpeIndex,NUM_INSTALLED_COMMRECV_HANDLERS_ADDRESS)) = 0;
   PE_Unload();
+}
+
+//FindName(directory, index, name buffer, buffer size, &type): the index-th entry of a directory,
+//-1 after the last. The DVD player looks for "app" entries in the root directory; Nuance's file
+//system has no directories to list.
+void FindName(MPE &mpe)
+{
+  mpe.regs[0] = (uint32)-1;
 }
 
 void WillNotImplement(MPE &mpe)
@@ -503,7 +513,7 @@ MediaWrite, //_MediaWrite (94)
 MediaIoctl, //_MediaIoctl (95)
 SpinWait, //_spinwait (96)
 UnimplementedCacheHandler, //_CacheConfigX (97)
-NullBiosHandler, //_LoadGame (98)
+PlayerROM_LoadGame, //_LoadGame (98)
 PE_Load, //_LoadPE (99)
 DMAWait, //_Dma_wait (100)
 DMADo, //_Dma_do (101)
@@ -526,7 +536,7 @@ NullBiosHandler, //_SecureForPE (117)
 NullBiosHandler, //_StartImageValid (118)
 NullBiosHandler, //_SetStartImage (119)
 NullBiosHandler, //_GetStartImage (120)
-NullBiosHandler, //_FindName (121)
+FindName, //_FindName (121)
 DeviceDetect, //_DeviceDetect (122)
 MPERunThread, //_MPERunThread (123)
 NullBiosHandler, //_BiosIRMask (124)
@@ -542,18 +552,18 @@ NullBiosHandler, //_ReadMemDev (133)
 NullBiosHandler, //_AttachFsDevice (134)
 NullBiosHandler, //_DiskEject (135)
 NullBiosHandler, //_DiskRetract (136)
-NullBiosHandler, //_GetSystemSettingsB (137)
-NullBiosHandler, //_GetSystemSetting (138)
-NullBiosHandler, //_SetSystemSetting (139)
-NullBiosHandler, //_GetSystemSettingLength (140)
-NullBiosHandler, //_LoadSystemSettings (141)
-NullBiosHandler, //_StoreSystemSetting (142)
+GetSystemSettingsB, //_GetSystemSettingsB (137)
+GetSystemSetting, //_GetSystemSetting (138)
+SetSystemSetting, //_SetSystemSetting (139)
+GetSystemSettingLength, //_GetSystemSettingLength (140)
+LoadSystemSettings, //_LoadSystemSettings (141)
+StoreSystemSettings, //_StoreSystemSetting (142)
 NullBiosHandler, //_mount (143)
 MPEStatus, //_MPEStatus (144)
 KPrintf, //_kprintf (145)
 NullBiosHandler, //_ControllerPollRate (146)
 WillNotImplement, //_VidSetOutputType (147)
-NullBiosHandler, //_LoadDefaultSystemSettings (148)
+LoadDefaultSystemSettings, //_LoadDefaultSystemSettings (148)
 SetISRExitHook, //_SetISRExitHook (149)
 NullBiosHandler //_CompatibilityMode (150)
 //!! 151 is abused(!) for MediaCallbackReturnShim, see MEDIA_CB_SHIM_INDEX

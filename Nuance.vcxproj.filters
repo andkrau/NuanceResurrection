@@ -222,7 +222,13 @@
     <ClCompile Include="src\PerformanceTimer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\hal_n501.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\pe_loader.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\player_rom.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\PresentationEngine.cpp">
@@ -521,7 +527,13 @@
     <ClInclude Include="src\bdma_type8.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\hal_n501.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\pe_loader.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\player_rom.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\PresentationEngine.h">

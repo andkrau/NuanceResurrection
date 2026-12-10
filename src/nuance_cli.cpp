@@ -104,6 +104,7 @@ struct Options
   std::string script;
   std::string outDir = ".";
   std::string biosDir;
+  std::string playerRom;
   std::string kprintfFile;
   std::string reportFile;
   uint64 frames = 600;
@@ -175,6 +176,7 @@ static void Usage()
     "  --kprintf FILE      kprintf output goes there, default stderr\n"
     "  --bios-dir DIR      where bios.cof, minibios.cof, minibiosX.cof and nuance.cfg are,\n"
     "                      default: next to this executable\n"
+    "  --player-rom FILE   a DVD player's firmware ROM, as [PlayerROM] in nuance.cfg (DVD-Video discs)\n"
     "exit codes: 0 ran all frames, 2 load failed, 3 all MPEs halted, 4 breakpoint, 5 timeout, 6 bad script\n");
 }
 
@@ -203,6 +205,7 @@ static bool ParseArgs(int argc, char *argv[], Options &opt)
     else if (a == "--dump-mem") { if (!(v = next("ADDR:LEN:FILE"))) return false; opt.dumpMem.push_back(v); }
     else if (a == "--kprintf") { if (!(v = next("a file"))) return false; opt.kprintfFile = v; }
     else if (a == "--bios-dir") { if (!(v = next("a directory"))) return false; opt.biosDir = v; }
+    else if (a == "--player-rom") { if (!(v = next("a file"))) return false; opt.playerRom = v; }
     else if (a == "-h" || a == "--help") return false;
     else if (!a.empty() && a[0] == '-') { fprintf(stderr, "unknown option %s\n", a.c_str()); return false; }
     else if (opt.game.empty()) opt.game = a;
@@ -466,6 +469,7 @@ int main(int argc, char *argv[])
   opt.outDir = Absolute(opt.outDir);
   opt.reportFile = Absolute(opt.reportFile);
   opt.kprintfFile = Absolute(opt.kprintfFile);
+  opt.playerRom = Absolute(opt.playerRom);
   for (auto &d : opt.dumpMem)
   {
     const size_t c = d.rfind(':');
@@ -493,6 +497,8 @@ int main(int argc, char *argv[])
     fprintf(stderr, "no offscreen GL: running without screenshots\n");
 
   nuonEnv.Init();
+  if (!opt.playerRom.empty())
+    nuonEnv.playerROMFile = opt.playerRom;
   nuonEnv.compilerOptions.bAllowCompile = opt.jit && nuonEnv.compilerOptions.bAllowCompile;
   nuonEnv.bUseCRTshader = opt.crt;
   FILE *kprintfOut = nullptr;

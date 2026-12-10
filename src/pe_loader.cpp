@@ -1,10 +1,12 @@
 #include "basetypes.h"
 #include <cstdio>
+#include <algorithm>
 #include <cstdlib>
 #include <cstdarg>
 #include <cctype>
 #include <cstring>
 #include <string>
+#include <vector>
 #include "pe_loader.h"
 #include "archive.h"
 #include "Bios.h"
@@ -13,10 +15,26 @@
 #include "mpe.h"
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
+#include "player_rom.h"
+#include "hal_n501.h"
+
+// Disc images can be larger than 2 GB
+#if defined(_MSC_VER)
+#define DISC_FOPEN fopen
+#define DISC_FSEEK(f, off, w) _fseeki64(f, (__int64)(off), w)
+#elif defined(__i386__) || defined(_M_IX86)
+#define DISC_FOPEN fopen64
+#define DISC_FSEEK(f, off, w) fseeko64(f, (off64_t)(off), w)
+#else
+#define DISC_FOPEN fopen
+#define DISC_FSEEK(f, off, w) fseeko(f, (off_t)(off), w)
+#endif
 #include "PresentationEngine.h"
 #include "audio.h"
 #include "timer.h"
 #include "video.h"
+
+extern uint32 vdgCLUT[];
 
 extern NuonEnvironment nuonEnv;
 extern std::string g_ISOPath; // disc image (2048 byte sectors) the program was loaded from
@@ -170,6 +188,8 @@ bool bVidVintNew;      // vidVint written since the last video interrupt
 // describe, so the frame shown is read from the PE's display state instead: the address of the
 // luma map at PE_DISPLAY_FRAME, in the PE image whose code reads it from there (checked at
 // PE_DISPLAY_FRAME_CODE). The chroma map follows the luma map.
+// With another PE image (the DVD-N501's PE 1.3.51), the frame is the one the DMA controller
+// fetches: its register 0 for the main channel (DMAC_BASE below).
 constexpr uint32 VDG_MODE2 = 0x40000000;
 constexpr uint32 VDG2_CTRL1 = 0x01;
 constexpr uint32 VDG2_PIX_VSTART = 0x13;
@@ -188,6 +208,119 @@ uint32 vdgCtrl1;
 uint32 vdgPixVstart;
 uint32 vdgPixVend;
 uint32 vdgPixPlen;
+
+// On-screen display (OSD) channel, which a DVD player's menus use. vidCtrl1 bit 15 enables it,
+// bits 8-12 hold its display mode (0: 4-bit CLUT, 9: 8-bit CLUT, 1 and 2: 16-bit), as the BIOS's
+// VidConfig sets them. Its horizontal start and end (in quarter pixels) and vertical start and
+// end (lines per field) are VDG registers too.
+constexpr uint32 VDG2_OSD_HSTART = 0x0F;
+constexpr uint32 VDG2_OSD_HEND = 0x10;
+constexpr uint32 VDG2_OSD_VSTART = 0x15;
+constexpr uint32 VDG2_OSD_VEND = 0x16;
+constexpr uint32 VDG_CTRL1_OSD_ENABLE = 0x8000;
+constexpr uint32 VDG_OSD_MODE_4BIT = 0;
+constexpr uint32 VDG_OSD_MODE_8BIT = 9;
+uint32 vdgOsdHstart;
+uint32 vdgOsdHend;
+uint32 vdgOsdVstart;
+uint32 vdgOsdVend;
+
+// The DMA controller ($47) fetches the display channels' pixels. Long words with bits 30 and 31
+// clear write its registers: bits 28-29 select the channel (0 main, 1 OSD, 2 the DVD
+// subpicture, 3 its highlight), bits 24-27 the register, bits 0-23 the data. Register 0 is the
+// channel's base address in units of 128 bytes; register 2 is the main channel's second base
+// (the chroma map of an MPEG frame).
+constexpr uint32 DMAC_MAIN = 0;
+constexpr uint32 DMAC_OSD = 1;
+constexpr uint32 DMAC_SP = 2;
+constexpr uint32 DMAC_HIGHLIGHT = 3;
+constexpr uint32 DMAC_BASE = 0;
+constexpr uint32 DMAC_BASE2 = 2;
+constexpr uint32 DMAC_OFFSET = 0xB;
+// Main channel register $D: lines of the frame fetched for each line shown, in units of 1/$4000
+// (bit 0 is a flag). A 16:9 picture letterboxed on a 4:3 display shows a 480 line frame in 360
+// lines ($5555), which the PE gets by moving the fetch on line by line (registers 8, 9, $A, $C)
+// in a window of 180 lines a field (VDG $13-$14).
+constexpr uint32 DMAC_STEP = 0xD;
+constexpr uint32 DMAC_STEP_ONE = 0x4000;
+// Main channel register 8 bits 0-9: the frame's line length in units of 16 bytes (45, 720 pixels).
+// Register $B: bits 0-13 the pixels fetched from each line in pairs, bits 14-17 the column the
+// fetch starts at in units of 8 (pan-scan and zoom show part of the frame's width; the VDG's
+// $02 scales it across the display: frame columns for each column shown, in 1/$800).
+constexpr uint32 DMAC_LINE = 8;
+constexpr uint32 DMAC_FETCH = 0xB;
+constexpr uint32 VDG2_MAIN_HSTEP = 0x02;
+// First line of a field the full display shows
+constexpr uint32 VDG_FIRST_LINE = 0x17;
+// The full display's first column, in quarter pixels, as the main channel's (VDG $0D), OSD's and
+// subpicture's are given
+constexpr uint32 VDG_FIRST_COLUMN = 0x21F;
+uint32 dmacMainBase;
+uint32 dmacMainBase2;
+uint32 dmacMainStep;
+uint32 dmacMainLine;
+uint32 dmacMainFetch;
+uint32 dmacOsdBase;
+uint32 dmacSpBase;
+uint32 dmacHighlightBase;
+
+// DVD subpicture (SP). The VDG decodes a subpicture's run-length coded pixels itself (DVD
+// subpicture format, 2 bits a pixel), fetched by DMA channel 2 from the PE's SP track buffer.
+// In each field the PE sets the field's first line of data and the display area; the address is
+// split over DMA channel 2's base (bits 8-31), its register $B bits 14-17 (address bits 4-7) and
+// VDG register $2E bits 4-7 (address bits 0-3). The SP's colours and contrasts select from CLUT
+// entries $F0-$FF (the program chain's palette) and their opacity. A menu button's highlight is
+// a band of lines (VDG $34-$35) in which a highlight entry from DMA channel 3 (address bits 4-7 in
+// its register $B, bits 0-3 in VDG $2E bits 9-12) gives other colours and contrasts from one x
+// to another: first x, colours, contrasts, x after the last, 16 bits each. VDG $33 counts its long
+// words. The PE writes the band's registers at the band's first line, so each field's bands are
+// kept as they arrive, and a field is shown once the PE starts the next field of its parity.
+// Vertical ends are the line after the last; the horizontal end is 1 quarter pixel after the
+// last pixel's start.
+constexpr uint32 VDG2_SP_CTRL = 0x04;       // bit 18: subpicture on
+constexpr uint32 VDG_SP_ENABLE = 0x40000;
+constexpr uint32 VDG2_MAIN_HSTART = 0x0D;
+constexpr uint32 VDG2_SP_ADDRESS = 0x2E;
+constexpr uint32 VDG2_SP_HSTART = 0x2F;     // quarter pixels, as the main channel's
+constexpr uint32 VDG2_SP_HEND = 0x30;
+constexpr uint32 VDG2_SP_VSTART = 0x31;     // lines of a field
+constexpr uint32 VDG2_SP_VEND = 0x32;      // line after the last
+constexpr uint32 VDG2_HL_LONGS = 0x33;
+constexpr uint32 VDG2_HL_VSTART = 0x34;
+constexpr uint32 VDG2_HL_VEND = 0x35;      // line after the last
+constexpr uint32 VDG2_SP_COLOR = 0x36;      // colour of pixel values 3, 2, 1, 0 (4 bits each)
+constexpr uint32 VDG2_SP_CONTRAST = 0x37;   // their contrast, 0 transparent to 15 opaque
+constexpr uint32 SP_CLUT_FIRST = 0xF0;
+constexpr uint32 SP_BUFFER_SIZE = 0xD000;   // the PE's SP track buffers (the largest SP unit fits)
+constexpr uint32 SP_WIDTH = 720;
+constexpr uint32 SP_HEIGHT = 480;
+uint32 vdgRegs2[64];   // mode 2 registers as written
+struct SpHighlight
+{
+  uint32 vstart, vend;
+  uint32 entries;
+  uint16 entry[4][4]; // first x, colours, contrasts (as VDG $36 and $37), x after the last
+};
+constexpr uint32 HL_FIRST_X = 0;
+constexpr uint32 HL_COLOR = 1;
+constexpr uint32 HL_CONTRAST = 2;
+constexpr uint32 HL_END_X = 3;
+struct SpField
+{
+  bool bValid;
+  uint32 address;      // first line's data
+  uint32 hstart, hend, vstart, vend;
+  uint32 color, contrast;
+  std::vector<SpHighlight> highlights;
+} spField[2],          // top and bottom field as the PE sets them up
+  spShown[2];          // the last complete ones
+// The PE sets up the SP DMA for every field it shows a subpicture in: a field it has stopped
+// setting up (a menu's buttons once the film plays) shows none. Counted in PE fields, as display
+// refreshes on host time can come more often than the PE's fields.
+constexpr uint32 SP_STALE_FIELDS = 4;
+uint32 spFieldsSinceSetup[2];
+std::vector<uint32> spPixels[2]; // composed OSD and SP, shown alternately
+uint32 spPixelsShown;
 bool bDisplayFrameKnown; // the PE image is the one PE_DISPLAY_FRAME belongs to
 bool bDisplayTaken;      // the PE has enabled the main display: it drives the display from then on
 uint64 displayField;     // field of the last display update
@@ -206,6 +339,8 @@ constexpr uint32 COMM_ID_CDI = 0x4A;
 constexpr uint32 CDI_QUERY = 0x80;
 constexpr uint32 CDI_CONFIG = 0x90;
 constexpr uint32 CDI_REGISTER = 0xA0;
+constexpr uint32 CDI_COMMAND = 3;               // register
+constexpr uint32 CDI_COMMAND_READ_CPR_MAI = 6;  // command
 constexpr uint32 CDI_STATUS_TOP_BYTE = 0x20; // first long word of a sector
 uint32 cdiConfig;
 uint32 cdiRegister[16];
@@ -233,9 +368,13 @@ constexpr uint32 SECTOR_HEADER_SIZE = 12;
 constexpr uint32 RAW_SECTOR_SIZE = SECTOR_HEADER_SIZE + SECTOR_SIZE + 4;
 constexpr uint64 DRIVE_BYTES_PER_SECOND = 2 * 1385000; // twice DVD speed
 std::string discFile;
+uint32 discFirstSector = PE_DISC_FILE_SECTOR; // disc sector of the file's first sector
+uint32 discSectors;   // sectors in the file, for the physical format information
+bool bDiscImage;      // the file is a whole disc: the lead-in has the control data zone
 FILE* disc;
 bool bReading;
 uint32 readSector;     // sector being sent
+uint32 readFirst;      // sector the read started at
 uint32 readOffset;     // bytes of it already sent
 uint64 readStart;      // PE time at which reading started
 // CD drive (HAL $6320, used without the PE by programs that decode CD data on an MPE themselves):
@@ -259,6 +398,8 @@ FILE* cdImage;         // the disc image (2048 byte sectors) the CD data comes f
 uint8 sector[CD_RAW_SECTOR_SIZE];
 uint64 readDue;        // packets due by the last PE time update
 uint64 readSent;       // packets sent since reading started
+uint32 readRemaining;  // sectors the CDI still takes, or 0 for no limit
+bool bReadLimited;     // the CDI stops after a number of sectors
 
 void StopReading()
 {
@@ -380,31 +521,66 @@ bool ReadCDSector()
   return true;
 }
 
-void StartReading(const uint32 lba)
+void StartReading(const uint32 lba, const uint32 sectors = 0)
 {
   if(!disc && !discFile.empty())
-    disc = fopen(discFile.c_str(), "rb");
+    disc = DISC_FOPEN(discFile.c_str(), "rb");
   bReading = (disc != nullptr);
+  bReadLimited = (sectors != 0);
+  readRemaining = sectors;
   readSector = lba;
+  readFirst = lba;
   readOffset = 0;
   readStart = PETime();
   readDue = 0;
   readSent = 0;
 }
 
+// DVD lead-in: the control data zone, 192 ECC blocks of 16 sectors from sector $2F200. The first
+// sector of each block holds the physical format information (ECMA-267): DVD-ROM version 1,
+// 120 mm, one embossed layer, and the data area from $30000 to the end of the disc image.
+constexpr uint32 CONTROL_DATA_ZONE = 0x2F200;
+constexpr uint32 CONTROL_DATA_ZONE_SECTORS = 192 * 16;
+constexpr uint32 DVD_DATA_AREA = 0x30000;
+constexpr uint8 SECTOR_ID_LEAD_IN = 0x04; // zone type in the sector information byte
+
+void PutPhysicalFormat(uint8* const p)
+{
+  memset(p, 0, SECTOR_SIZE);
+  p[0] = 0x01; // book type DVD-ROM, part version 1
+  p[1] = 0x02; // 120 mm, maximum rate 10.08 Mbit/s
+  p[2] = 0x01; // one layer, parallel track path, embossed
+  const uint32 end = DVD_DATA_AREA + (discSectors ? discSectors - 1 : 0);
+  p[5] = (uint8)(DVD_DATA_AREA >> 16);
+  p[9] = (uint8)(end >> 16);
+  p[10] = (uint8)(end >> 8);
+  p[11] = (uint8)end;
+}
+
 bool ReadSector()
 {
-  if(readSector < PE_DISC_FILE_SECTOR)
-    memset(&sector[SECTOR_HEADER_SIZE], 0, SECTOR_SIZE); // before the file: no MPEG data
+  uint8 sectorInfo = 0;
+  if(readSector < discFirstSector)
+  {
+    //before the file: no MPEG data, or a disc image's lead-in
+    memset(&sector[SECTOR_HEADER_SIZE], 0, SECTOR_SIZE);
+    if(bDiscImage && (readSector < DVD_DATA_AREA))
+    {
+      sectorInfo = SECTOR_ID_LEAD_IN;
+      if((readSector >= CONTROL_DATA_ZONE) && (readSector < CONTROL_DATA_ZONE + CONTROL_DATA_ZONE_SECTORS) && !((readSector - CONTROL_DATA_ZONE) & 15))
+        PutPhysicalFormat(&sector[SECTOR_HEADER_SIZE]);
+    }
+  }
   else
   {
-    if(fseek(disc, (long)(readSector - PE_DISC_FILE_SECTOR) * (long)SECTOR_SIZE, SEEK_SET) != 0)
+    if(DISC_FSEEK(disc, (uint64)(readSector - discFirstSector) * SECTOR_SIZE, SEEK_SET) != 0)
       return false;
     if(fread(&sector[SECTOR_HEADER_SIZE], 1, SECTOR_SIZE, disc) != SECTOR_SIZE)
       return false;
   }
   const uint32 id = readSector & 0xFFFFFFU;
   memset(sector, 0, SECTOR_HEADER_SIZE);
+  sector[0] = sectorInfo;
   sector[1] = (uint8)(id >> 16);
   sector[2] = (uint8)(id >> 8);
   sector[3] = (uint8)id;
@@ -488,6 +664,8 @@ void PumpDisc(const bool bRefresh)
   {
     readOffset = 0;
     readSector++;
+    if(bReadLimited && (--readRemaining == 0))
+      StopReading();
   }
 }
 
@@ -499,6 +677,14 @@ uint8* SystemRAM(const uint32 address)
 uint8* MPE3Local(const uint32 address)
 {
   return (uint8*)nuonEnv.GetPointerToMemory(3, address, false);
+}
+
+// size bytes of main bus memory at address, or nullptr outside it
+const uint8* MainBus(const uint32 address, const uint32 size)
+{
+  if(address < MAIN_BUS_BASE || address - MAIN_BUS_BASE > MAIN_BUS_SIZE - size)
+    return nullptr;
+  return &nuonEnv.mainBusDRAM[address - MAIN_BUS_BASE];
 }
 
 uint32 Read32(const uint32 address)
@@ -600,8 +786,18 @@ void SetVideoInterruptLine(const uint32 line)
 
 void SetVDGRegister(const uint32 reg, const uint32 data, const bool bMode2)
 {
+  if(bMode2)
+    vdgRegs2[reg & 0x3FU] = data;
   if(bMode2 && (reg == VDG2_CTRL1))
     vdgCtrl1 = data;
+  else if(bMode2 && (reg == VDG2_OSD_HSTART))
+    vdgOsdHstart = data;
+  else if(bMode2 && (reg == VDG2_OSD_HEND))
+    vdgOsdHend = data;
+  else if(bMode2 && (reg == VDG2_OSD_VSTART))
+    vdgOsdVstart = data;
+  else if(bMode2 && (reg == VDG2_OSD_VEND))
+    vdgOsdVend = data;
   else if(bMode2 ? (reg == VDG2_PIX_VSTART) : (reg == VDG_PIX_VSTART))
     vdgPixVstart = data;
   else if(bMode2 ? (reg == VDG2_PIX_VEND) : (reg == VDG_PIX_VEND))
@@ -610,12 +806,217 @@ void SetVDGRegister(const uint32 reg, const uint32 data, const bool bMode2)
     vdgPixPlen = data;
 }
 
-//once per field: the main channel shows the frame the PE displays
+void SetDMACRegister(const uint32 command)
+{
+  const uint32 channel = (command >> 28) & 3U;
+  const uint32 reg = (command >> 24) & 0xFU;
+  const uint32 data = command & 0xFFFFFFU;
+  if(channel == DMAC_MAIN && reg == DMAC_BASE)
+    dmacMainBase = data;
+  else if(channel == DMAC_MAIN && reg == DMAC_BASE2)
+    dmacMainBase2 = data;
+  else if(channel == DMAC_MAIN && reg == DMAC_STEP)
+    dmacMainStep = data;
+  else if(channel == DMAC_MAIN && reg == DMAC_LINE)
+    dmacMainLine = data;
+  else if(channel == DMAC_MAIN && reg == DMAC_FETCH)
+    dmacMainFetch = data;
+  else if(channel == DMAC_OSD && reg == DMAC_BASE)
+    dmacOsdBase = data;
+  else if(channel == DMAC_SP && reg == DMAC_BASE)
+    dmacSpBase = data;
+  else if(channel == DMAC_HIGHLIGHT && reg == DMAC_BASE)
+    dmacHighlightBase = data;
+  else if((channel == DMAC_SP || channel == DMAC_HIGHLIGHT) && reg == DMAC_OFFSET)
+  {
+    //the last of the PE's writes for the field's SP, or for a highlight band
+    SpField& field = spField[((videoLine % VIDEO_LINES) >= (VIDEO_LINES >> 1)) ? 1 : 0];
+    if(channel == DMAC_SP)
+    {
+      spShown[&field - spField] = field;
+      spFieldsSinceSetup[&field - spField] = 0;
+      field.bValid = true;
+      field.address = ((dmacSpBase << 7) & ~0xFFU) | (((data >> 14) & 0xFU) << 4) | ((vdgRegs2[VDG2_SP_ADDRESS] >> 4) & 0xFU);
+      field.hstart = vdgRegs2[VDG2_SP_HSTART];
+      field.hend = vdgRegs2[VDG2_SP_HEND];
+      field.vstart = vdgRegs2[VDG2_SP_VSTART];
+      field.vend = vdgRegs2[VDG2_SP_VEND];
+      field.color = vdgRegs2[VDG2_SP_COLOR];
+      field.contrast = vdgRegs2[VDG2_SP_CONTRAST];
+      field.highlights.clear();
+    }
+    else
+    {
+      const uint32 address = ((dmacHighlightBase << 7) & ~0xFFU) | (((data >> 14) & 0xFU) << 4) | ((vdgRegs2[VDG2_SP_ADDRESS] >> 9) & 0xFU);
+      SpHighlight hl;
+      hl.vstart = vdgRegs2[VDG2_HL_VSTART];
+      hl.vend = vdgRegs2[VDG2_HL_VEND];
+      hl.entries = (std::min)(vdgRegs2[VDG2_HL_LONGS] >> 1, 4U);
+      const uint8* const p = MainBus(address, hl.entries * 8);
+      if(!p)
+        hl.entries = 0;
+      for(uint32 i = 0; i < hl.entries; i++)
+        for(uint32 j = 0; j < 4; j++)
+          hl.entry[i][j] = (uint16)((p[i * 8 + j * 2] << 8) | p[i * 8 + j * 2 + 1]);
+      if(hl.entries && (hl.vend > hl.vstart) && (field.highlights.size() < 16))
+        field.highlights.push_back(hl);
+    }
+  }
+}
+
+// Draws a field's subpicture into pixels (SP_WIDTH x SP_HEIGHT NUON 32-bit pixels), below what is
+// there already.
+void DrawSpField(const SpField& field, const uint32 bottom, uint32* const pixels)
+{
+  const uint32 mainHstart = VDG_FIRST_COLUMN;
+  if(!field.bValid || (field.hstart < mainHstart) || (field.hend <= field.hstart) || (field.vstart < VDG_FIRST_LINE) || (field.vend < field.vstart))
+    return;
+  const uint8* const data = MainBus(field.address, 4);
+  if(!data)
+    return;
+  const uint32 maxNibbles = (std::min)(SP_BUFFER_SIZE, MAIN_BUS_BASE + MAIN_BUS_SIZE - field.address) << 1;
+
+  const uint32 x0 = (field.hstart - mainHstart) >> 2;
+  const uint32 width = ((field.hend - field.hstart - 1) >> 2) + 1;
+  uint32 nibble = 0;
+  for(uint32 line = field.vstart; line < field.vend; line++)
+  {
+    const uint32 y = ((line - VDG_FIRST_LINE) << 1) + bottom;
+    if(y >= SP_HEIGHT || nibble >= maxNibbles)
+      return;
+
+    //colours and contrasts at each x on this line
+    const SpHighlight* hl = nullptr;
+    for(const SpHighlight& h : field.highlights)
+      if(line >= h.vstart && line < h.vend)
+        hl = &h;
+
+    uint32* const row = pixels + y * SP_WIDTH;
+    uint32 x = 0;
+    while(x < width)
+    {
+      //run lengths: 1 to 3 (1 nibble), 4 to 15 (2), 16 to 63 (3), 64 to 255 (4); 0 to the
+      //end of the line
+      uint32 code = 0;
+      uint32 digits = 0;
+      do
+      {
+        if(nibble >= maxNibbles)
+          return;
+        code = (code << 4) | ((data[nibble >> 1] >> ((nibble & 1) ? 0 : 4)) & 0xFU);
+        nibble++;
+        digits++;
+      } while(digits < 4 && code < (1U << (2 * digits)));
+      uint32 run = code >> 2;
+      if(run == 0)
+        run = width - x;
+      run = (std::min)(run, width - x);
+      const uint32 value = code & 3;
+      for(uint32 i = 0; i < run; i++, x++)
+      {
+        const uint32 sx = x0 + x;
+        if(sx >= SP_WIDTH)
+          continue;
+        uint32 color = field.color;
+        uint32 contrast = field.contrast;
+        if(hl)
+          for(uint32 e = 0; e < hl->entries; e++)
+            if(sx >= hl->entry[e][HL_FIRST_X] && sx < hl->entry[e][HL_END_X])
+            {
+              contrast = hl->entry[e][HL_CONTRAST];
+              color = hl->entry[e][HL_COLOR];
+            }
+        const uint32 k = (contrast >> (value << 2)) & 0xFU;
+        if(k == 0 || row[sx])
+          continue;
+        //CLUT entries hold Y, Cr, Cb, A in memory order, as a 32-bit pixel; A is transparency
+        uint8* const pixel = (uint8*)&row[sx];
+        memcpy(pixel, &vdgCLUT[SP_CLUT_FIRST + ((color >> (value << 2)) & 0xFU)], 3);
+        pixel[3] = (uint8)(255 - (((k + 1) * 255) >> 4));
+      }
+    }
+    //lines start on a byte
+    nibble = (nibble + 1) & ~1U;
+  }
+}
+
+// Composes the OSD (4-bit or 8-bit CLUT pixels) and the subpicture below it; false if the OSD
+// cannot be drawn this way.
+bool ComposeSp(const uint32 osdBase, const uint32 osdWidth, const uint32 osdHeight, const uint32 osdPixType, uint32* const pixels)
+{
+  memset(pixels, 0, SP_WIDTH * SP_HEIGHT * sizeof(uint32));
+  if(osdBase)
+  {
+    if(osdPixType != 1 && osdPixType != 3)
+      return false;
+    const uint32 bytes = (osdPixType == 1) ? ((osdWidth + 1) >> 1) : osdWidth;
+    const uint8* const osd = MainBus(osdBase, bytes * osdHeight);
+    if(!osd)
+      return false;
+    const uint32 x0 = (vdgOsdHstart > VDG_FIRST_COLUMN) ? ((vdgOsdHstart - VDG_FIRST_COLUMN) >> 2) : 0;
+    const uint32 y0 = (vdgOsdVstart > VDG_FIRST_LINE) ? ((vdgOsdVstart - VDG_FIRST_LINE) << 1) : 0;
+    for(uint32 y = 0; y < osdHeight && y0 + y < SP_HEIGHT; y++)
+      for(uint32 x = 0; x < osdWidth && x0 + x < SP_WIDTH; x++)
+      {
+        const uint8 b = osd[y * bytes + ((osdPixType == 1) ? (x >> 1) : x)];
+        const uint32 index = (osdPixType == 1) ? ((x & 1) ? (b & 0xFU) : (b >> 4)) : b;
+        //Y, Cr, Cb of 0 is transparent
+        const uint32 c = vdgCLUT[index];
+        uint8 ycrcb[4];
+        memcpy(ycrcb, &c, 4);
+        if(ycrcb[0] | ycrcb[1] | ycrcb[2])
+          pixels[(y0 + y) * SP_WIDTH + x0 + x] = c;
+      }
+  }
+  DrawSpField(spShown[0], 0, pixels);
+  DrawSpField(spShown[1], 1, pixels);
+  return true;
+}
+
+//the OSD channel the PE has set up, or none
+void UpdateOsd()
+{
+  uint32 pixType = 0;
+  switch((vdgCtrl1 >> 8) & 0x1FU)
+  {
+    case VDG_OSD_MODE_4BIT:
+      pixType = 1;
+      break;
+    case VDG_OSD_MODE_8BIT:
+      pixType = 3;
+      break;
+    default:
+      pixType = 2;
+      break;
+  }
+  const uint32 width = (vdgOsdHend > vdgOsdHstart) ? ((vdgOsdHend - vdgOsdHstart) >> 2) : 0;
+  const uint32 height = (vdgOsdVend > vdgOsdVstart) ? ((vdgOsdVend - vdgOsdVstart) << 1) : 0;
+  const uint32 base = dmacOsdBase << 7;
+  const bool bOsd = (vdgCtrl1 & VDG_CTRL1_OSD_ENABLE) && base && width && height &&
+    (width <= ALLOCATED_TEXTURE_WIDTH) && (height <= ALLOCATED_TEXTURE_HEIGHT);
+  for(uint32 i = 0; i < 2; i++)
+    if(!(vdgRegs2[VDG2_SP_CTRL] & VDG_SP_ENABLE) || (spFieldsSinceSetup[i] > SP_STALE_FIELDS))
+      spField[i].bValid = spShown[i].bValid = false;
+  if(spShown[0].bValid || spShown[1].bValid)
+  {
+    std::vector<uint32>& pixels = spPixels[spPixelsShown ^ 1];
+    pixels.resize(SP_WIDTH * SP_HEIGHT);
+    if(ComposeSp(bOsd ? base : 0, width, height, pixType, pixels.data()))
+    {
+      spPixelsShown ^= 1;
+      VidShowPresentationOverlay(0, SP_WIDTH, SP_HEIGHT, 4, pixels.data());
+      return;
+    }
+  }
+  VidShowPresentationOverlay(bOsd ? base : 0, width, height, pixType);
+}
+
+//once per field: the main channel shows the frame the PE displays, the OSD channel the PE's OSD
 void UpdateDisplay()
 {
   const uint32 mode = vdgCtrl1 & 0x1FU;
   const bool bEnabled = (vdgCtrl1 & VDG_CTRL1_MAIN_ENABLE) != 0;
-  if(!bEnabled && !bDisplayTaken)
+  if(!bEnabled && !(vdgCtrl1 & VDG_CTRL1_OSD_ENABLE) && !bDisplayTaken)
     return;
   bDisplayTaken = true;
 
@@ -629,7 +1030,47 @@ void UpdateDisplay()
     if((frame < MAIN_BUS_BASE) || ((frame - MAIN_BUS_BASE) + ((width * height * 3) >> 1) > MAIN_BUS_SIZE))
       frame = 0;
   }
+  else if(bEnabled && dmacMainBase && (mode >= VDG_MODE_MPEG_PROGRESSIVE) && (mode <= VDG_MODE_MPEG_INTERLACED + 1) &&
+     width && height && (width <= ALLOCATED_TEXTURE_WIDTH) && (height <= ALLOCATED_TEXTURE_HEIGHT))
+  {
+    //the frame the DMA controller fetches, scaled into the main channel's lines (letterbox)
+    const uint32 step = dmacMainStep & ~1U;
+    uint32 frameHeight = step ? (((height * step + (DMAC_STEP_ONE >> 1)) / DMAC_STEP_ONE) & ~1U) : height;
+    if(frameHeight == 0 || frameHeight > ALLOCATED_TEXTURE_HEIGHT)
+      frameHeight = height;
+    const uint32 top = (vdgPixVstart > VDG_FIRST_LINE) ? ((vdgPixVstart - VDG_FIRST_LINE) << 1) : 0;
+    const bool bLetterbox = (frameHeight != height) || top;
+    const uint32 displayHeight = bLetterbox ? (std::max)(SP_HEIGHT, top + height) : height;
+    //part of the frame's width scaled across the display (pan-scan, zoom)
+    const uint32 stride = (dmacMainLine & 0x3FFU) << 4;
+    const uint32 hstep = vdgRegs2[VDG2_MAIN_HSTEP];
+    const uint32 hstart = vdgRegs2[VDG2_MAIN_HSTART];
+    PresentationColumns columns = {};
+    uint32 frameWidth = width;
+    if(stride && (stride <= ALLOCATED_TEXTURE_WIDTH) && hstep && (stride != width || hstep != PRESENTATION_STEP_ONE || (hstart && hstart != VDG_FIRST_COLUMN)))
+    {
+      columns.stride = stride;
+      columns.left = ((dmacMainFetch >> 14) & 0xFU) << 3;
+      columns.shownWidth = (std::min)(width, stride - (std::min)(stride, columns.left));
+      columns.step = hstep;
+      columns.x = ((int32)hstart - (int32)VDG_FIRST_COLUMN) / 4;
+      frameWidth = stride;
+    }
+    frame = dmacMainBase << 7;
+    const uint32 chroma = dmacMainBase2 << 7;
+    if((frame < MAIN_BUS_BASE) || ((frame - MAIN_BUS_BASE) + ((frameWidth * frameHeight * 3) >> 1) > MAIN_BUS_SIZE) || (displayHeight > ALLOCATED_TEXTURE_HEIGHT))
+      frame = 0;
+    if(frame)
+    {
+      const bool bChroma = (chroma >= MAIN_BUS_BASE) && ((chroma - MAIN_BUS_BASE) + ((frameWidth * frameHeight) >> 1) <= MAIN_BUS_SIZE);
+      VidShowPresentationFrame(frame, frameWidth, displayHeight, mode >= VDG_MODE_MPEG_INTERLACED, bChroma ? chroma : 0, frameHeight,
+        bLetterbox ? top : 0, bLetterbox ? height : 0, columns);
+      UpdateOsd();
+      return;
+    }
+  }
   VidShowPresentationFrame(frame, width, height, mode >= VDG_MODE_MPEG_INTERLACED);
+  UpdateOsd();
 }
 
 void PumpVideo(const bool bRefresh)
@@ -763,7 +1204,8 @@ void PE_InitHALJumpTable()
 void PE_Load(MPE &mpe)
 {
   (void)mpe;
-  const std::string& file = nuonEnv.presentationEngineFile;
+  //the player application runs the PE of its own firmware ROM
+  const std::string& file = (nuonEnv.presentationEngineFile.empty() && PlayerROM_IsPlayerRunning()) ? nuonEnv.playerROMFile : nuonEnv.presentationEngineFile;
   if(bLoaded || file.empty())
     return;
 
@@ -790,6 +1232,26 @@ void PE_Load(MPE &mpe)
   vdgPixVstart = 0;
   vdgPixVend = 0;
   vdgPixPlen = 0;
+  vdgOsdHstart = 0;
+  vdgOsdHend = 0;
+  vdgOsdVstart = 0;
+  vdgOsdVend = 0;
+  dmacMainBase = 0;
+  dmacMainBase2 = 0;
+  dmacMainStep = 0;
+  dmacMainLine = 0;
+  dmacMainFetch = 0;
+  dmacOsdBase = 0;
+  dmacSpBase = 0;
+  dmacHighlightBase = 0;
+  memset(vdgRegs2, 0, sizeof(vdgRegs2));
+  for(uint32 i = 0; i < 2; i++)
+  {
+    spField[i].bValid = spShown[i].bValid = false;
+    spField[i].highlights.clear();
+    spShown[i].highlights.clear();
+    spFieldsSinceSetup[i] = 0;
+  }
   bDisplayTaken = false;
   displayField = ~0ull;
   cdiConfig = 0;
@@ -797,8 +1259,18 @@ void PE_Load(MPE &mpe)
   StopReading();
 
   //The image's placeholder sections for the firmware's own tables (BIOS, HAL) are not loaded;
-  //its PE API jump table replaces the stub table
-  if(!mpe3.LoadCoffFile(file.c_str(), false))
+  //its PE API jump table replaces the stub table. The image is an unpacked COFF file or the pe
+  //file of a player firmware ROM.
+  bool bImage;
+  if(PlayerROM_IsImage(file.c_str()))
+  {
+    uint32 size;
+    const uint8* const pe = PlayerROM_Load(file) ? PlayerROM_File("pe", size) : nullptr;
+    bImage = pe && (mpe3.LoadCoffBuffer(pe, size) != 0);
+  }
+  else
+    bImage = mpe3.LoadCoffFile(file.c_str(), false);
+  if(!bImage)
   {
     memcpy(SystemRAM(PE_TABLE_START), savedPETable, PE_TABLE_SIZE);
     return;
@@ -806,6 +1278,8 @@ void PE_Load(MPE &mpe)
 
   for(uint32 i = 0; i < HAL_ENTRIES; i++)
     PatchJumptable(HAL_JUMPTABLE_START + (i << 3), ROM_HAL_BASE + (i << 3));
+  if(PlayerROM_IsImage(file.c_str()))
+    HAL_InstallROMEntries(mpe3);
 
   //the program's audio buffer is not played while the PE is loaded
   savedAudio = { nuonEnv.nuonAudioPlaybackRate, nuonEnv.nuonAudioBufferSize, nuonEnv.nuonAudioChannelMode,
@@ -924,11 +1398,34 @@ void PE_Reset()
   bLoaded = false;
 }
 
+void PE_SetDiscImage(const std::string& file)
+{
+  PE_SetDiscFile(file);
+  discFirstSector = DVD_DATA_AREA;
+  bDiscImage = true;
+  discSectors = 0;
+  if(FILE* const f = DISC_FOPEN(file.c_str(), "rb"))
+  {
+    if(DISC_FSEEK(f, 0, SEEK_END) == 0)
+    {
+#if defined(_MSC_VER)
+      const uint64 size = (uint64)_ftelli64(f);
+#else
+      const uint64 size = (uint64)ftello(f);
+#endif
+      discSectors = (uint32)(size / SECTOR_SIZE);
+    }
+    fclose(f);
+  }
+}
+
 void PE_SetDiscFile(const std::string& file)
 {
-  if(file == discFile)
+  if(file == discFile && !bDiscImage)
     return;
   discFile = file;
+  discFirstSector = PE_DISC_FILE_SECTOR;
+  bDiscImage = false;
   if(disc)
   {
     fclose(disc);
@@ -956,6 +1453,8 @@ void PE_Pump()
     if(bRefresh && (field != displayField))
     {
       displayField = field;
+      for(uint32 i = 0; i < 2; i++)
+        spFieldsSinceSetup[i]++;
       UpdateDisplay();
     }
   }
@@ -982,15 +1481,24 @@ void PE_CallHal(MPE &mpe, const uint32 address)
       mpe.regs[0] = 0;
       return;
     case 0x318:
-      //drive command: r1 sector, r2 flags. Bit 0 sends the data through the CDI, $1000 leaves
-      //the CDI alone. The command completes at once ($6350 returns 0).
+      //drive command (DRIVESEEKPHYSICAL): r1 sector, r2 flags, r3 ECC blocks (16 sectors). Bit 0
+      //sends the data through the CDI, bit 1 makes the CDI stop after r3 blocks and the first
+      //sector of the next one (the demultiplexer knows a block is complete when that sector
+      //arrives), $1000 leaves the CDI alone (the drive moves, the CDI keeps what it was told).
+      //The command completes at once ($6350 returns 0).
+      //While it waits for the first sector, the PE gives the same command again every 100 us or so:
+      //the drive is there already and goes on reading (starting over, the sector would never come).
       if((mpe.regs[2] & 0x1000U) == 0)
       {
-        if(mpe.regs[2] & 1U)
-          StartReading(mpe.regs[1]);
+        if((mpe.regs[2] & 3U) == 1U && bReading && !bReadLimited && !bCD && (mpe.regs[1] == readFirst) && (readSector == readFirst))
+          ;
+        else if(mpe.regs[2] & 1U)
+          StartReading(mpe.regs[1], (mpe.regs[2] & 2U) ? (mpe.regs[3] << 4) + 1 : 0);
         else
           StopReading();
       }
+      else
+        readSector = mpe.regs[1];
       mpe.regs[0] = 0;
       return;
     case 0x320:
@@ -1012,12 +1520,14 @@ void PE_CallHal(MPE &mpe, const uint32 address)
       mpe.regs[0] = 0;
       return;
     case 0x378:
-      //drive status: 0 is disc loaded and ready
-      mpe.regs[0] = 0;
+      //disc type (DRIVEGETDETECTEDDISKTYPE): for a clip, 0 starts the drive as the PE needs it; the
+      //player application gets the type of its disc
+      mpe.regs[0] = PlayerROM_IsPlayerRunning() ? (uint32)HAL_DetectedDiscType() : 0;
       return;
     default:
-      //report success
-      mpe.regs[0] = 0;
+      //the HAL model, or report success
+      if(!HAL_Call(mpe, offset))
+        mpe.regs[0] = 0;
       return;
   }
 }
@@ -1064,10 +1574,12 @@ bool PE_CommDevice(const uint32 source, const uint32 target, const uint32 packet
     //video display generator. Mode 1: register writes (bit 31) in long words 0/1 and 2/3.
     //Mode 2: four register writes. The vertical interrupt line and the main channel set-up
     //are taken here, everything goes on to the display emulation.
-    if(!(packet[0] >> 31) && (packet[0] & VDG_MODE2))
+    if(packet[0] & VDG_MODE2)
     {
+      //long words with bit 31 set are not register writes
       for(uint32 i = 0; i < 4; i++)
-        SetVDGRegister((packet[i] >> 24) & 0x3FU, packet[i] & 0xFFFFFFU, true);
+        if(!(packet[i] >> 31))
+          SetVDGRegister((packet[i] >> 24) & 0x3FU, packet[i] & 0xFFFFFFU, true);
       return false;
     }
     for(uint32 i = 0; i < 4; i += 2)
@@ -1110,7 +1622,13 @@ bool PE_CommDevice(const uint32 source, const uint32 target, const uint32 packet
         readOffset = 0;
     }
     else if(code == CDI_REGISTER && (packet[0] >> 31))
+    {
       cdiRegister[packet[0] & 0xFU] = packet[1];
+      //register 3 = 6: report the copyright management information (CPR_MAI) of the last sector
+      //header. Long words 2 and 3 of the reply hold it; a disc without CSS has none.
+      if((packet[0] & 0xFU) == CDI_COMMAND && packet[1] == CDI_COMMAND_READ_CPR_MAI)
+        Reply(source, COMM_ID_CDI, packet[0], 0, CDI_REGISTER);
+    }
     return true;
   }
 
@@ -1120,6 +1638,9 @@ bool PE_CommDevice(const uint32 source, const uint32 target, const uint32 packet
     //bit 31 set are answered with one packet
     static uint8 semaphores[256];
     static uint8 semaphoreRegister;
+    for(uint32 i = 0; i < 4; i++)
+      if(!(packet[i] >> 30))
+        SetDMACRegister(packet[i]);
     for(uint32 i = 0; i < 4; i++)
     {
       const uint32 command = packet[i];

@@ -28,6 +28,14 @@ std::mutex gfx_lock;
 vidTexInfo videoTexInfo;
 
 uint32 vdgCLUT[256];
+static const uint8* presentationOverlayPixels; // a presentation's overlay in host memory, or nullptr
+// A presentation's MPEG frame: its chroma map (0: after the luma map), its lines, and the display
+// lines it shows in (a letterbox), see VidShowPresentationFrame
+static uint32 presentationChroma;
+static uint32 presentationFrameHeight;
+static uint32 presentationTop;
+static uint32 presentationShownHeight;
+static PresentationColumns presentationColumns;
 
 bool bMainChannelActive = false;
 bool bOverlayChannelActive = false;
@@ -808,18 +816,50 @@ void RenderVideo(const int winwidth, const int winheight)
       //with one pair per 2x2 luma pixels (4:2:0). The whole frame buffer is the source.
       const uint32 w = (structMainChannel.src_width < ALLOCATED_TEXTURE_WIDTH) ? structMainChannel.src_width : ALLOCATED_TEXTURE_WIDTH;
       const uint32 h = (structMainChannel.src_height < ALLOCATED_TEXTURE_HEIGHT) ? structMainChannel.src_height : ALLOCATED_TEXTURE_HEIGHT;
-      const uint32 stride = structMainChannel.src_width;
+      const PresentationColumns& columns = presentationColumns;
+      const uint32 stride = columns.stride ? columns.stride : structMainChannel.src_width;
       const uint8* const luma = (const uint8*)nuonEnv.GetPointerToSystemMemory((uint32)structMainChannel.base);
-      const uint8* const chroma = luma + stride * structMainChannel.src_height;
+      const uint32 frameHeight = presentationFrameHeight ? presentationFrameHeight : structMainChannel.src_height;
+      const uint8* const chroma = presentationChroma ? (const uint8*)nuonEnv.GetPointerToSystemMemory(presentationChroma) : luma + stride * frameHeight;
       const bool interlaced = (structMainChannel.dmaflags & 1) != 0;
+      const uint32 top = presentationShownHeight ? presentationTop : 0;
+      const uint32 shown = presentationShownHeight ? presentationShownHeight : h;
       uint32* ptrMainDisplayBuffer = mainChannelBuffer;
 
-      for(uint32 row = 0; row < h; row++)
+      for(uint32 line = 0; line < h; line++)
       {
+        //letterbox: black outside the lines the frame shows in, the frame scaled to them
+        if(line < top || line >= top + shown)
+        {
+          for(uint32 col = 0; col < w; col++)
+            *ptrMainDisplayBuffer++ = (0xFFu << 24) | (0x80u << 16) | (0x80u << 8) | 0x10u;
+          continue;
+        }
+        uint32 row = (line - top) * frameHeight / shown;
+        //keep the field of the display line
+        if(interlaced && ((row ^ line) & 1))
+          row = (row + 1 < frameHeight) ? (row + 1) : (row - 1);
         //interlaced source: take the chroma line from the same field
         const uint32 crow = interlaced ? (((row >> 2) << 1) | (row & 1)) : (row >> 1);
         const uint8* const pY = luma + row * stride;
         const uint8* const pC = chroma + crow * stride;
+        if(columns.shownWidth)
+        {
+          //the frame's columns left to left + shownWidth - 1 scaled across the display from x
+          const uint32 end = columns.left + columns.shownWidth;
+          for(uint32 col = 0; col < w; col++)
+          {
+            const int32 shown = (int32)col - columns.x;
+            const uint32 src = columns.left + (uint32)(((uint64)(shown < 0 ? 0 : shown) * columns.step) / PRESENTATION_STEP_ONE);
+            if(shown < 0 || src >= end || src >= stride)
+            {
+              *ptrMainDisplayBuffer++ = (0xFFu << 24) | (0x80u << 16) | (0x80u << 8) | 0x10u;
+              continue;
+            }
+            *ptrMainDisplayBuffer++ = (0xFFu << 24) | ((uint32)pC[src | 1U] << 16) | ((uint32)pC[src & ~1U] << 8) | (uint32)pY[src];
+          }
+          continue;
+        }
         for(uint32 col = 0; col < w; col++)
         {
           const uint8 Y  = pY[col];
@@ -931,7 +971,9 @@ process_overlay_buffer:
     }
 
     const uint8* ptrNuonFrameBuffer;
-    if(pixType != 1)
+    if(presentationOverlayPixels)
+      ptrNuonFrameBuffer = presentationOverlayPixels;
+    else if(pixType != 1)
     {
       ptrNuonFrameBuffer =
         (uint8 *)(nuonEnv.GetPointerToSystemMemory((uint32)structOverlayChannel.base + (((structOverlayChannel.src_yoff * ChannelStride(structOverlayChannel)) + structOverlayChannel.src_xoff) << pixWidthShift)));
@@ -1212,8 +1254,16 @@ static void SetChannelsChanged(const bool bLayout)
   }
 }
 
-void VidShowPresentationFrame(const uint32 base, const uint32 width, const uint32 height, const bool bInterlaced)
+void VidShowPresentationFrame(const uint32 base, const uint32 width, const uint32 height, const bool bInterlaced,
+                              const uint32 chroma, const uint32 frameHeight, const uint32 top, const uint32 shownHeight,
+                              const PresentationColumns& columns)
 {
+  presentationColumns = columns;
+  presentationChroma = chroma;
+  presentationFrameHeight = frameHeight;
+  presentationTop = top;
+  presentationShownHeight = shownHeight;
+
   if(!bPresentation)
   {
     presentationMainChannel = structMainChannel;
@@ -1234,7 +1284,7 @@ void VidShowPresentationFrame(const uint32 base, const uint32 width, const uint3
   channel.src_width = (int32)width;
   channel.src_height = (int32)height;
 
-  const bool bLayout = (bMainChannelActive != bActive) || bOverlayChannelActive ||
+  const bool bLayout = (bMainChannelActive != bActive) ||
     (bActive && ((channel.dmaflags != structMainChannel.dmaflags) || (memcmp(&channel.dest_xoff, &structMainChannel.dest_xoff, 8*sizeof(int32) + 4*sizeof(uint8)) != 0)));
   if(!bLayout && (!bActive || (channel.base == structMainChannel.base)))
     return;
@@ -1245,9 +1295,37 @@ void VidShowPresentationFrame(const uint32 base, const uint32 width, const uint3
     structMainChannel = channel;
   }
   bMainChannelActive = bActive;
-  bOverlayChannelActive = false;
   channelStatePrev = channelState;
-  channelState = bActive ? CHANNELSTATE_MAIN_ACTIVE : 0;
+  channelState = (channelState & CHANNELSTATE_OVERLAY_ACTIVE) | (bActive ? CHANNELSTATE_MAIN_ACTIVE : 0);
+  SetChannelsChanged(bLayout);
+}
+
+void VidShowPresentationOverlay(const uint32 base, const uint32 width, const uint32 height, const uint32 pixType, const uint32* const pixels)
+{
+  presentationOverlayPixels = (const uint8*)pixels;
+  const bool bActive = (base != 0) || pixels;
+  VidChannel channel;
+  memset(&channel, 0, sizeof(channel));
+  channel.dmaflags = (int32)(pixType << 4);
+  channel.base = (int32)base;
+  channel.dest_width = structMainDisplay.dispwidth;
+  channel.dest_height = structMainDisplay.dispheight;
+  channel.src_width = (int32)width;
+  channel.src_height = (int32)height;
+
+  const bool bLayout = (bOverlayChannelActive != bActive) ||
+    (bActive && ((channel.dmaflags != structOverlayChannel.dmaflags) || (memcmp(&channel.dest_xoff, &structOverlayChannel.dest_xoff, 8*sizeof(int32) + 4*sizeof(uint8)) != 0)));
+  if(!bLayout && (!bActive || (channel.base == structOverlayChannel.base)))
+    return;
+
+  if(bActive)
+  {
+    structOverlayChannelPrev = structOverlayChannel;
+    structOverlayChannel = channel;
+  }
+  bOverlayChannelActive = bActive;
+  channelStatePrev = channelState;
+  channelState = (channelState & CHANNELSTATE_MAIN_ACTIVE) | (bActive ? CHANNELSTATE_OVERLAY_ACTIVE : 0);
   SetChannelsChanged(bLayout);
 }
 
@@ -1256,6 +1334,7 @@ void VidEndPresentation()
   if(!bPresentation)
     return;
   bPresentation = false;
+  presentationOverlayPixels = nullptr;
 
   structMainChannelPrev = structMainChannel;
   structMainChannel = presentationMainChannel;
@@ -1271,6 +1350,7 @@ void VidConfig(MPE &mpe)
 {
   //the program sets up the display itself: a presentation that drove it has no state to restore
   bPresentation = false;
+  presentationOverlayPixels = nullptr;
 
   const uint32 display_addr = mpe.regs[0];
   const uint32 main = mpe.regs[1];

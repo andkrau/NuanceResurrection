@@ -9,12 +9,18 @@
 #include <cstdio>
 #include "byteswap.h"
 #include "nuonrom.h"
+#include "player_rom.h"
 
 bool MPE::LoadNuonRomFile(const char * const filename)
 {
   char linebuf[64];
   int bytesRead;
   uint32 offset;
+
+  //a DVD player's firmware ROM: start the player application
+  PlayerROM_Reset();
+  if(PlayerROM_IsImage(filename))
+    return PlayerROM_Boot(*this, filename);
 
   int handle;
   if(_sopen_s(&handle,filename,O_RDONLY|O_BINARY,_SH_DENYWR,_S_IREAD) == 0 && handle >= 0)

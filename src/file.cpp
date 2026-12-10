@@ -8,6 +8,9 @@
 #include <share.h> // _SH_DENYNO
 #endif
 #include <cstdlib>
+#include <map>
+#include <string>
+#include <vector>
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -16,6 +19,7 @@
 #include "file.h"
 #include "mpe.h"
 #include "NuonEnvironment.h"
+#include "player_rom.h"
 
 extern NuonEnvironment nuonEnv;
 
@@ -56,6 +60,36 @@ struct stat
 */
 
 static int fileDescriptors[16] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
+
+// Files of the DVD player's firmware ROM ("/rom/<name>", see player_rom.h), read from memory.
+// Their descriptors count from ROM_FD_BASE, out of the range of host file descriptors.
+constexpr int32 ROM_FD_BASE = 0x4000;
+struct RomFile
+{
+  const uint8* data; // nullptr: free
+  uint32 size;
+  uint32 pos;
+};
+static RomFile romFiles[8];
+// Files of the disc in the player ("/udf/<path>"), read whole when they are first opened
+static std::map<std::string, std::vector<uint8>> discFiles;
+
+static RomFile* FindRomFile(const uint32 fd)
+{
+  const uint32 i = fd - ROM_FD_BASE;
+  return (i < (uint32)_countof(romFiles) && romFiles[i].data) ? &romFiles[i] : nullptr;
+}
+
+static int32 OpenRomFile(const uint8* const data, const uint32 size)
+{
+  for(uint32 i = 0; i < _countof(romFiles); i++)
+    if(!romFiles[i].data)
+    {
+      romFiles[i] = { data, size, 0 };
+      return ROM_FD_BASE + (int32)i;
+    }
+  return -1;
+}
 
 static uint32 ConvertFlags(uint32 nuonFlags)
 {
@@ -158,7 +192,34 @@ void FileOpen(MPE &mpe)
     mode = ConvertFlags(mode) | _S_IWRITE;
 
     char* pPath = (char*)nuonEnv.GetPointerToMemory(mpe.mpeIndex, path);
-    if(!strncmp("/iso9660/",pPath,9))
+    if(!strncmp("/rom/",pPath,5))
+    {
+      uint32 size;
+      const uint8* const data = PlayerROM_File(pPath + 5, size);
+      const int32 fd = data ? OpenRomFile(data, size) : -1;
+      if(fd >= 0)
+      {
+        mpe.regs[0] = fd;
+        return;
+      }
+    }
+    else if(!strncmp("/udf/",pPath,5) && !PlayerROM_Disc().empty())
+    {
+      auto it = discFiles.find(pPath + 5);
+      if(it == discFiles.end())
+      {
+        std::vector<uint8> data;
+        if(PlayerROM_ReadDiscFile(pPath + 5, data))
+          it = discFiles.emplace(pPath + 5, std::move(data)).first;
+      }
+      const int32 fd = (it != discFiles.end()) ? OpenRomFile(it->second.data(), (uint32)it->second.size()) : -1;
+      if(fd >= 0)
+      {
+        mpe.regs[0] = fd;
+        return;
+      }
+    }
+    else if(!strncmp("/iso9660/",pPath,9))
     {
       pPath += 9;
     }
@@ -193,6 +254,13 @@ void FileClose(MPE &mpe)
   const int32 fd = mpe.regs[0];
   const uint32 errnum = mpe.regs[1];
 
+  if(RomFile* const rom = FindRomFile(fd))
+  {
+    rom->data = nullptr;
+    mpe.regs[0] = 0;
+    return;
+  }
+
   int index;
   if((index = FindFileDescriptorIndex(fd)) >= 0)
   {
@@ -217,6 +285,15 @@ void FileRead(MPE &mpe)
   const uint32 buf = mpe.regs[1];
   const uint32 len = mpe.regs[2];
   const uint32 errnum = mpe.regs[3];
+
+  if(RomFile* const rom = FindRomFile(fd))
+  {
+    const uint32 n = (len < rom->size - rom->pos) ? len : rom->size - rom->pos;
+    memcpy(nuonEnv.GetPointerToMemory(mpe.mpeIndex, buf), rom->data + rom->pos, n);
+    rom->pos += n;
+    mpe.regs[0] = n;
+    return;
+  }
 
   int32 index;
   if((index = FindFileDescriptorIndex(fd)) >= 0)
@@ -269,8 +346,23 @@ void FileWrite(MPE &mpe)
   }
 }
 
+// FileIoctl request for a ROM file: its address in the flash
+constexpr uint32 FILE_IOCTL_ROM_ADDRESS = 0x30000;
+
 void FileIoctl(MPE &mpe)
 {
+  if(const RomFile* const rom = FindRomFile(mpe.regs[0]))
+  {
+    if(mpe.regs[1] == FILE_IOCTL_ROM_ADDRESS)
+    {
+      *(uint32*)nuonEnv.GetPointerToMemory(mpe.mpeIndex, mpe.regs[2]) = SwapBytes(PlayerROM_Address(rom->data));
+      mpe.regs[0] = 0;
+    }
+    else
+      mpe.regs[0] = (uint32)-1;
+    return;
+  }
+
   //uint32 fd = mpe.regs[0];
   //uint32 request = mpe.regs[1];
   //uint32 argp = mpe.regs[2];
@@ -288,6 +380,18 @@ void FileFstat(MPE &mpe)
   const uint32 errnum = mpe.regs[2];
 
   nuon_stat *pBuf = (nuon_stat *)nuonEnv.GetPointerToMemory(mpe.mpeIndex, buf);
+
+  if(const RomFile* const rom = FindRomFile(fd))
+  {
+    memset(pBuf, 0, sizeof(nuon_stat));
+    pBuf->nuon_st_mode = SwapBytes((uint32)(NUON_IFREG | NUON_S_IRUSR | NUON_S_IRGRP | NUON_S_IROTH));
+    pBuf->nuon_st_nlink = (int16)SwapBytes((uint16)1);
+    pBuf->nuon_st_size = SwapBytes(rom->size);
+    pBuf->nuon_st_blksize = SwapBytes((uint32)2048);
+    pBuf->nuon_st_blocks = SwapBytes((rom->size + 2047) >> 11);
+    mpe.regs[0] = 0;
+    return;
+  }
 
   if(fd <= NUON_FD_STDERR)
   {
@@ -410,7 +514,18 @@ void FileLseek(MPE &mpe)
   const uint32 whence = mpe.regs[2];
   const uint32 errnum = mpe.regs[3];
 
-  if((/*index =*/ FindFileDescriptorIndex(fd)) >= 0)
+  if(RomFile* const rom = FindRomFile(fd))
+  {
+    const int64 base = (whence == SEEK_SET) ? 0 : ((whence == SEEK_CUR) ? (int64)rom->pos : (int64)rom->size);
+    const int64 pos = base + (int32)offset;
+    if(pos >= 0 && pos <= (int64)rom->size)
+    {
+      rom->pos = (uint32)pos;
+      mpe.regs[0] = rom->pos;
+      return;
+    }
+  }
+  else if((/*index =*/ FindFileDescriptorIndex(fd)) >= 0)
   {
     int32 result = _lseek(fd, offset, whence);
     if(result != -1)

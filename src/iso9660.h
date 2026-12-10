@@ -160,6 +160,15 @@ public:
         return false;
     }
 
+    // Read up to n bytes from the start of a file; returns the number read
+    size_t readFileStart(const char* isoPath, uint8_t* buf, size_t n) {
+        uint32_t lba, size;
+        if (!findFile(isoPath, lba, size)) return 0;
+        if (n > size) n = size;
+        ISO_FSEEK(fp, (long long)lba * 2048, SEEK_SET);
+        return fread(buf, 1, n, fp);
+    }
+
     // Extract a file to disk
     bool extractFile(const char* isoPath, const char* destPath) {
         //fprintf(stderr, "ISO9660: extractFile '%s' -> '%s'\n", isoPath, destPath); fflush(stderr);
