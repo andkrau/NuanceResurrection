@@ -479,6 +479,21 @@ void *NuonEnvironment::GetPointerToMemory(const uint32 mpe_idx, const uint32 add
     return flashEEPROM.GetBasePointer() + ((address - ROM_BIOS_BASE) & (DEFAULT_EEPROM_SIZE - 1));
 }
 
+void *NuonEnvironment::GetPointerToBiosParam(const MPE &caller, const uint32 address, const uint32 writeLength)
+{
+  if((address < MPE1_ADDR_BASE) || (address >= MPE4_ADDR_BASE))
+    return GetPointerToMemory(caller.mpeIndex, address);
+
+  const uint32 target = (address >> 23) & 0x1FU;
+  const uint32 localAddress = MPE_ADDR_SPACE_BASE | (address & MPE_VALID_MEMORY_MASK);
+
+  // the call may replace code of that MPE
+  if(writeLength && (localAddress < MPE_IRAM_BASE + MPE::overlayLengths[target]) && (localAddress + writeLength > MPE_IRAM_BASE))
+    mpe[target].UpdateInvalidateRegion(localAddress, writeLength);
+
+  return GetPointerToMemory(target, localAddress);
+}
+
 // copy of above, specialized to not need a MPE
 void *NuonEnvironment::GetPointerToSystemMemory(const uint32 address, const bool bCheckAddress)
 {
