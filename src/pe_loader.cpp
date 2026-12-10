@@ -850,7 +850,7 @@ void SetDMACRegister(const uint32 command)
       SpHighlight hl;
       hl.vstart = vdgRegs2[VDG2_HL_VSTART];
       hl.vend = vdgRegs2[VDG2_HL_VEND];
-      hl.entries = std::min(vdgRegs2[VDG2_HL_LONGS] >> 1, 4U);
+      hl.entries = (std::min)(vdgRegs2[VDG2_HL_LONGS] >> 1, 4U);
       const uint8* const p = MainBus(address, hl.entries * 8);
       if(!p)
         hl.entries = 0;
@@ -873,7 +873,7 @@ void DrawSpField(const SpField& field, const uint32 bottom, uint32* const pixels
   const uint8* const data = MainBus(field.address, 4);
   if(!data)
     return;
-  const uint32 maxNibbles = std::min(SP_BUFFER_SIZE, MAIN_BUS_BASE + MAIN_BUS_SIZE - field.address) << 1;
+  const uint32 maxNibbles = (std::min)(SP_BUFFER_SIZE, MAIN_BUS_BASE + MAIN_BUS_SIZE - field.address) << 1;
 
   const uint32 x0 = (field.hstart - mainHstart) >> 2;
   const uint32 width = ((field.hend - field.hstart - 1) >> 2) + 1;
@@ -909,7 +909,7 @@ void DrawSpField(const SpField& field, const uint32 bottom, uint32* const pixels
       uint32 run = code >> 2;
       if(run == 0)
         run = width - x;
-      run = std::min(run, width - x);
+      run = (std::min)(run, width - x);
       const uint32 value = code & 3;
       for(uint32 i = 0; i < run; i++, x++)
       {
@@ -1039,7 +1039,7 @@ void UpdateDisplay()
       frameHeight = height;
     const uint32 top = (vdgPixVstart > VDG_FIRST_LINE) ? ((vdgPixVstart - VDG_FIRST_LINE) << 1) : 0;
     const bool bLetterbox = (frameHeight != height) || top;
-    const uint32 displayHeight = bLetterbox ? std::max(SP_HEIGHT, top + height) : height;
+    const uint32 displayHeight = bLetterbox ? (std::max)(SP_HEIGHT, top + height) : height;
     //part of the frame's width scaled across the display (pan-scan, zoom)
     const uint32 stride = (dmacMainLine & 0x3FFU) << 4;
     const uint32 hstep = vdgRegs2[VDG2_MAIN_HSTEP];
@@ -1050,7 +1050,7 @@ void UpdateDisplay()
     {
       columns.stride = stride;
       columns.left = ((dmacMainFetch >> 14) & 0xFU) << 3;
-      columns.shownWidth = std::min(width, stride - std::min(stride, columns.left));
+      columns.shownWidth = (std::min)(width, stride - (std::min)(stride, columns.left));
       columns.step = hstep;
       columns.x = ((int32)hstart - (int32)VDG_FIRST_COLUMN) / 4;
       frameWidth = stride;
