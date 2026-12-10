@@ -54,12 +54,12 @@ public:
     assert(overlayShift != 0);
   }
 
-  // returns the overlay mask
-  uint32 FindOverlay(bool& bInvalidate)
+  // returns the overlay mask. codeLength: only this many bytes hold code (see MPE::iramCodeLength)
+  uint32 FindOverlay(bool& bInvalidate, const uint32 codeLength)
   {
     bInvalidate = false;
 
-    const uint64 hash = Hash(overlayBuffer,overlayLength);
+    const uint64 hash = Hash(overlayBuffer,(codeLength < overlayLength) ? codeLength : overlayLength);
 
     for(std::list<std::pair<uint32,uint64>>::iterator it = overlayLRU.begin(); it != overlayLRU.end(); ++it)
       if(it->second == hash)
