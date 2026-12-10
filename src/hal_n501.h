@@ -34,6 +34,17 @@ void HAL_InstallROMEntries(MPE& mpe);
 // G ANGLE, I DISPLAY, Z ZOOM, P SETUP, C CLEAR. Returns true if the key is one of them and a
 // player firmware is running; the HAL's IR entries hand the remote's key codes to the player.
 bool RemoteKey(int vkey, bool bDown);
+// One press of the remote's key with this key number (0-79); false if no player firmware is running
+bool RemotePress(uint8 key);
+// The remote's keys by name, as scripts give them: 0-9, POWER, OPEN, STOP, PLAY, PREV, NEXT, FF, FR,
+// SLOW_FWD, SLOW_REV, RESUME, DISPLAY, UP, DOWN, LEFT, RIGHT, ENTER, CLEAR, RETURN, SETUP, TITLE, MENU,
+// ANGLE, SUBTITLE, AUDIO, ZOOM, NUON, VOLUME. RemoteKeyNumber gives -1 for an unknown name,
+// RemoteKeyName nullptr for a key number without a name.
+int RemoteKeyNumber(const char* name);
+const char* RemoteKeyName(uint8 key);
+// While set, RemoteKey hands each key number pressed to this instead of pressing it: a frontend that
+// changes its input only between frames presses it at the next frame (FrameLoop.h)
+extern void (*remoteKeyHook)(uint8 key);
 // Disc type the drive reports (DRIVEGETDETECTEDDISKTYPE): 0 for the DVD image in the player, -2
 // for no disc. The N501 PE takes 1 as a dual layer DVD, 2 as a CD and 3 as a video CD.
 int32 HAL_DetectedDiscType();

@@ -359,6 +359,16 @@ constexpr uint8 IR_KEY_ANGLE = 35;
 constexpr uint8 IR_KEY_SUBTITLE = 36;
 constexpr uint8 IR_KEY_AUDIO = 37;
 constexpr uint8 IR_KEY_ZOOM = 45;
+const struct { const char* name; uint8 key; } remoteKeyNames[] =
+{
+  { "0", 0 }, { "1", 1 }, { "2", 2 }, { "3", 3 }, { "4", 4 }, { "5", 5 }, { "6", 6 }, { "7", 7 }, { "8", 8 }, { "9", 9 },
+  { "POWER", 11 }, { "OPEN", 13 }, { "STOP", IR_KEY_STOP }, { "PLAY", IR_KEY_PLAY }, { "PREV", IR_KEY_SKIP_PREV },
+  { "NEXT", IR_KEY_SKIP_NEXT }, { "FF", IR_KEY_FF }, { "FR", IR_KEY_FR }, { "SLOW_FWD", 21 }, { "SLOW_REV", 22 },
+  { "RESUME", 23 }, { "DISPLAY", IR_KEY_DISPLAY }, { "UP", 25 }, { "DOWN", 26 }, { "LEFT", 27 }, { "RIGHT", 28 },
+  { "ENTER", IR_KEY_ENTER }, { "CLEAR", IR_KEY_CLEAR }, { "RETURN", IR_KEY_RETURN }, { "SETUP", IR_KEY_SETUP },
+  { "TITLE", IR_KEY_TITLE_MENU }, { "MENU", IR_KEY_DISC_MENU }, { "ANGLE", IR_KEY_ANGLE }, { "SUBTITLE", IR_KEY_SUBTITLE },
+  { "AUDIO", IR_KEY_AUDIO }, { "ZOOM", IR_KEY_ZOOM }, { "NUON", 47 }, { "VOLUME", 49 },
+};
 constexpr uint32 IR_QUEUE_SIZE = 16;
 constexpr int VK_NUMPAD_0 = 0x60;
 const struct { int vkey; uint8 key; } remoteKeys[] =
@@ -417,11 +427,40 @@ bool RemoteKey(const int vkey, const bool bDown)
   //a key press sends its code once
   if(bDown)
   {
-    std::lock_guard<std::mutex> lock(irLock);
-    if(irCount < IR_QUEUE_SIZE)
-      irQueue[(irHead + irCount++) % IR_QUEUE_SIZE] = (uint8)key;
+    if(remoteKeyHook)
+      remoteKeyHook((uint8)key);
+    else
+      RemotePress((uint8)key);
   }
   return true;
+}
+
+void (*remoteKeyHook)(uint8 key) = nullptr;
+
+bool RemotePress(const uint8 key)
+{
+  if(!PlayerROM_IsPlayerRunning())
+    return false;
+  std::lock_guard<std::mutex> lock(irLock);
+  if(irCount < IR_QUEUE_SIZE)
+    irQueue[(irHead + irCount++) % IR_QUEUE_SIZE] = key;
+  return true;
+}
+
+int RemoteKeyNumber(const char* const name)
+{
+  for(const auto& k : remoteKeyNames)
+    if(_stricmp(k.name, name) == 0)
+      return k.key;
+  return -1;
+}
+
+const char* RemoteKeyName(const uint8 key)
+{
+  for(const auto& k : remoteKeyNames)
+    if(k.key == key)
+      return k.name;
+  return nullptr;
 }
 
 void HAL_Reset()
