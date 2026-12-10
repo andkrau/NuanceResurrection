@@ -1266,7 +1266,7 @@ void Emit_MUL_SVScalarShiftSvshift(EmitterVariables * const vars, const Nuance &
   vars->mpe->nativeCodeCache.X86Emit_MOVDRR(x86Reg::x86Reg_xmm1, x86Reg::x86Reg_esi);
   // esi goes back to being the register-file pointer before anything is stored through it
   vars->mpe->nativeCodeCache.X86Emit_MOVIR((uintptr_t)&(vars->mpe->cc), x86Reg::x86Reg_esi);
-  vars->mpe->nativeCodeCache.X86Emit_SHUFIR(x86Reg::x86Reg_xmm1, x86Reg::x86Reg_xmm1, 0);
+  // the count is the whole low quadword of xmm1, so it must not be copied to the other lanes
   vars->mpe->nativeCodeCache.X86Emit_PSLDRR(x86Reg::x86Reg_xmm0, x86Reg::x86Reg_xmm1);
   vars->mpe->nativeCodeCache.X86Emit_MOVDQURM(x86Reg::x86Reg_xmm0, destRegWriteBaseReg, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, destRegDisp);
   }
@@ -1416,7 +1416,7 @@ void Emit_MUL_SVRuShiftSvshift(EmitterVariables * const vars, const Nuance &nuan
   vars->mpe->nativeCodeCache.X86Emit_MOVDRR(x86Reg::x86Reg_xmm1, x86Reg::x86Reg_esi);
   // esi goes back to being the register-file pointer before anything is stored through it
   vars->mpe->nativeCodeCache.X86Emit_MOVIR((uintptr_t)&(vars->mpe->cc), x86Reg::x86Reg_esi);
-  vars->mpe->nativeCodeCache.X86Emit_SHUFIR(x86Reg::x86Reg_xmm1, x86Reg::x86Reg_xmm1, 0);
+  // the count is the whole low quadword of xmm1, so it must not be copied to the other lanes
   vars->mpe->nativeCodeCache.X86Emit_PSLDRR(x86Reg::x86Reg_xmm0, x86Reg::x86Reg_xmm1);
   vars->mpe->nativeCodeCache.X86Emit_MOVDQURM(x86Reg::x86Reg_xmm0, destRegWriteBaseReg, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, destRegDisp);
   }
@@ -1563,7 +1563,7 @@ void Emit_MUL_SVRvShiftSvshift(EmitterVariables * const vars, const Nuance &nuan
   vars->mpe->nativeCodeCache.X86Emit_MOVDRR(x86Reg::x86Reg_xmm1, x86Reg::x86Reg_esi);
   // esi goes back to being the register-file pointer before anything is stored through it
   vars->mpe->nativeCodeCache.X86Emit_MOVIR((uintptr_t)&(vars->mpe->cc), x86Reg::x86Reg_esi);
-  vars->mpe->nativeCodeCache.X86Emit_SHUFIR(x86Reg::x86Reg_xmm1, x86Reg::x86Reg_xmm1, 0);
+  // the count is the whole low quadword of xmm1, so it must not be copied to the other lanes
   vars->mpe->nativeCodeCache.X86Emit_PSLDRR(x86Reg::x86Reg_xmm0, x86Reg::x86Reg_xmm1);
   vars->mpe->nativeCodeCache.X86Emit_MOVDQURM(x86Reg::x86Reg_xmm0, destRegWriteBaseReg, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, destRegDisp);
   }
