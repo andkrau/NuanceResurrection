@@ -21,6 +21,7 @@
 #include "InstructionDependencies.h"
 #include "mpe_rom.h"
 #include "mpe.h"
+#include "FlashEEPROM.h"
 #include "NativeCodeCache.h"
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
@@ -827,6 +828,17 @@ void MPE::Init(const uint32 index, uint8* mainBusPtr, uint8* systemBusPtr, uint8
   bankPtrTable[0xD] = systemBusPtr;
   bankPtrTable[0xE] = systemBusPtr;
   bankPtrTable[0xF] = flashEEPROMPtr;
+
+  //Offsets within each bank, as GetPointerToMemory computes them: addresses
+  //below $20000000 read zero, local and bus memory wrap at 8 MB, the flash
+  //at its 2 MB. Without these an indirect load through a bad pointer
+  //($FA79D628 in Ballistic, bank 15) read past the end of the flash
+  for(int i = 0; i < 16; i++)
+    bankMaskTable[i] = MPE_VALID_MEMORY_MASK;
+  memset(zeroBank, 0, sizeof(zeroBank));
+  bankPtrTable[0x0] = bankPtrTable[0x1] = zeroBank;
+  bankMaskTable[0x0] = bankMaskTable[0x1] = 0;
+  bankMaskTable[0xF] = DEFAULT_EEPROM_SIZE - 1;
 }
 
 MPE::~MPE()
