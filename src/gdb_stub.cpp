@@ -1046,7 +1046,7 @@ bool GdbStub::CheckStop()
   if (brk != std::string::npos)
   {
     rx.erase(brk, 1);
-    Stop(2, regThread, false); // SIGINT
+    Stop(2, 4, false); // SIGINT, on MPE3, which runs the program (not whichever MPE the debugger looked at last)
     return true;
   }
 
