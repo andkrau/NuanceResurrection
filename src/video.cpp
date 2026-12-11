@@ -1928,6 +1928,11 @@ void VideoReset()
 
 bool SaveVideoPng(const char *file, const int width, const int height)
 {
+#if !defined(NUANCE_GLES)
+  // GLEW loads the entry points: without framebuffer objects (OpenGL 1.1, such as Windows' own) they are null
+  if(!glGenFramebuffers || !glGenRenderbuffers || !glCheckFramebufferStatus)
+    return false;
+#endif
   GLint oldFramebuffer = 0, oldViewport[4];
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFramebuffer);
   glGetIntegerv(GL_VIEWPORT, oldViewport);
