@@ -320,13 +320,17 @@ std::string ExecutableDir()
 
 std::string AbsolutePath(const std::string &file)
 {
-  char path[1024];
 #ifdef _WIN32
+  char path[1024];
   if (_fullpath(path, file.c_str(), sizeof(path)))
     return path;
 #else
-  if (realpath(file.c_str(), path))
-    return path;
+  if (char *const path = realpath(file.c_str(), nullptr)) // allocated: a fixed buffer would have to be PATH_MAX long
+  {
+    const std::string s = path;
+    free(path);
+    return s;
+  }
 #endif
   return file;
 }

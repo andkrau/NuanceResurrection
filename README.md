@@ -409,7 +409,8 @@ the emulator). A program loaded later (Load File, F2, drag and drop) waits for i
 debugger can also attach while a program runs, which stops it. The four MPEs are the debugger's
 threads 1 to 4, named MPE0 to MPE3, and all of them stop together. Breakpoints are kept by Nuance and checked before every
 instruction packet, so program memory is never patched; while a debugger is connected, the JIT is off.
-When the debugger detaches, the program runs on; when it kills the program, Nuance quits.
+When the debugger detaches, the program runs on; when it kills the program, Nuance quits (RetroArch closes
+the game).
 `nuance-cli --gdb` runs until the program ends unless `--frames` is given.
 
 LLDB from [nuon-llvm](https://github.com/jim-edwards/nuon-llvm) knows the NUON. Give it the program
