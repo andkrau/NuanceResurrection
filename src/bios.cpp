@@ -1084,36 +1084,42 @@ void KPrintf(MPE &mpe)
     char buf[4096];
     NuonSprintf(mpe, stackPtr + 4, buf, sizeof(buf), str);
 
-    if (nuonEnv.debugLogFile)
-    {
-      fprintf(nuonEnv.debugLogFile, "%s", buf);
-      fflush(nuonEnv.debugLogFile);
-    }
-
-    for (size_t i = 0; buf[i]; i++)
-    {
-      char c = buf[i];
-      switch (c)
-      {
-      case '\r':
-        /* Eat these */
-        continue;
-      case '\n':
-        nuonEnv.kprintRingBuffer[nuonEnv.kprintCurrentLine][nuonEnv.kprintCurrentChar++] = '\0';
-        nuonEnv.kprintCurrentLine = (nuonEnv.kprintCurrentLine + 1) % NuonEnvironment::KPRINT_RING_SIZE;
-        nuonEnv.kprintCurrentChar = 0;
-        continue;
-      default:
-        if (nuonEnv.kprintCurrentChar < NuonEnvironment::KPRINT_LINE_LENGTH)
-        {
-          nuonEnv.kprintRingBuffer[nuonEnv.kprintCurrentLine][nuonEnv.kprintCurrentChar++] = c;
-        }
-        break;
-      }
-    }
-    nuonEnv.kprintRingBuffer[nuonEnv.kprintCurrentLine][nuonEnv.kprintCurrentChar] = '\0';
-    nuonEnv.kprintUpdated = true;
+    KPrintAppend(buf);
   }
+}
+
+//Adds text to the kprintf console (and the debug log): used by kprintf and by writes to stdout/stderr
+void KPrintAppend(const char* const buf)
+{
+  if (nuonEnv.debugLogFile)
+  {
+    fprintf(nuonEnv.debugLogFile, "%s", buf);
+    fflush(nuonEnv.debugLogFile);
+  }
+
+  for (size_t i = 0; buf[i]; i++)
+  {
+    char c = buf[i];
+    switch (c)
+    {
+    case '\r':
+      /* Eat these */
+      continue;
+    case '\n':
+      nuonEnv.kprintRingBuffer[nuonEnv.kprintCurrentLine][nuonEnv.kprintCurrentChar++] = '\0';
+      nuonEnv.kprintCurrentLine = (nuonEnv.kprintCurrentLine + 1) % NuonEnvironment::KPRINT_RING_SIZE;
+      nuonEnv.kprintCurrentChar = 0;
+      continue;
+    default:
+      if (nuonEnv.kprintCurrentChar < NuonEnvironment::KPRINT_LINE_LENGTH)
+      {
+        nuonEnv.kprintRingBuffer[nuonEnv.kprintCurrentLine][nuonEnv.kprintCurrentChar++] = c;
+      }
+      break;
+    }
+  }
+  nuonEnv.kprintRingBuffer[nuonEnv.kprintCurrentLine][nuonEnv.kprintCurrentChar] = '\0';
+  nuonEnv.kprintUpdated = true;
 }
 
 /*

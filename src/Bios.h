@@ -10,6 +10,7 @@ typedef void (*NuonBiosHandler)(MPE &);
 void InitBios(MPE &mpe);
 void BiosPoll(MPE &mpe);
 void BiosPauseMsg(MPE &mpe);
+void KPrintAppend(const char* const buf);
 uint32 PatchJumptable(const uint32 vectorAddress, uint32 newEntry);
 
 struct BiosInfo {

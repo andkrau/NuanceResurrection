@@ -20,6 +20,7 @@
 #include "byteswap.h"
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include "mpeg_hw.h"
 #include "comm.h"
@@ -558,47 +559,23 @@ void *NuonEnvironment::GetPointerToSystemMemory(const uint32 address, const bool
 
 void NuonEnvironment::WriteFile(MPE &MPE, uint32 fd, uint32 buf, uint32 len)
 {
-  char * const pBuf = (char *)GetPointerToMemory(MPE.mpeIndex, buf, false);
-  const char tempChar = pBuf[len];
-  pBuf[len] = '\0';
+  //stdout and stderr go to the kprintf console, so messages such as a program's fatal errors are seen
+  if((fd != NUON_FD_STDOUT) && (fd != NUON_FD_STDERR))
+    return;
 
-  switch(fd)
+  const char * const pBuf = (const char *)GetPointerToMemory(MPE.mpeIndex, buf, false);
+  if(!pBuf)
+    return;
+
+  char text[1024];
+  for(uint32 pos = 0; pos < len;)
   {
-    case NUON_FD_STDOUT:
-      //if(!pStdOutEdit)
-      //{
-      //    return;
-      //}
-      //int windowTextLength = pStdOutEdit->length();
-      //if((windowTextLength != 0) && ((windowTextLength + len) < 65536))
-      //{
-      //    pStdOutEdit->append(QString(pBuf));
-      //}
-      //else
-      //{
-        //pStdOutEdit->setText(QString(pBuf));
-      //}
-      break;
-    case NUON_FD_STDERR:
-      //if(!pStdErrEdit)
-      //{
-      //    return;
-      //}
-      //int windowTextLength = pStdErrEdit->length();
-      //if((windowTextLength != 0) && ((windowTextLength + len) < 65536))
-      //{
-        //pStdErrEdit->append(QString(pBuf));
-      //}
-      //else
-      //{
-        //pStdErrEdit->setText(QString(pBuf));
-      //}
-      break;
-    default:
-      break;
+    const uint32 n = ((len - pos) < (uint32)(sizeof(text) - 1)) ? (len - pos) : (uint32)(sizeof(text) - 1);
+    memcpy(text, pBuf + pos, n);
+    text[n] = '\0';
+    KPrintAppend(text);
+    pos += n;
   }
-
-  pBuf[len] = tempChar;
 }
 
 void NuonEnvironment::ExecuteCycle()
