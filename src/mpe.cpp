@@ -873,6 +873,7 @@ void MPE::Reset()
   ecuSkipCounter = 0;
   pcfetchnext = 0x20300000;
   pcfetch = 0x20300000;
+  pcfetchWritten = false;
   pcroute = 0x20300000;
   pcexec = 0x20300000;
   sp = 0x20001000;
