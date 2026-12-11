@@ -561,7 +561,11 @@ void NuonEnvironment::ExecuteCycle()
 {
   for(int i = 3; i >= 0; --i)
     if(i != 3 || MPE3wait_fieldCounter == 0) // is MPE3 'stuck' in the VidSync call?
+    {
       mpe[i].FetchDecodeExecute(); // execute a single cycle
+      if(debugAfterPacket && debugAfterPacket(i)) // a debugger stops the target here
+        break;
+    }
 
   if(pendingCommRequests)
     DoCommBusController();
@@ -574,6 +578,8 @@ void NuonEnvironment::OnVideoField()
   IncrementVideoFieldCounter();
   TriggerVideoInterrupt();
   trigger_render_video = true;
+  if(debugEvent)
+    debugEvent(DEBUG_EVENT_FIELD, 3, 0, 0, 0, 0);
 
   // check if the vsync that has passed allows the MPE3 now to continue (if it was blocked by VidSync)
   const uint32 fieldCounter = SwapBytes(*((uint32*)&systemBusDRAM[VIDEO_FIELD_COUNTER_ADDRESS & SYSTEM_BUS_VALID_MEMORY_MASK]));

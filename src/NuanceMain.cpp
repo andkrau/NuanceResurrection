@@ -33,6 +33,7 @@
 
 NuonEnvironment nuonEnv;
 static GdbStub gdb(nuonEnv); // --gdb PORT
+static string lastLoadedFile; // for the debugger's monitor reset
 
 extern ControllerData *controller;
 
@@ -509,8 +510,12 @@ bool Load(const char* file = nullptr)
       UpdateControlPanelDisplay();
       SetWindowPos(display.hWnd, nuonEnv.bAlwaysOnTop ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
       Run();
+      lastLoadedFile = ofn.lpstrFile;
       if(gdb.Listening())
+      {
+        gdb.SetProgram(loadPath);
         gdb.Hold(); // the program waits at its entry point for the debugger
+      }
       return true;
     }
   }
@@ -1213,13 +1218,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
   //
 
-  // --gdb PORT before the file name: a debug server for the GDB remote protocol on 127.0.0.1:PORT
+  // --gdb [HOST:]PORT before the file name: a debug server for the GDB remote protocol on 127.0.0.1:PORT
   const char* cmdLine = lpCmdLine ? lpCmdLine : "";
   int gdbPort = 0;
+  string gdbHost;
   if (strncmp(cmdLine, "--gdb ", 6) == 0)
   {
-    char* end;
-    gdbPort = (int)strtol(cmdLine + 6, &end, 10);
+    const char* const arg = cmdLine + 6;
+    const char* end = strchr(arg, ' ');
+    if (!end)
+      end = arg + strlen(arg);
+    GdbStub::ParseAddress(string(arg, end).c_str(), gdbHost, gdbPort);
     cmdLine = end;
     while (*cmdLine == ' ')
       cmdLine++;
@@ -1227,7 +1236,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
   if (gdbPort)
   {
     gdb.onMessage = [](const char* text) { SetWindowText(display.hWnd, (string("Nuance - GDB server: ") + text).c_str()); };
-    gdb.Listen(gdbPort);
+    gdb.onScreenshot = [](const char* file) { return SaveVideoPng(file, 720, 480); };
+    gdb.onReset = []() { static string game; game = lastLoadedFile; Load(game.c_str()); }; // Load stops it at its entry again
+    gdb.Listen(gdbPort, gdbHost);
   }
 
   if (cmdLine[0] != '\0') // load via commandline

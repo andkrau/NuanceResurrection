@@ -164,8 +164,10 @@ bool Load(const char* file)
     nuonEnv.mpe[3].Go();
     s_loadedOnce = true;
     Run();
-    if (gdb.Listening())
+    if (gdb.Listening()) {
+      gdb.SetProgram(actualFile);
       gdb.Hold(); // the program waits at its entry point for the debugger
+    }
     return true;
   }
   return false;
@@ -197,9 +199,12 @@ int main(int argc, char* argv[])
 
   const char* game = nullptr;
   int gdbPort = 0;
+  std::string gdbHost;
   for (int i = 1; i < argc; i++) {
-    if (!strcmp(argv[i], "--gdb") && i + 1 < argc)
-      gdbPort = atoi(argv[++i]);
+    if (!strcmp(argv[i], "--gdb") && i + 1 < argc) {
+      if (!GdbStub::ParseAddress(argv[++i], gdbHost, gdbPort))
+        fprintf(stderr, "--gdb takes PORT or HOST:PORT\n");
+    }
     else if (!game)
       game = argv[i];
   }
@@ -209,16 +214,18 @@ int main(int argc, char* argv[])
       const std::string msg = std::string("GDB server: ") + text;
       NuanceUI_ShowMessage(msg.c_str());
     };
-    gdb.Listen(gdbPort);
+    gdb.onScreenshot = [](const char* file) { return SaveVideoPng(file, 720, 480); };
+    gdb.onReset = []() { const std::string game = g_LastLoadedPath; Load(game.c_str()); }; // Load stops it at its entry again
+    gdb.Listen(gdbPort, gdbHost);
   }
 
   if (game) {
     if (Load(game))
       load4firsttime = false;
   } else {
-    printf("Usage: nuance [--gdb PORT] <rom_file>\n");
+    printf("Usage: nuance [--gdb [HOST:]PORT] <rom_file>\n");
     printf("  Supported formats: .run, .cd, .nuon, .cof, .iso, .img, .zip, .7z, .chd\n");
-    printf("  --gdb PORT: wait for a debugger (GDB remote protocol) on 127.0.0.1:PORT\n");
+    printf("  --gdb PORT: wait for a debugger (GDB remote protocol) on 127.0.0.1:PORT (or HOST:PORT)\n");
   }
 
   nuonEnv.videoDisplayCycleCount = 0;

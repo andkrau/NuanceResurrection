@@ -317,6 +317,15 @@ public:
   static constexpr size_t KPRINT_RING_SIZE = 32;
   static constexpr size_t KPRINT_LINE_LENGTH = 100;
 
+  // Debugger hooks (gdb_stub.cpp), all null unless a debugger is connected.
+  // debugAfterPacket runs after each MPE's packet and ends the cycle early by
+  // returning true; debugEvent reports hardware events (DEBUG_EVENT_*);
+  // debugOutput gets the program's kprintf text.
+  enum { DEBUG_EVENT_INTERRUPT, DEBUG_EVENT_COMM, DEBUG_EVENT_DMA, DEBUG_EVENT_FIELD };
+  bool (*debugAfterPacket)(uint32 mpeIndex) = nullptr;
+  void (*debugEvent)(int kind, uint32 mpeIndex, uint32 a, uint32 b, uint32 c, uint32 d) = nullptr;
+  void (*debugOutput)(const char *text) = nullptr;
+
 private:
   bool StrToCtrlrBitnum(const char* str, unsigned int *bitnum);
   bool ParseJoyButtonConf(char buf[1025], unsigned int* bitnum, ControllerButtonMapping* mapping);

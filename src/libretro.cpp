@@ -42,6 +42,7 @@
 #include "timer.h"
 #include "Bios.h"
 #include "archive.h"
+#include "gdb_stub.h"
 
 #ifndef USE_A64_JIT
 // The NUANCE_PERF time split samples these. Only the Arm64 backend sets them while it runs
@@ -98,6 +99,8 @@ GLWindow display;
 
 // Globals
 NuonEnvironment nuonEnv;
+static GdbStub gdbServer(nuonEnv); // core option nuance_gdb
+static std::string gdbGamePath;    // for the debugger's monitor reset
 bool bQuit = false;
 bool bRun = false;
 std::string g_ISOPath;
@@ -726,6 +729,7 @@ void retro_set_environment(retro_environment_t cb)
         { "nuance_spinner_sensitivity", "Analog stick sensitivity; 100%|10%|20%|30%|40%|50%|60%|70%|80%|90%|110%|120%|130%|140%|150%|175%|200%|250%|300%|400%" },
         { "nuance_spinner_inertia", "Analog stick weight (inertia); 100%|0%|10%|20%|30%|40%|50%|60%|70%|80%|90%|110%|120%|130%|140%|150%|160%|170%|180%|190%|200%" },
         { "nuance_spinner_invert", "Analog stick direction; normal|reversed" },
+        { "nuance_gdb", "GDB debug server on 127.0.0.1 (when a game is loaded, it waits for a debugger); disabled|5555|5556|5557|2345|1234" },
         { nullptr, nullptr }
     };
     cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*)variables);
@@ -1012,6 +1016,32 @@ bool retro_load_game(const struct retro_game_info *game)
         emuThreadWanted = bWantThread;
     }
 
+    // With the GDB debug server on, the program waits at its entry point for a
+    // debugger, and the emulation stays on this thread, where the server is
+    {
+        struct retro_variable var = { "nuance_gdb", nullptr };
+        const int port = (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) ? atoi(var.value) : 0; // "disabled" reads as 0
+        if (port > 0) {
+            if (!gdbServer.Listening()) {
+                gdbServer.onMessage = [](const char* text) { log_printf("libretro: GDB server: %s\n", text); };
+                gdbServer.onScreenshot = [](const char* file) { return SaveVideoPng(file, FB_WIDTH, FB_HEIGHT); };
+                gdbServer.onReset = []() {
+                    nuonEnv.ResetForReload();
+                    if (nuonEnv.mpe[3].LoadNuonRomFile(gdbGamePath.c_str()) || nuonEnv.mpe[3].LoadCoffFile(gdbGamePath.c_str())) {
+                        nuonEnv.SetDVDBaseFromFileName(gdbGamePath.c_str());
+                        nuonEnv.mpe[3].Go();
+                        gdbServer.Hold();
+                    }
+                };
+                gdbServer.Listen(port);
+            }
+            gdbGamePath = gamePath;
+            gdbServer.SetProgram(gamePath);
+            gdbServer.Hold();
+            emuThreadWanted = false;
+        }
+    }
+
     log_printf("libretro: game loaded successfully\n");
     return true;
 }
@@ -1025,6 +1055,7 @@ void retro_unload_game(void)
     t3kScores::Tick(true);
     bRun = false;
     game_loaded = false;
+    gdbServer.ReportExit(0);
     VideoCleanup();
 }
 
@@ -1097,6 +1128,8 @@ static void RunEmulation(const bool bThreaded)
                 perf_packets[i] += ran;
                 mpeCredit[i] -= ran;
                 packetsThisRound += ran;
+                if (nuonEnv.debugAfterPacket && nuonEnv.debugAfterPacket(i)) // a debugger stops the target here
+                    break;
             }
         // A round in which no MPE ran a packet - each one halted, out of its
         // allowance, or waiting for a video field - will be followed by more
@@ -1208,6 +1241,9 @@ static void RunEmulation(const bool bThreaded)
         }
 
         nuonEnv.TriggerScheduledInterrupts();
+
+        if (gdbServer.Connected() && gdbServer.CheckStop())
+            break;
     }
 }
 
@@ -1639,7 +1675,11 @@ void retro_run(void)
         StartEmuThread();
         log_printf("libretro: emulation runs on its own thread\n");
     }
-    if (!emuThreaded)
+    // The GDB debug server: while it has the program stopped, nothing runs and
+    // the frame shows the last picture
+    if (gdbServer.Listening() && !gdbServer.Poll(gdbServer.Stopped() ? 10 : 0))
+        environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, nullptr); // the debugger killed the program
+    if (!emuThreaded && !gdbServer.Stopped())
         RunEmulation(false);
 
     // The emulation thread is held at a step boundary while the picture is

@@ -1907,6 +1907,8 @@ bool MPE::FetchDecodeExecute()
             pcexec = intvec2;
             //set imaskHw2 flag
             intctl |= (1U << 5);
+            if(nuonEnv.debugEvent)
+              nuonEnv.debugEvent(NuonEnvironment::DEBUG_EVENT_INTERRUPT, mpeIndex, 1U << inten2sel, 2, rzi2, 0);
           }
         }
         else if((intctl & ((1U << 3) | (1U << 1))) == 0)
@@ -1921,6 +1923,8 @@ bool MPE::FetchDecodeExecute()
             pcexec = intvec1;
             //set imaskHw1 flag
             intctl |= (1U << 1);
+            if(nuonEnv.debugEvent)
+              nuonEnv.debugEvent(NuonEnvironment::DEBUG_EVENT_INTERRUPT, mpeIndex, intsrc & inten1, 1, rzi1, 0);
           }
         }
       }

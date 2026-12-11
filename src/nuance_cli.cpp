@@ -112,6 +112,7 @@ struct Options
   uint32 cyclesPerUs = 20;
   uint32 breakAddress = 0;
   int gdbPort = 0;
+  std::string gdbHost;
   bool framesGiven = false;
   double timeoutSeconds = 0;
   bool jit = true;
@@ -168,8 +169,8 @@ static void Usage()
     "  --out DIR           where screenshots and dumps go, default .\n"
     "  --report FILE       write the JSON report there instead of stdout\n"
     "  --break ADDR        stop when an MPE reaches this (hex) address\n"
-    "  --gdb PORT          wait for a debugger (GDB remote protocol) on 127.0.0.1:PORT; the\n"
-    "                      MPEs are its threads 1-4; implies --no-jit and no frame limit\n"
+    "  --gdb [HOST:]PORT   wait for a debugger (GDB remote protocol) on 127.0.0.1:PORT, or HOST:PORT;\n"
+    "                      the MPEs are its threads 1-4; implies --no-jit and no frame limit\n"
     "  --cycles-per-us N   emulation loop cycles per emulated microsecond, default 20; 0 = host clock\n"
     "  --timeout SECONDS   give up after this much host time\n"
     "  --no-jit            interpreter only\n"
@@ -198,7 +199,11 @@ static bool ParseArgs(int argc, char *argv[], Options &opt)
     else if (a == "--shot-every") { if (!(v = next("a count"))) return false; opt.shotEvery = strtoull(v, nullptr, 0); }
     else if (a == "--out") { if (!(v = next("a directory"))) return false; opt.outDir = v; }
     else if (a == "--report") { if (!(v = next("a file"))) return false; opt.reportFile = v; }
-    else if (a == "--gdb") { if (!(v = next("a port"))) return false; opt.gdbPort = atoi(v); }
+    else if (a == "--gdb")
+    {
+      if (!(v = next("a port"))) return false;
+      if (!GdbStub::ParseAddress(v, opt.gdbHost, opt.gdbPort)) { fprintf(stderr, "--gdb takes PORT or HOST:PORT\n"); return false; }
+    }
     else if (a == "--break") { if (!(v = next("an address"))) return false; opt.breakAddress = (uint32)strtoul(v, nullptr, 16); }
     else if (a == "--cycles-per-us") { if (!(v = next("a count"))) return false; opt.cyclesPerUs = (uint32)strtoul(v, nullptr, 0); }
     else if (a == "--timeout") { if (!(v = next("seconds"))) return false; opt.timeoutSeconds = atof(v); }
@@ -516,10 +521,19 @@ int main(int argc, char *argv[])
   nuonEnv.debugLogFile = kprintfOut ? kprintfOut : stderr;
 
   const std::string gamePath = ResolveGameFile(opt.game.c_str());
-  bool loaded = !gamePath.empty() && nuonEnv.mpe[3].LoadNuonRomFile(gamePath.c_str());
-  if (!gamePath.empty() && !loaded)
-    loaded = nuonEnv.mpe[3].LoadCoffFile(gamePath.c_str());
-  if (!loaded)
+  auto loadGame = [&]() {
+    bool ok = !gamePath.empty() && nuonEnv.mpe[3].LoadNuonRomFile(gamePath.c_str());
+    if (!gamePath.empty() && !ok)
+      ok = nuonEnv.mpe[3].LoadCoffFile(gamePath.c_str());
+    if (!ok)
+      return false;
+    nuonEnv.SetDVDBaseFromFileName(gamePath.c_str());
+    for (int i = 0; i < 4; i++)
+      nuonEnv.mpe[i].breakpointAddress = opt.breakAddress;
+    nuonEnv.mpe[3].Go();
+    return true;
+  };
+  if (!loadGame())
   {
     fprintf(stderr, "cannot load %s\n", opt.game.c_str());
     printf("{\"game\": %s, \"result\": \"load_failed\"}\n", JsonString(opt.game).c_str());
@@ -527,17 +541,20 @@ int main(int argc, char *argv[])
     CloseOffscreenGL();
     return EXIT_LOAD_FAILED;
   }
-  nuonEnv.SetDVDBaseFromFileName(gamePath.c_str());
-  for (int i = 0; i < 4; i++)
-    nuonEnv.mpe[i].breakpointAddress = opt.breakAddress;
-  nuonEnv.mpe[3].Go();
   bRun = true;
 
   // With --gdb the program waits at its entry point for the debugger
   GdbStub gdb(nuonEnv);
   if (opt.gdbPort)
   {
-    if (!gdb.Listen(opt.gdbPort))
+    gdb.SetProgram(gamePath);
+    gdb.onScreenshot = [&](const char *file) { return video && SaveScreenshot(file); };
+    gdb.onReset = [&]() {
+      nuonEnv.ResetForReload();
+      if (loadGame())
+        gdb.Hold();
+    };
+    if (!gdb.Listen(opt.gdbPort, opt.gdbHost))
     {
       CleanupArchives();
       CloseOffscreenGL();
