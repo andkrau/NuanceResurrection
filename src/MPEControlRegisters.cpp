@@ -145,7 +145,7 @@ uint32 MPE::ReadControlRegister(const uint32 address, const uint32 entrypRegs[48
     case 0x51:
       return odmacptr & 0x207FFFF0U;
     case 0x60:
-      return mdmactl & ~((3U << 14) | (1U << 8) | 0xFU);
+      return mdmactl & ~((1U << 8) | 0xFU);
     case 0x61:
       return mdmacptr & 0x207FFFF0U;
     case 0x7E:
@@ -543,6 +543,7 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
         {
           //clear any errors, and reset the read and write counts to zero
           done_cnt_wr = done_cnt_rd = 0;
+          mdmactl &= ~(MDMACTL_CMD_ERROR | MDMACTL_DMPE_ERROR);
           mdmactl |= (1U << 9);
         }
         else
@@ -578,6 +579,9 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
         }
       }
 
+      //writing a one to an error bit clears it
+      mdmactl &= ~(data & (MDMACTL_CMD_ERROR | MDMACTL_DMPE_ERROR));
+
       mdmactl |= ((done_cnt_wr << 24) | (done_cnt_rd << 16) | (data & 0x60U));
       return;
     }
@@ -609,9 +613,10 @@ do_mdmacmd: // for batch commands
             default:
               break;
           }
-          if(dmaflags & (1U << 30)) // batch? -> repeat //!! was data before, but this should lead to potentially endless loops?
+          //batch? -> next command. As on the hardware, a batch ends at a command error, or when the command
+          //pointer would leave its 32K byte range.
+          if((dmaflags & (1U << 30)) && NextBatchDMACommand(*this, 16))
           {
-            mdmacptr += 16;
             goto do_mdmacmd;
           }
           else
@@ -656,10 +661,12 @@ do_mdmacmd: // for batch commands
           const uint32 xptr = intaddr;
           uint32 yptr = SwapBytes(dmacmd[3]);
           intaddr = SwapBytes(dmacmd[4]);
-          DMABiLinear(*this,dmaflags,baseaddr,xptr,yptr,intaddr);
-          if(dmaflags & (1U << 30)) // batch? -> repeat
+          const bool ok = DMABiLinear(*this,dmaflags,baseaddr,xptr,yptr,intaddr);
+          if(!ok)
+            mdmactl |= MDMACTL_CMD_ERROR;
+          //batch? -> next command (a bilinear command takes two vectors)
+          if(ok && (dmaflags & (1U << 30)) && NextBatchDMACommand(*this, 32))
           {
-            mdmacptr += 16;
             goto do_mdmacmd;
           }
           else
@@ -703,15 +710,16 @@ do_mdmacmd: // for batch commands
         {
           //motion predictor DMA for the MPEG motion compensation unit
           const uint32 ints = MpegHW_MotionCommand(dmaflags, baseaddr, intaddr, SwapBytes(dmacmd[3]));
-          if(dmaflags & (1U << 30)) // batch? -> repeat
+          if((dmaflags & (1U << 30)) && NextBatchDMACommand(*this, 16)) // batch? -> next command
           {
-            mdmacptr += 16;
             goto do_mdmacmd;
           }
           TriggerInterrupt(ints);
           return;
         }
         default:
+          //type 1 is not a DMA type: a command error, which also ends a batch
+          mdmactl |= MDMACTL_CMD_ERROR;
           return;
       }
 

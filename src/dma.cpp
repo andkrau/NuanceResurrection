@@ -984,7 +984,15 @@ void DMALinear(MPE &mpe)
   DMALinear(mpe,flags,baseaddr,intaddr);
 }
 
-void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
+//Runs a bilinear transfer through the handler table. Returns false when the table has no code for the command's
+//pixel mode: the command is not carried out, and the DMA controller treats it as a command error.
+static bool RunBilinearDMAHandler(const BilinearDMAHandler handler, MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
+{
+  handler(mpe,flags,baseaddr,xinfo,yinfo,intaddr);
+  return handler != UnimplementedBilinearDMAHandler;
+}
+
+bool DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
   // T3K special cases to optimize perf for these tiny batches (usually overall just ~16-64 values to write)
   // Note that these could be removed again, as also handled with the 'standard' pipeline, its just a much simpler codepath/early-out
@@ -1037,7 +1045,7 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
       }
     }
 
-    return;
+    return true;
   }
   // continue with non-special-optimized DMA path:
 
@@ -1057,7 +1065,7 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
       MessageBox(NULL,"whichRoutine>>4 not found","DMABiLinear Error",MB_OK);
 #endif
       //whichRoutine = 0;
-      return;
+      return false;
       break;
     case 1:
       whichRoutine = 0;
@@ -1086,8 +1094,7 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
       {
         case 0:
         case 8:
-          BilinearDMAHandlers[whichRoutine](mpe,flags,baseaddr,xinfo,yinfo,intaddr);
-          return;
+          return RunBilinearDMAHandler(BilinearDMAHandlers[whichRoutine],mpe,flags,baseaddr,xinfo,yinfo,intaddr);
           break;
         default:
           whichRoutine = 0;
@@ -1096,38 +1103,32 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
       break;
     case 6:
     case 7:
-      BilinearDMAHandlers[whichRoutine](mpe,flags,baseaddr,xinfo,yinfo,intaddr);
-      return;
+      return RunBilinearDMAHandler(BilinearDMAHandlers[whichRoutine],mpe,flags,baseaddr,xinfo,yinfo,intaddr);
       break;
     case 8:
-      BilinearDMAHandlers[whichRoutine](mpe,flags,baseaddr,xinfo,yinfo,intaddr);
-      return;
+      return RunBilinearDMAHandler(BilinearDMAHandlers[whichRoutine],mpe,flags,baseaddr,xinfo,yinfo,intaddr);
       break;
     case 9:
     case 10:
     case 11:
-      BilinearDMAHandlers[whichRoutine](mpe,flags,baseaddr,xinfo,yinfo,intaddr);
-      return;
+      return RunBilinearDMAHandler(BilinearDMAHandlers[whichRoutine],mpe,flags,baseaddr,xinfo,yinfo,intaddr);
       break;
     case 12:
-      BilinearDMAHandlers[whichRoutine](mpe,flags,baseaddr,xinfo,yinfo,intaddr);
-      return;
+      return RunBilinearDMAHandler(BilinearDMAHandlers[whichRoutine],mpe,flags,baseaddr,xinfo,yinfo,intaddr);
       break;
     case 13:
     case 14:
-      BilinearDMAHandlers[whichRoutine](mpe,flags,baseaddr,xinfo,yinfo,intaddr);
-      return;
+      return RunBilinearDMAHandler(BilinearDMAHandlers[whichRoutine],mpe,flags,baseaddr,xinfo,yinfo,intaddr);
       break;
     case 15:
-      BilinearDMAHandlers[whichRoutine](mpe,flags,baseaddr,xinfo,yinfo,intaddr);
-      return;
+      return RunBilinearDMAHandler(BilinearDMAHandlers[whichRoutine],mpe,flags,baseaddr,xinfo,yinfo,intaddr);
       break;
     default:
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
       MessageBox(NULL,"whichRoutine>>4 not found","DMABiLinear Error",MB_OK);
 #endif
       //whichRoutine = 0;
-      return;
+      return false;
       break;
   }
 
@@ -1139,7 +1140,7 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
     MessageBox(NULL,"Chained DMA not supported","DMABiLinear Error",MB_OK);
 #endif
-    return;
+    return false;
   }
 
   const bool bRemote = flags & (1U << 28);
@@ -1690,6 +1691,8 @@ void DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint
       pDest16 += destBStep;
     }
   }
+
+  return true;
 }
 
 void DMABiLinear(MPE &mpe)
@@ -1705,6 +1708,18 @@ void DMABiLinear(MPE &mpe)
   nuonEnv.cycleCounter += (25 + (((xinfo >> 16) & 0x3FFU) * ((yinfo >> 16) & 0x3FFU)));
 
   DMABiLinear(mpe,flags,baseaddr,xinfo,yinfo,intaddr);
+}
+
+bool NextBatchDMACommand(MPE &mpe, const uint32 cmdSize)
+{
+  const uint32 next = mpe.mdmacptr + cmdSize;
+  if((next ^ mpe.mdmacptr) & ~0x7FFFU)
+  {
+    mpe.mdmactl |= MDMACTL_DMPE_ERROR;
+    return false;
+  }
+  mpe.mdmacptr = next;
+  return true;
 }
 
 void DMADo(MPE &mpe)
@@ -1735,7 +1750,7 @@ void DMADo(MPE &mpe)
     mpe.mdmacptr = cmdBlock;
 
     while(true) {
-    const uint32* const cmdptr = (uint32 *)nuonEnv.GetPointerToMemory(mpe.mpeIndex,cmdBlock,false);
+    const uint32* const cmdptr = (uint32 *)nuonEnv.GetPointerToMemory(mpe.mpeIndex,mpe.mdmacptr,false);
     const uint32 dmaflags = SwapBytes(cmdptr[0]);
     const uint32 baseaddr = SwapBytes(cmdptr[1]);
           uint32 intaddr = SwapBytes(cmdptr[2]);
@@ -1752,19 +1767,24 @@ void DMADo(MPE &mpe)
         const uint32 xptr = intaddr;
         const uint32 yptr = SwapBytes(cmdptr[3]);
         intaddr = SwapBytes(cmdptr[4]);
-        DMABiLinear(mpe,dmaflags,baseaddr,xptr,yptr,intaddr);
+        if(!DMABiLinear(mpe,dmaflags,baseaddr,xptr,yptr,intaddr))
+        {
+          //a command error ends a batch
+          mpe.mdmactl |= MDMACTL_CMD_ERROR;
+          return;
+        }
         break;
       }
       default:
 #ifdef ENABLE_EMULATION_MESSAGEBOXES
         MessageBox(NULL, "(dmaflags >> 14) & 0x03U not found", "DMADo Error", MB_OK);
 #endif
+        mpe.mdmactl |= MDMACTL_CMD_ERROR;
         return;
     }
 
-    if(dmaflags & (1U << 30)) // batch? -> repeat the loop
-      mpe.mdmacptr += 16;
-    else
+    //batch? -> next command (a bilinear command takes two vectors)
+    if(!(dmaflags & (1U << 30)) || !NextBatchDMACommand(mpe, (((dmaflags >> 14) & 0x03U) == 3) ? 32 : 16))
       return;
     }
   }
