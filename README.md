@@ -149,6 +149,7 @@ The Linux version can load games directly from ISO, CHD or ZIP/RAR/7z files (plu
 ./nuance /path/to/game.zip
 ./nuance /path/to/game.iso
 ./nuance /path/to/NUON/nuon.run
+./nuance --gdb 5555 game.cof   # wait for a debugger, see Debugging with LLDB (--gdb)
 ```
 
 Audio output uses miniaudio (bundled) which auto-detects PulseAudio or ALSA.
@@ -182,6 +183,7 @@ The Windows build can also load games directly from ISO, CHD and ZIP files
 Nuance.exe C:\path\to\game.zip
 Nuance.exe C:\path\to\game.iso
 Nuance.exe C:\path\to\NUON\nuon.run
+Nuance.exe --gdb 5555 C:\path\to\game.cof   (wait for a debugger, see Debugging with LLDB (--gdb))
 ```
 
 You can also drag-and-drop a `.run` / `.cd` / `.cof` / `.nuon` / `.iso` / `.chd` / `.img` / `.zip`
@@ -386,6 +388,60 @@ Exit codes: 0 ran all frames, 2 load failed, 3 all MPEs halted, 4 breakpoint (`-
 ```
 
 Buttons: `UP DOWN LEFT RIGHT A B START NUON L R C_UP C_DOWN C_LEFT C_RIGHT`.
+
+`nuance-cli` can also be a debug server: see Debugging with LLDB (--gdb) below.
+
+## Debugging with LLDB (--gdb)
+
+`--gdb PORT` makes Nuance a debug server for the GDB remote protocol, so that a debugger can stop,
+step and inspect a NUON program. It works in the Windows and Linux builds and in `nuance-cli`:
+
+```
+./nuance --gdb 5555 game.cof         (Linux)
+Nuance.exe --gdb 5555 game.cof       (Windows: --gdb goes before the file name)
+./nuance-cli --gdb 5555 game.cof     (headless)
+```
+
+Nuance loads the program, stops before its first instruction and waits for a debugger on
+`127.0.0.1:PORT`. A program loaded later (Load File, F2, drag and drop) waits for it the same way. A
+debugger can also attach while a program runs, which stops it. The four MPEs are the debugger's
+threads 1 to 4, named MPE0 to MPE3, and all of them stop together. Breakpoints are kept by Nuance and checked before every
+instruction packet, so program memory is never patched; while a debugger is connected, the JIT is off.
+When the debugger detaches, the program runs on; when it kills the program, Nuance quits.
+`nuance-cli --gdb` runs until the program ends unless `--frames` is given.
+
+LLDB from [nuon-llvm](https://github.com/jim-edwards/nuon-llvm) knows the NUON. Give it the program
+as ELF (`-Wl,--elf` when linking with nuon-llvm's clang) for symbols and source-level debugging:
+
+```bash
+lldb game.elf -o "gdb-remote 5555"
+```
+
+### Visual Studio Code
+
+The [LLDB DAP](https://marketplace.visualstudio.com/items?itemName=llvm-vs-code-extensions.lldb-dap)
+extension debugs in the editor with nuon-llvm's `lldb-dap`: set `lldb-dap.executable-path` in the
+VS Code settings to it, and add an attach configuration to `.vscode/launch.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Nuance",
+      "type": "lldb-dap",
+      "request": "attach",
+      "program": "${workspaceFolder}/game.elf",
+      "gdb-remote-port": 5555
+    }
+  ]
+}
+```
+
+Start Nuance with `--gdb 5555`, then start debugging (F5). Breakpoints set in the editor, stepping,
+the call stack and variables work as usual. The extension lets the program run once it has attached,
+so set a breakpoint (on `main`, say) before starting to stop early. Stopping the debugger detaches,
+and the program runs on.
 
 ## printf Debugging (kprintf) Support
 
@@ -837,6 +893,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Fix a breakpoint address of 0 stopping the emulator whenever an MPE reached address 0
 - Fix Nuance.sln not finding the embedded shader files (C1083 on video_generic.vs)
 - Optimize BDMA8 16<->32bit conversions
+- Add a GDB remote protocol debug server (`--gdb PORT`) to the Windows and Linux builds and `nuance-cli`, for LLDB and VS Code
 - Fix bug in JIT version of BUTT instruction
 - Fix bug in JIT versions of MUL_SV... with >>svshift
 - Fix `and`, `or`, `eor` and `ftst #n, <>#m` with n from 16 to 31: llama writes an immediate extension before them, which makes n unsigned (instructiontest test 205)

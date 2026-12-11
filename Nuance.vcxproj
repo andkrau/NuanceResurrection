@@ -312,6 +312,7 @@
     <ClCompile Include="src\file.cpp">
     </ClCompile>
     <ClCompile Include="src\FlashEEPROM.cpp" />
+    <ClCompile Include="src\gdb_stub.cpp" />
     <ClCompile Include="src\GLWindow.cpp" />
     <ClCompile Include="src\InputManager.cpp" />
     <ClCompile Include="src\InstructionCache.cpp">
@@ -420,6 +421,7 @@
     <ClInclude Include="external\xxhash.h" />
     <ClInclude Include="src\file.h" />
     <ClInclude Include="src\FlashEEPROM.h" />
+    <ClInclude Include="src\gdb_stub.h" />
     <ClInclude Include="src\GLWindow.h" />
     <ClInclude Include="src\Handlers.h" />
     <ClInclude Include="src\iso9660.h" />

@@ -30,6 +30,7 @@
 #include "Bios.h"
 #include "byteswap.h"
 #include "comm.h"
+#include "gdb_stub.h"
 #include "ExecuteMEM.h"
 #include "GLWindow.h"
 #include "joystick.h"
@@ -110,6 +111,8 @@ struct Options
   uint64 shotEvery = 0;
   uint32 cyclesPerUs = 20;
   uint32 breakAddress = 0;
+  int gdbPort = 0;
+  bool framesGiven = false;
   double timeoutSeconds = 0;
   bool jit = true;
   bool video = true;
@@ -165,6 +168,8 @@ static void Usage()
     "  --out DIR           where screenshots and dumps go, default .\n"
     "  --report FILE       write the JSON report there instead of stdout\n"
     "  --break ADDR        stop when an MPE reaches this (hex) address\n"
+    "  --gdb PORT          wait for a debugger (GDB remote protocol) on 127.0.0.1:PORT; the\n"
+    "                      MPEs are its threads 1-4; implies --no-jit and no frame limit\n"
     "  --cycles-per-us N   emulation loop cycles per emulated microsecond, default 20; 0 = host clock\n"
     "  --timeout SECONDS   give up after this much host time\n"
     "  --no-jit            interpreter only\n"
@@ -188,11 +193,12 @@ static bool ParseArgs(int argc, char *argv[], Options &opt)
       return argv[++i];
     };
     const char *v = nullptr;
-    if (a == "--frames") { if (!(v = next("a count"))) return false; opt.frames = strtoull(v, nullptr, 0); }
+    if (a == "--frames") { if (!(v = next("a count"))) return false; opt.frames = strtoull(v, nullptr, 0); opt.framesGiven = true; }
     else if (a == "--script") { if (!(v = next("a file"))) return false; opt.script = v; }
     else if (a == "--shot-every") { if (!(v = next("a count"))) return false; opt.shotEvery = strtoull(v, nullptr, 0); }
     else if (a == "--out") { if (!(v = next("a directory"))) return false; opt.outDir = v; }
     else if (a == "--report") { if (!(v = next("a file"))) return false; opt.reportFile = v; }
+    else if (a == "--gdb") { if (!(v = next("a port"))) return false; opt.gdbPort = atoi(v); }
     else if (a == "--break") { if (!(v = next("an address"))) return false; opt.breakAddress = (uint32)strtoul(v, nullptr, 16); }
     else if (a == "--cycles-per-us") { if (!(v = next("a count"))) return false; opt.cyclesPerUs = (uint32)strtoul(v, nullptr, 0); }
     else if (a == "--timeout") { if (!(v = next("seconds"))) return false; opt.timeoutSeconds = atof(v); }
@@ -457,6 +463,13 @@ int main(int argc, char *argv[])
     return EXIT_USAGE;
   }
 
+  if (opt.gdbPort)
+  {
+    opt.jit = false; // breakpoints are checked between interpreted packets
+    if (!opt.framesGiven)
+      opt.frames = ~0ull;
+  }
+
   std::vector<ScriptEvent> events;
   if (!opt.script.empty() && !LoadScript(opt.script, events))
     return EXIT_SCRIPT_FAILED;
@@ -520,6 +533,26 @@ int main(int argc, char *argv[])
   nuonEnv.mpe[3].Go();
   bRun = true;
 
+  // With --gdb the program waits at its entry point for the debugger
+  GdbStub gdb(nuonEnv);
+  if (opt.gdbPort)
+  {
+    if (!gdb.Listen(opt.gdbPort))
+    {
+      CleanupArchives();
+      CloseOffscreenGL();
+      return EXIT_LOAD_FAILED;
+    }
+    gdb.Hold();
+    if (!gdb.Poll(-1))
+    {
+      CleanupArchives();
+      CloseOffscreenGL();
+      return EXIT_DONE;
+    }
+  }
+  bool gdbKill = false;
+
   // The loop of the standalone frontends, except that time is emulated (unless --cycles-per-us 0) and
   // audio is paced at its real period length and drained right away, as nobody listens
   const time_t wallStart = time(nullptr);
@@ -543,6 +576,12 @@ int main(int argc, char *argv[])
   while (frame < opt.frames && !scriptEnd)
   {
     nuonEnv.ExecuteCycle();
+
+    if (gdb.Connected() && gdb.CheckStop() && !gdb.Poll(-1))
+    {
+      gdbKill = true;
+      break;
+    }
 
     if ((nuonEnv.loopCycles % 500) == 0)
     {
@@ -623,6 +662,13 @@ int main(int argc, char *argv[])
         if (controller)
           controller[1].buttons = SwapBytes(held);
 
+        // a debugger may attach again after the last one left (which stops the program)
+        if (gdb.Listening() && (!gdb.Poll(0) || (gdb.Stopped() && !gdb.Poll(-1))))
+        {
+          gdbKill = true;
+          scriptEnd = true;
+        }
+
         if (opt.shotEvery && (frame % opt.shotEvery) == 0)
         {
           char name[32];
@@ -657,6 +703,8 @@ int main(int argc, char *argv[])
       break;
     }
   }
+  if (gdb.Connected() && !gdbKill)
+    gdb.ReportExit(0);
   const double wallSeconds = difftime(time(nullptr), wallStart);
 
   for (const auto &d : opt.dumpMem)
