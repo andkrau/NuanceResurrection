@@ -260,12 +260,17 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
 
       if(!prevGoState && (mpectl & MPECTRL_MPEGO))
       {
-        if(((mpectl & MPECTRL_MPECYCLETYPE) >> 24) == 9)
+        //Spec (pcfetch): "It may only be written when the mpeGo bit in mpectl is cleared, and it
+        //must always be written to with a valid program address before setting that bit." So an
+        //MPE that was stopped (e.g. by halt) and given a new pcfetch starts there, not after the
+        //instruction that stopped it
+        if(pcfetchWritten || (((mpectl & MPECTRL_MPECYCLETYPE) >> 24) == 9))
         {
           pcexec = pcfetch;
           mpectl &= ~MPECTRL_MPECYCLETYPE;
           ecuSkipCounter = 0;
         }
+        pcfetchWritten = false;
         InvalidateICache();
         nativeCodeCache.Flush();
         if (MPE_IRAM_BASE < invalidateRegionStart)
@@ -296,6 +301,7 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
       if(mpectl & MPECTRL_MPEGO) // per spec only writable while mpeGo is clear
         return;
       pcfetch = data & 0xFFFFFFFEU;
+      pcfetchWritten = true;
       return;
     case 0x6:
       pcroute = data & 0xFFFFFFFEU;

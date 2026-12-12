@@ -380,6 +380,7 @@ public:
   uint32 interpreterInvalidateRegionEnd;
 
   bool bInvalidateInterpreterCache;
+  bool pcfetchWritten; // pcfetch was written while halted: the next start fetches from there
   bool bInvalidateInstructionCaches;
   bool bInterpretedBranchTaken;
   bool nuances_use_tempreg_union; // steers which pointer to 48 MPE Regs is used, either reg_union or tempreg_union, which is then passed to the Nuances
@@ -555,6 +556,7 @@ public:
   inline void Go()
   {
     mpectl |= MPECTRL_MPEGO;
+    pcfetchWritten = false; // the caller has set pcexec itself
   }
 
   inline void TriggerInterrupt(const uint32 which)
