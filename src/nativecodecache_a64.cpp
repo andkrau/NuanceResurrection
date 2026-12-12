@@ -110,10 +110,12 @@ public:
   const char *reason = nullptr;
 };
 
-BlockErrorHandler g_errorHandler;
+// thread_local: with MPE threads two MPEs can compile blocks at once
+thread_local BlockErrorHandler g_errorHandler;
 
 // What the flags hold at the point being emitted. One block is compiled at a
-// time, so this is file state, reset at the start of each block.
+// time per thread (with MPE Threads, two MPEs can compile at once), so this
+// is thread state, reset at the start of each block.
 enum class Carry
 {
   Unknown,
@@ -128,7 +130,7 @@ struct FlagState
   Carry carry;
 };
 
-FlagState g_flags;
+thread_local FlagState g_flags;
 
 inline void FlagsUnknown()
 {

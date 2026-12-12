@@ -63,6 +63,10 @@ static unsigned perfFramesAtLastReport = 0;
 
 // Emulation thread state (see "Emulation thread" below).
 static std::thread emuThread;
+static bool opt_mpe_threads; // core option nuance_mpe_threads, read at load (see MPE Threads below)
+
+
+
 static bool emuThreaded = false;
 static bool emuThreadWanted = false;
 static unsigned emuClockEpoch = 0;   // counts games loaded; RunEmulation restarts its clocks when it changes
@@ -697,6 +701,8 @@ static void ApplyCoreOptions()
     var = { "nuance_spinner_invert", nullptr };
     if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
         spinnerDirection = !strcmp(var.value, "reversed") ? -1.0f : 1.0f;
+    var = { "nuance_mpe_threads", nullptr };
+    opt_mpe_threads = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !strcmp(var.value, "enabled");
     var = { "nuance_max_fps", nullptr };
     if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && strcmp(var.value, "config file") != 0) {
         const int fps = atoi(var.value); // "unlimited" reads as 0
@@ -720,6 +726,7 @@ void retro_set_environment(retro_environment_t cb)
     static const struct retro_variable variables[] = {
         { "nuance_scanlines", "Scanlines (CRT shader); config file|enabled|disabled" },
         { "nuance_max_fps", "Maximum game frame rate; config file|unlimited|30|24|20|15" },
+        { "nuance_mpe_threads", "MPE Threads (experimental, restart); disabled|enabled" },
         { "nuance_t3k_high_scores", "Tempest 3000 high scores; keep|do not keep|erase" },
         { "nuance_controller", "Controller; d-pad only|analog stick|NUON analog stick (not for Tempest 3000)" },
         { "nuance_skip_controller_message", "Skip the 'controller configuration has changed' screen; disabled|enabled" },
@@ -795,9 +802,173 @@ void retro_init(void)
     fflush(stderr);
 }
 
+// ---------------------------------------------------------------------------
+// MPE Threads (core option, experimental, off by default): MPE1+MPE3 on one
+// thread, MPE2+MPE0 on another, in slices of MPE_SLICE steps, the commbus
+// between slices. The per-MPE speed limit (NUANCE_MPE_HZ) holds per slice.
+// ---------------------------------------------------------------------------
+#include <atomic>
+#if defined(__linux__) || defined(__ANDROID__)
+#include <sched.h>
+#include <algorithm>
+#endif
+static const uint32 MPE_SLICE = 100;
+
+struct MpeWorker {
+    std::thread thread;
+    uint32 mask = 0; // the MPEs this thread runs, bit i = MPE i
+    int cpu = -1; // core the thread is pinned to, -1 = left to the system
+    std::atomic<uint32> go{0}, done{0};
+};
+static MpeWorker mpe_workers[2];
+static std::atomic<bool> mpe_workers_quit{false};
+static bool mpe_workers_running;
+
+static inline void cpu_relax()
+{
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield");
+#endif
+}
+
+// Waiting for the other threads between slices: spin only briefly, then
+// yield, so a thread that shares its core with the one it waits for (the
+// system may put two of them on one core) hands the core over instead of
+// burning the time slice the other thread needs to finish
+static const uint32 MPE_SPIN = 256;
+
+#if defined(__linux__) || defined(__ANDROID__)
+// The cores to pin MPE1's and MPE2's threads to: the two fastest of those
+// the process may run on (by their highest clock, so the big cores of a
+// big.LITTLE CPU), or none with fewer than three, where pinning could only
+// crowd out the frontend's thread
+static void mpe_workers_pick_cpus()
+{
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) return;
+    std::vector<std::pair<long, int>> cpus; // (max clock, cpu)
+    for (int c = 0; c < CPU_SETSIZE; ++c) {
+        if (!CPU_ISSET(c, &allowed)) continue;
+        long khz = 0;
+        char path[96];
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
+        if (FILE* f = fopen(path, "r")) { if (fscanf(f, "%ld", &khz) != 1) khz = 0; fclose(f); }
+        cpus.push_back({khz, c});
+    }
+    if (cpus.size() < 3) return;
+    // fastest first; among equals the higher numbers, as big cores usually come last
+    std::sort(cpus.begin(), cpus.end(), [](const std::pair<long, int>& a, const std::pair<long, int>& b) {
+        return a.first != b.first ? a.first > b.first : a.second > b.second; });
+    mpe_workers[0].cpu = cpus[0].second;
+    mpe_workers[1].cpu = cpus[1].second;
+}
+
+static void mpe_worker_pin(const MpeWorker* w)
+{
+    if (w->cpu < 0) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(w->cpu, &set);
+    sched_setaffinity(0, sizeof(set), &set); // 0: the calling thread
+}
+#else
+static void mpe_workers_pick_cpus() {}
+static void mpe_worker_pin(const MpeWorker*) {}
+#endif
+
+// one step of the MPEs in mask, in the single loop's order (3 to 0)
+static uint64 mpe_steps_done[4]; // packets run per MPE, each written by one thread only
+
+static inline void mpe_step(uint32 mask)
+{
+    for (int i = 3; i >= 0; --i)
+        if ((mask & (1u << i)) && (i != 3 || nuonEnv.MPE3wait_fieldCounter == 0)) {
+            MPE& m = nuonEnv.mpe[i];
+            m.FetchDecodeExecute();
+            mpe_steps_done[i] += m.cycleCounter;
+        }
+}
+
+static void mpe_worker_main(MpeWorker* w)
+{
+    mpe_worker_pin(w);
+    uint32 seen = 0, idle = 0;
+    while (!mpe_workers_quit.load(std::memory_order_relaxed)) {
+        const uint32 g = w->go.load(std::memory_order_acquire);
+        if (g == seen) {
+            // within a frame the next slice comes within microseconds: spin
+            // briefly, then yield; between frames the frontend sleeps, so
+            // after a while sleep, and an idle core costs nothing
+            if (++idle < MPE_SPIN) cpu_relax();
+            else if (idle < 20000) std::this_thread::yield();
+            else std::this_thread::sleep_for(std::chrono::microseconds(100));
+            continue;
+        }
+        idle = 0;
+        seen = g;
+        for (uint32 k = 0; k < MPE_SLICE; ++k)
+            mpe_step(w->mask);
+        w->done.store(g, std::memory_order_release);
+    }
+}
+
+static void mpe_workers_start()
+{
+    if (mpe_workers_running) return;
+    mpe_workers_quit = false;
+    mpe_workers[0].cpu = mpe_workers[1].cpu = -1;
+    mpe_workers_pick_cpus();
+    for (int i = 0; i < 2; ++i) {
+        mpe_workers[i].mask = i == 0 ? (1u << 1) | (1u << 3) : (1u << 2) | (1u << 0);
+        mpe_workers[i].go = 0;
+        mpe_workers[i].done = 0;
+        mpe_workers[i].thread = std::thread(mpe_worker_main, &mpe_workers[i]);
+    }
+    mpe_workers_running = true;
+    if (mpe_workers[0].cpu >= 0)
+        log_printf("libretro: MPE1+MPE3 and MPE2+MPE0 run on threads of their own, on cores %d and %d\n", mpe_workers[0].cpu, mpe_workers[1].cpu);
+    else
+        log_printf("libretro: MPE1+MPE3 and MPE2+MPE0 run on threads of their own\n");
+}
+
+static void mpe_workers_stop()
+{
+    if (!mpe_workers_running) return;
+    mpe_workers_quit = true;
+    for (auto& w : mpe_workers)
+        if (w.thread.joinable()) w.thread.join();
+    mpe_workers_running = false;
+}
+
+// one slice: the two threads run their MPEs while this one waits, then the
+// commbus delivers what was sent during the slice
+static void mpe_run_slice()
+{
+    for (auto& w : mpe_workers)
+        w.go.fetch_add(1, std::memory_order_release);
+    for (auto& w : mpe_workers)
+        for (uint32 spin = 0; w.done.load(std::memory_order_acquire) != w.go.load(std::memory_order_relaxed); ++spin) {
+            if (spin < MPE_SPIN) cpu_relax();
+            else std::this_thread::yield();
+        }
+    // the count of pending sends was updated from several threads: take it
+    // from the MPEs' transmit buffers instead, then deliver, one packet per
+    // call, as many as went out
+    uint32 pending = 0;
+    for (int i = 0; i < 4; ++i)
+        if (nuonEnv.mpe[i].commctl & COMM_XMIT_BUFFER_FULL_BIT) pending++;
+    nuonEnv.pendingCommRequests = pending;
+    for (int n = 0; n < 8 && nuonEnv.pendingCommRequests; ++n)
+        DoCommBusController();
+}
+
 void retro_deinit(void)
 {
-    StopEmuThread();
+    StopEmuThread(); // first: the emulation thread may be waiting on a slice
+    mpe_workers_stop();
     log_printf("libretro: retro_deinit\n");
     CleanupArchives();
 }
@@ -1031,6 +1202,7 @@ bool retro_load_game_special(unsigned, const struct retro_game_info*, size_t) { 
 void retro_unload_game(void)
 {
     StopEmuThread();
+    mpe_workers_stop();
     nuonEnv.flashEEPROM.SaveIfChanged();
     t3kScores::Tick(true);
     bRun = false;
@@ -1084,6 +1256,8 @@ static void RunEmulation(const bool bThreaded)
 #else
     const bool bPerfOn = false;
 #endif
+    if (opt_mpe_threads && !mpe_workers_running)
+        mpe_workers_start();
     while (bRun && (bThreaded ? (!emuMainWants.load(std::memory_order_relaxed) && !emuThreadStop.load(std::memory_order_relaxed)) : !nuonEnv.trigger_render_video))
     {
         cycles++;
@@ -1100,6 +1274,25 @@ static void RunEmulation(const bool bThreaded)
         // the critical path. See docs/arm64-jit-plan.md.)
         const bool bOthersRun = !mpeHz || (mpeCredit[0] > 0 && mpeCredit[1] > 0 && mpeCredit[2] > 0);
         uint32 packetsThisRound = 0;
+        if (mpe_workers_running) {
+            // MPE Threads: a slice of MPE_SLICE steps on the two threads
+            // instead of one round here (cycles counts the steps, so the
+            // timer check below still comes every 5000). The speed limit
+            // holds per slice: none runs while MPE0 to MPE2 are all out of
+            // allowance, which then counts as an idle round
+            if (!mpeHz || mpeCredit[0] > 0 || mpeCredit[1] > 0 || mpeCredit[2] > 0) {
+                uint64 before[4];
+                for (int i = 0; i < 4; i++) before[i] = mpe_steps_done[i];
+                mpe_run_slice();
+                cycles += MPE_SLICE - 1;
+                for (int i = 0; i < 4; i++) {
+                    const uint32 ran = (uint32)(mpe_steps_done[i] - before[i]);
+                    perf_packets[i] += ran;
+                    mpeCredit[i] -= ran;
+                    packetsThisRound += ran;
+                }
+            }
+        } else
         for (int i = 3; i >= 0; --i)
             if ((i == 3) ? (bOthersRun && nuonEnv.MPE3wait_fieldCounter == 0) : (!mpeHz || mpeCredit[i] > 0)) {
                 nuonEnv.mpe[i].FetchDecodeExecute();
