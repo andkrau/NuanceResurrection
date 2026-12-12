@@ -149,6 +149,7 @@ The Linux version can load games directly from ISO, CHD or ZIP/RAR/7z files (plu
 ./nuance /path/to/game.zip
 ./nuance /path/to/game.iso
 ./nuance /path/to/NUON/nuon.run
+./nuance --gdb 5555 game.cof   # wait for a debugger, see Debugging with LLDB (--gdb)
 ```
 
 Audio output uses miniaudio (bundled) which auto-detects PulseAudio or ALSA.
@@ -182,6 +183,7 @@ The Windows build can also load games directly from ISO, CHD and ZIP files
 Nuance.exe C:\path\to\game.zip
 Nuance.exe C:\path\to\game.iso
 Nuance.exe C:\path\to\NUON\nuon.run
+Nuance.exe --gdb 5555 C:\path\to\game.cof   (wait for a debugger, see Debugging with LLDB (--gdb))
 ```
 
 You can also drag-and-drop a `.run` / `.cd` / `.cof` / `.nuon` / `.iso` / `.chd` / `.img` / `.zip`
@@ -386,6 +388,97 @@ Exit codes: 0 ran all frames, 2 load failed, 3 all MPEs halted, 4 breakpoint (`-
 ```
 
 Buttons: `UP DOWN LEFT RIGHT A B START NUON L R C_UP C_DOWN C_LEFT C_RIGHT`.
+
+`nuance-cli` can also be a debug server: see Debugging with LLDB (--gdb) below.
+
+## Debugging with LLDB (--gdb)
+
+`--gdb PORT` makes Nuance a debug server for the GDB remote protocol, so that a debugger can stop,
+step and inspect a NUON program. It works in the Windows and Linux builds, in `nuance-cli` and in the
+libretro core (core option *GDB debug server*):
+
+```
+./nuance --gdb 5555 game.cof         (Linux)
+Nuance.exe --gdb 5555 game.cof       (Windows: --gdb goes before the file name)
+./nuance-cli --gdb 5555 game.cof     (headless)
+```
+
+Nuance loads the program, stops before its first instruction and waits for a debugger on
+`127.0.0.1:PORT` (`--gdb HOST:PORT` listens on another address; anyone who can reach it can control
+the emulator). A program loaded later (Load File, F2, drag and drop) waits for it the same way. A
+debugger can also attach while a program runs, which stops it. The four MPEs are the debugger's
+threads 1 to 4, named MPE0 to MPE3, and all of them stop together. Breakpoints are kept by Nuance and checked before every
+instruction packet, so program memory is never patched; while a debugger is connected, the JIT is off.
+When the debugger detaches, the program runs on; when it kills the program, Nuance quits (RetroArch closes
+the game).
+`nuance-cli --gdb` runs until the program ends unless `--frames` is given.
+
+LLDB from [nuon-llvm](https://github.com/jim-edwards/nuon-llvm) knows the NUON. Give it the program
+as ELF (`-Wl,--elf` when linking with nuon-llvm's clang) for symbols and source-level debugging:
+
+```bash
+lldb game.elf -o "gdb-remote 5555"
+```
+
+Besides breakpoints, steps and Ctrl-C, the program stops for:
+
+- **Watchpoints** (`watchpoint set variable score`): when a watched value changes, after the packet
+  that changed it, on the MPE that ran that packet (write watchpoints only).
+- **Crashes**: an exception that the MPE raises - MPE3's `halt`, a `breakpoint` instruction on any MPE,
+  or an error bit in `excepsrc` - stops the program with SIGABRT, SIGTRAP, SIGILL or SIGSEGV and says
+  which. When every MPE has halted, the program has ended, and the debugger is told so.
+- **Event breakpoints**, set with monitor commands (below): a BIOS call, an interrupt, a comm bus
+  packet, a DMA transfer, or a number of video fields.
+
+The program's `kprintf` output appears in the debugger as it runs. Monitor commands (in LLDB,
+`process plugin packet monitor COMMAND`; in VS Code's Debug Console, the same after a backquote)
+do what a debugger cannot do by itself:
+
+| Command | Does |
+|---|---|
+| `status` | the MPEs: pc, interrupt and exception registers, comm bus, the overlay each runs |
+| `break bios [NAME...]` | stop at every BIOS call, or at these (`MemAlloc`, `VidSync`, ...), before it runs |
+| `break interrupt [NAME...]` | stop when an MPE takes an interrupt (`commrecv`, `audio`, ...) |
+| `break comm`, `break dma` | stop when an MPE sends a comm bus packet, or starts a DMA transfer |
+| `break field [N]` | stop after N video fields |
+| `break`, `break clear [KIND]` | list the event breakpoints; remove them |
+| `bios-symbols [FILE]` | write a symbol file of the BIOS for LLDB, so its routines and calls have names in backtraces |
+| `overlays` | the overlays (sections of the program that run from MPE local memory) each MPE holds, and which one runs |
+| `screenshot [FILE]` | save the picture as a PNG file |
+| `dump [MPE] [FILE]` | save an MPE's local memory |
+| `reset` | load the program again at the next continue; it stops at its entry point |
+| `jit [on\|off]` | the JIT (while it is on, breakpoints and steps can be missed) |
+
+`bios-symbols` prints the two LLDB commands that load the file (`target modules add` and
+`target modules load`). Threads of MPEs that run an overlay are named with it (`MPE1 spritec`). LLDB
+keeps one section per address, so of several overlays that share their addresses, only the first one
+in the ELF file has symbols. Nuance also tells LLDB its memory regions (`memory region ADDR`).
+
+### Visual Studio Code
+
+The [LLDB DAP](https://marketplace.visualstudio.com/items?itemName=llvm-vs-code-extensions.lldb-dap)
+extension debugs in the editor with nuon-llvm's `lldb-dap`: set `lldb-dap.executable-path` in the
+VS Code settings to it, and add an attach configuration to `.vscode/launch.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Nuance",
+      "type": "lldb-dap",
+      "request": "attach",
+      "program": "${workspaceFolder}/game.elf",
+      "gdb-remote-port": 5555
+    }
+  ]
+}
+```
+
+Start Nuance with `--gdb 5555`, then start debugging (F5). Breakpoints set in the editor, stepping,
+the call stack and variables work as usual. The extension lets the program run once it has attached,
+so set a breakpoint (on `main`, say) before starting to stop early. Stopping the debugger detaches,
+and the program runs on.
 
 ## printf Debugging (kprintf) Support
 
@@ -861,6 +954,8 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Fix a breakpoint address of 0 stopping the emulator whenever an MPE reached address 0
 - Fix Nuance.sln not finding the embedded shader files (C1083 on video_generic.vs)
 - Optimize BDMA8 16<->32bit conversions
+- Add a GDB remote protocol debug server (`--gdb PORT`) to the Windows and Linux builds and `nuance-cli`, for LLDB and VS Code
+- The GDB debug server also stops for watchpoints, crashes and BIOS calls, interrupts, comm bus packets, DMA and video fields, passes `kprintf` output to the debugger, has monitor commands (status, BIOS symbols, overlays, screenshot, dump, reset), listens on another address with `--gdb HOST:PORT`, and is in the libretro core
 - Fix bug in JIT version of BUTT instruction
 - Fix bug in JIT versions of MUL_SV... with >>svshift
 - Fix `and`, `or`, `eor` and `ftst #n, <>#m` with n from 16 to 31: llama writes an immediate extension before them, which makes n unsigned (instructiontest test 205)

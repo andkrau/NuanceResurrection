@@ -162,6 +162,9 @@
     <ClCompile Include="src\FlashEEPROM.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\gdb_stub.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\GLWindow.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -393,6 +396,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\FlashEEPROM.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gdb_stub.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\GLWindow.h">

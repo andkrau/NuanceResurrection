@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <mutex>
+#include <vector>
 #include "gl_headers.h"
 
 #include "GLWindow.h"
@@ -17,6 +18,7 @@
 void libretro_log_info(const char* text); // libretro.cpp
 #endif
 #include "video.h"
+#include "miniz.h"
 //---------------------------------------------------------------------------
 
 extern NuonEnvironment nuonEnv;
@@ -2002,6 +2004,58 @@ void VideoReset()
   bCanDisplayVideo = false;
   bMainChannelActive = false;
   bOverlayChannelActive = false;
+}
+
+bool SaveVideoPng(const char *file, const int width, const int height)
+{
+#if !defined(NUANCE_GLES)
+  // GLEW loads the entry points: without framebuffer objects (OpenGL 1.1, such as Windows' own) they are null
+  if(!glGenFramebuffers || !glGenRenderbuffers || !glCheckFramebufferStatus)
+    return false;
+#endif
+  GLint oldFramebuffer = 0, oldViewport[4];
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFramebuffer);
+  glGetIntegerv(GL_VIEWPORT, oldViewport);
+
+  GLuint fbo = 0, colorBuffer = 0;
+  glGenFramebuffers(1, &fbo);
+  glGenRenderbuffers(1, &colorBuffer);
+  glBindRenderbuffer(GL_RENDERBUFFER, colorBuffer);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, width, height);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colorBuffer);
+
+  bool ok = false;
+  if(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+  {
+    glViewport(0, 0, width, height);
+    glClearColor(0.f, 0.f, 0.f, 1.f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    RenderVideo(width, height);
+
+    std::vector<uint8> pixels((size_t)width * height * 4);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    for(size_t i = 3; i < pixels.size(); i += 4)
+      pixels[i] = 255; // the picture's alpha is not transparency
+
+    size_t len = 0;
+    void * const png = tdefl_write_image_to_png_file_in_memory_ex(pixels.data(), width, height, 4, &len, MZ_DEFAULT_LEVEL, MZ_TRUE); // GL rows are bottom-up
+    if(png)
+    {
+      FILE * const f = fopen(file, "wb");
+      ok = f && fwrite(png, 1, len, f) == len;
+      if(f)
+        fclose(f);
+      mz_free(png);
+    }
+  }
+
+  glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)oldFramebuffer);
+  glViewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
+  glDeleteFramebuffers(1, &fbo);
+  glDeleteRenderbuffers(1, &colorBuffer);
+  return ok;
 }
 
 void VideoCleanup()

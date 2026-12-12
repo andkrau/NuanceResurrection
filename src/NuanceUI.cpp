@@ -1103,6 +1103,14 @@ bool NuanceUI_IsVisible() { return g_ShowStatusPanel || g_RegsPanelMpe >= 0; }
 void NuanceUI_SetVisible(bool v) { g_ShowStatusPanel = v; }
 void NuanceUI_TogglePause() {}
 
+// A message on stderr and, once the UI is up, as a toast
+void NuanceUI_ShowMessage(const char* text)
+{
+    fprintf(stderr, "%s\n", text);
+    fflush(stderr);
+    if (g_ImGuiReady) ShowToast(text);
+}
+
 // Update window title with FPS and status
 void NuanceUI_UpdateTitle(int kcs, int fps)
 {
