@@ -1106,14 +1106,14 @@ render_main_buffer:
         ? pMainChannelBuffer : (void*)mainChannelBuffer;
     if(bMainTexturePixType != pixType) // format change or never created?
     {
-      glTexImage2D(TEXTURE_TARGET,0,mainInternalTextureFormat, ALLOCATED_TEXTURE_WIDTH, ALLOCATED_TEXTURE_HEIGHT, 0,mainExternalTextureFormat,mainPixelType, mainPixels);
+      // Storage only: the frame holds src_width x src_height pixels (at its own stride), not the
+      // allocated size, so filling the whole texture from it read rows at the wrong stride and past
+      // its end (a frame of garbage at each pixel type change). The upload below fills it.
+      glTexImage2D(TEXTURE_TARGET,0,mainInternalTextureFormat, ALLOCATED_TEXTURE_WIDTH, ALLOCATED_TEXTURE_HEIGHT, 0,mainExternalTextureFormat,mainPixelType, nullptr);
       bMainTexturePixType = pixType;
     }
-    else
-    {
-      UploadChannelTexture(videoTexInfo.mainTexPBO, structMainChannel.src_width, structMainChannel.src_height, mainInternalTextureBPC, mainExternalTextureFormat, mainPixelType, mainPixels,
-        (mainPixels == pMainChannelBuffer) ? (GLsizei)ChannelStride(structMainChannel) : structMainChannel.src_width); // direct from NUON memory: honour the DMA-flags stride
-    }
+    UploadChannelTexture(videoTexInfo.mainTexPBO, structMainChannel.src_width, structMainChannel.src_height, mainInternalTextureBPC, mainExternalTextureFormat, mainPixelType, mainPixels,
+      (mainPixels == pMainChannelBuffer) ? (GLsizei)ChannelStride(structMainChannel) : structMainChannel.src_width); // direct from NUON memory: honour the DMA-flags stride
 
     if(bUseSeparateThread) gfx_lock.unlock();
   }
@@ -1134,14 +1134,12 @@ render_main_buffer:
         ? pOverlayChannelBuffer : (void*)overlayChannelBuffer;
     if(bOverlayTexturePixType != pixType) // format change or never created?
     {
-      glTexImage2D(TEXTURE_TARGET,0,osdInternalTextureFormat, ALLOCATED_TEXTURE_WIDTH, ALLOCATED_TEXTURE_HEIGHT, 0,osdExternalTextureFormat, osdPixelType, osdPixels);
+      // Storage only, as the main channel's: the upload below fills it
+      glTexImage2D(TEXTURE_TARGET,0,osdInternalTextureFormat, ALLOCATED_TEXTURE_WIDTH, ALLOCATED_TEXTURE_HEIGHT, 0,osdExternalTextureFormat, osdPixelType, nullptr);
       bOverlayTexturePixType = pixType;
     }
-    else
-    {
-      UploadChannelTexture(videoTexInfo.osdTexPBO, structOverlayChannel.src_width, structOverlayChannel.src_height, osdInternalTextureBPC, osdExternalTextureFormat, osdPixelType, osdPixels,
-        (osdPixels == pOverlayChannelBuffer) ? (GLsizei)ChannelStride(structOverlayChannel) : structOverlayChannel.src_width);
-    }
+    UploadChannelTexture(videoTexInfo.osdTexPBO, structOverlayChannel.src_width, structOverlayChannel.src_height, osdInternalTextureBPC, osdExternalTextureFormat, osdPixelType, osdPixels,
+      (osdPixels == pOverlayChannelBuffer) ? (GLsizei)ChannelStride(structOverlayChannel) : structOverlayChannel.src_width);
 
     if(bUseSeparateThread) gfx_lock.unlock();
   }
