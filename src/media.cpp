@@ -343,6 +343,9 @@ void MediaInitMPE(const uint32 i)
 
   //Mask interrupts
   nuonEnv.mpe[i].intctl = 0xAA;
+  //start afresh at the entry point below: a branch the MPE had pending when it was halted (its
+  //delay slots not yet done) would otherwise be taken after the first packet
+  nuonEnv.mpe[i].ecuSkipCounter = 0;
   nuonEnv.mpe[i].UpdateInvalidateRegion(MPE_IRAM_BASE, MPE::overlayLengths[i]);
 
   //Set pcexec to the minibios spinwait routine.
