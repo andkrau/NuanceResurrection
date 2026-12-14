@@ -192,7 +192,7 @@ void TickMediaCallbacks(MPE &mpe)
     // Copy the block into NUON RAM: "intermediate buffer -> real destination" that real HW/DVD would do as the data streams in
     if(top.destAddr != 0 && !top.data.empty())
     {
-      void* const dest = nuonEnv.GetPointerToMemory(mpe.mpeIndex, top.destAddr);
+      void* const dest = nuonEnv.GetPointerToBiosParam(mpe, top.destAddr, (uint32)top.data.size());
       if(dest)
         memcpy(dest, top.data.data(), top.data.size());
     }
@@ -424,7 +424,7 @@ void MediaOpen(MPE &mpe)
 
     if(handle)
     {    
-      uint32 * const pBlockSize = (uint32 *)nuonEnv.GetPointerToMemory(mpe.mpeIndex, mpe.regs[3]);
+      uint32 * const pBlockSize = (uint32 *)nuonEnv.GetPointerToBiosParam(mpe, mpe.regs[3], sizeof(uint32));
       if(pBlockSize)
       {
         *pBlockSize = SwapBytes((uint32)BLOCK_SIZE_DVD);
@@ -433,7 +433,7 @@ void MediaOpen(MPE &mpe)
       const char * const baseString = nuonEnv.GetDVDBase();
 
       //Treat iso9660 device reads as DVD device reads
-      const char * name = (char *)nuonEnv.GetPointerToMemory(mpe.mpeIndex, mpe.regs[1]);
+      const char * name = (char *)nuonEnv.GetPointerToBiosParam(mpe, mpe.regs[1]);
       if(!strncmp("/iso9660/",name,9))
       {
         name = &name[9];
@@ -501,7 +501,7 @@ void MediaGetInfo(MPE &mpe)
   {
     if((handle >= FIRST_DVD_FD) && (handle <= LAST_DVD_FD))
     {
-      MediaDevInfo * const pDevInfo = (MediaDevInfo*)nuonEnv.GetPointerToMemory(mpe.mpeIndex, devInfo);
+      MediaDevInfo * const pDevInfo = (MediaDevInfo*)nuonEnv.GetPointerToBiosParam(mpe, devInfo, sizeof(MediaDevInfo));
 
       const uint32 id = SwapBytes((uint32)handle);
       const uint32 datarate = SwapBytes((uint32)DATA_RATE_DVD);
@@ -806,7 +806,7 @@ void MediaRead(MPE &mpe)
     else
     {
       // No callback: copy immediately/synchronously so data is visible the moment MediaRead returns
-      void* const pBuf = nuonEnv.GetPointerToMemory(mpe.mpeIndex, buffer);
+      void* const pBuf = nuonEnv.GetPointerToBiosParam(mpe, buffer, blockcount * BLOCK_SIZE_DVD);
       if(pBuf)
         memcpy(pBuf, intermediate.data(), intermediate.size());
       mpe.regs[0] = 0;
@@ -814,7 +814,7 @@ void MediaRead(MPE &mpe)
 #else
     // Legacy sync path: copy + tail-call shim
     {
-      void* const pBuf = nuonEnv.GetPointerToMemory(mpe.mpeIndex, buffer);
+      void* const pBuf = nuonEnv.GetPointerToBiosParam(mpe, buffer, blockcount * BLOCK_SIZE_DVD);
       if(pBuf)
         memcpy(pBuf, intermediate.data(), intermediate.size());
     }
@@ -835,7 +835,7 @@ void MediaRead(MPE &mpe)
     // Too-short read: copy whatever we got (callers may want to see the partial data), then MCB_ERROR via the callback
     if(readCount > 0)
     {
-      void* const pBuf = nuonEnv.GetPointerToMemory(mpe.mpeIndex, buffer);
+      void* const pBuf = nuonEnv.GetPointerToBiosParam(mpe, buffer, readCount * BLOCK_SIZE_DVD);
       if(pBuf)
         memcpy(pBuf, intermediate.data(), (size_t)readCount * BLOCK_SIZE_DVD);
     }
@@ -912,7 +912,7 @@ void MediaWrite(MPE &mpe)
     return;
   }
 
-  const void* pBuf = nuonEnv.GetPointerToMemory(mpe.mpeIndex, buffer);
+  const void* pBuf = nuonEnv.GetPointerToBiosParam(mpe, buffer);
   fseek(outFile, startblock * BLOCK_SIZE_DVD, SEEK_SET);
   const uint32 writeCount = (uint32)fwrite(pBuf, BLOCK_SIZE_DVD, blockcount, outFile);
   fclose(outFile);
@@ -993,7 +993,7 @@ void MediaIoctl(MPE &mpe)
           PE_SetDiscFile(fileNameArray[handle]);
           if(value)
           {
-            uint32* const ptr = (uint32 *)nuonEnv.GetPointerToMemory(mpe.mpeIndex, value);
+            uint32* const ptr = (uint32 *)nuonEnv.GetPointerToBiosParam(mpe, value, sizeof(uint32));
             //in: a block of the file, out: its disc sector (libmovie passes a clip's first block and
             //presents from the sector returned)
             *ptr = SwapBytes(PE_DISC_FILE_SECTOR + SwapBytes(*ptr));

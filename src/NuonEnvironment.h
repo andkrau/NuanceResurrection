@@ -125,6 +125,10 @@ public:
   void *GetPointerToMemoryUntraced(const uint32 mpe_idx, const uint32 address, const bool bCheckAddress);
 #endif
   void *GetPointerToSystemMemory(const uint32 address, const bool bCheckAddress = true);
+  // A pointer that a program passed to a BIOS call. As GetPointerToMemory, but an address in the memory of
+  // another MPE ($20800000 + for MPE1, $21000000 + for MPE2, $21800000 + for MPE3) leads to that MPE.
+  // $20000000 + is the calling MPE. writeLength: number of bytes the call writes there, 0 if it only reads
+  void *GetPointerToBiosParam(const MPE &caller, const uint32 address, const uint32 writeLength = 0);
   void InitBios();
   void InitAudio();
   void CloseAudio();
