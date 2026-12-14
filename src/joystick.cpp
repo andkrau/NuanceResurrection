@@ -89,6 +89,13 @@ void DeviceDetect(MPE &mpe)
 {
   const uint32 slot = mpe.regs[0];
 
+  // no such slot (programs also pass -1), or no Controller array yet: nothing changed
+  if((slot >= NUM_CONTROLLER_ENTRIES) || !controller)
+  {
+    mpe.regs[0] = 0xFFFFFFFFU;
+    return;
+  }
+
   if(slot == 1)
   {
     uint32 config = SwapBytes(controller[1].config);
