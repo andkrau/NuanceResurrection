@@ -58,11 +58,10 @@ set_property(TARGET miniaudio_impl PROPERTY POSITION_INDEPENDENT_CODE ON)
 # path share — turning on miniz's archive APIs replaces the older inline
 # external/miniz copy we used to ship.
 set(MINIZ_ARCHIVE_APIS ON CACHE BOOL "" FORCE)
-# nuance-cli (option below) writes its screenshots with miniz's PNG encoder, which needs the deflate API
+# Screenshots (nuance-cli's, and the debug server's monitor screenshot) are PNG files from miniz's
+# encoder, which needs the deflate API
 option(NUANCE_BUILD_CLI "Also build nuance-cli, the headless test runner (Linux)" OFF)
-if(NUANCE_BUILD_CLI)
-    set(MINIZ_DEFLATE_APIS ON CACHE BOOL "" FORCE)
-endif()
+set(MINIZ_DEFLATE_APIS ON CACHE BOOL "" FORCE)
 set(MINIZ_STDIO        ON CACHE BOOL "" FORCE)
 set(WITH_LZMA_ASM      OFF CACHE BOOL "" FORCE)  # avoid MASM/arm64 asm path
 set(BUILD_SHARED_LIBS  OFF CACHE BOOL "" FORCE)
@@ -256,15 +255,16 @@ if(BUILD_LIBRETRO)
     # build has no imgui (imgui_static is standalone-only) and pulling it in
     # dragged X11 headers into a build that has none on macOS.
     list(FILTER NUANCE_SOURCES EXCLUDE REGEX "NuanceMain|GLWindow|InputManager|NuanceUI|imgui_impl")
-    add_library(nuance_libretro SHARED ${NUANCE_SOURCES} src/libretro.cpp)
+    add_library(nuance_libretro SHARED ${NUANCE_SOURCES} src/libretro.cpp src/gdb_stub.cpp)
     set_target_properties(nuance_libretro PROPERTIES PREFIX "" OUTPUT_NAME "nuance_libretro")
     target_compile_definitions(nuance_libretro PRIVATE LIBRETRO)
     set(NUANCE_TARGET nuance_libretro)
 else()
+ # gdb_stub: the debug server behind --gdb PORT
  if(NOT WIN32)
-    add_executable(nuance ${NUANCE_SOURCES})
+    add_executable(nuance ${NUANCE_SOURCES} src/gdb_stub.cpp)
  else()
-    add_executable(nuance WIN32 ${NUANCE_SOURCES})
+    add_executable(nuance WIN32 ${NUANCE_SOURCES} src/gdb_stub.cpp)
  endif()
     set(NUANCE_TARGET nuance)
 endif()
@@ -372,7 +372,7 @@ endif()
 # timeEndPeriod / timeGetDevCaps), which lives in winmm — needed by both the
 # standalone exe and the libretro core.
 if(WIN32)
-    target_link_libraries(${NUANCE_TARGET} PRIVATE winmm)
+    target_link_libraries(${NUANCE_TARGET} PRIVATE winmm ws2_32) # ws2_32: the GDB debug server's sockets
 endif()
 
 # Windows standalone additionally needs DirectInput8 (InputManager.cpp) and the
@@ -477,7 +477,7 @@ if(NUANCE_BUILD_CLI AND NOT WIN32 AND NOT NUANCE_GLES)
 
     set(NUANCE_CLI_SOURCES ${NUANCE_SOURCES})
     list(FILTER NUANCE_CLI_SOURCES EXCLUDE REGEX "NuanceMain|GLWindow|InputManager|NuanceUI|imgui_impl")
-    add_executable(nuance-cli ${NUANCE_CLI_SOURCES} src/nuance_cli.cpp)
+    add_executable(nuance-cli ${NUANCE_CLI_SOURCES} src/nuance_cli.cpp src/gdb_stub.cpp)
 
     # Same include paths, defines and flags as the main target
     foreach(prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)

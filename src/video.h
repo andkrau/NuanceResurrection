@@ -126,6 +126,8 @@ void VidShowPresentationOverlay(uint32 base, uint32 width, uint32 height, uint32
 void VidEndPresentation();
 void InitializeColorSpaceTables();
 void RenderVideo(int width, int height);
+// Draws the picture into a width x height framebuffer of its own and saves it as a PNG file; needs the GL context
+bool SaveVideoPng(const char *file, int width, int height);
 // When set, RenderVideo keeps the picture at 4:3, centred, with black bars in a window or screen of any other shape
 extern bool bVideoKeep4x3;
 #ifdef LIBRETRO

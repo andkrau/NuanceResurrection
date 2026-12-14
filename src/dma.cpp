@@ -617,6 +617,9 @@ void UnimplementedBilinearDMAHandler(MPE& mpe, const uint32 flags, const uint32 
 
 void DMALinear(MPE& mpe, const uint32 flags, const uint32 baseaddr, const uint32 intaddr)
 {
+  if(nuonEnv.debugEvent)
+    nuonEnv.debugEvent(NuonEnvironment::DEBUG_EVENT_DMA, mpe.mpeIndex, flags, baseaddr, intaddr, 0);
+
   const bool bRemote = flags & (1U << 28);
   const bool bDirect = flags & (1U << 27);
   const bool bDup = (flags & (3U << 26)); //bDup = dup | direct
@@ -994,6 +997,9 @@ static bool RunBilinearDMAHandler(const BilinearDMAHandler handler, MPE &mpe, co
 
 bool DMABiLinear(MPE &mpe, const uint32 flags, const uint32 baseaddr, const uint32 xinfo, const uint32 yinfo, const uint32 intaddr)
 {
+  if(nuonEnv.debugEvent)
+    nuonEnv.debugEvent(NuonEnvironment::DEBUG_EVENT_DMA, mpe.mpeIndex, flags, baseaddr, intaddr, 1);
+
   // T3K special cases to optimize perf for these tiny batches (usually overall just ~16-64 values to write)
   // Note that these could be removed again, as also handled with the 'standard' pipeline, its just a much simpler codepath/early-out
   // Note that these obviously also work for all other apps that trigger these

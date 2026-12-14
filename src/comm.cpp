@@ -45,6 +45,10 @@ void DoCommBusController(void)
 
   const uint32 target = nuonEnv.mpe[currentTransmitID].commctl & COMM_TARGET_ID_BITS;
 
+  if(nuonEnv.debugEvent)
+    nuonEnv.debugEvent(NuonEnvironment::DEBUG_EVENT_COMM, currentTransmitID, target,
+      nuonEnv.mpe[currentTransmitID].commxmit[0], nuonEnv.mpe[currentTransmitID].commxmit[1], nuonEnv.mpe[currentTransmitID].comminfo);
+
   if(target < 4) // target is a MPE?
   {
     if(!(nuonEnv.mpe[target].commctl & (COMM_DISABLED_BITS | COMM_RECV_BUFFER_FULL_BIT)))

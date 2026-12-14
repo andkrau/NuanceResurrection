@@ -29,8 +29,11 @@
 #include "timer.h"
 #include "Bios.h"
 #include "archive.h"
+#include "gdb_stub.h"
 
 NuonEnvironment nuonEnv;
+static GdbStub gdb(nuonEnv); // --gdb PORT
+static string lastLoadedFile; // for the debugger's monitor reset
 
 extern ControllerData *controller;
 
@@ -507,6 +510,12 @@ bool Load(const char* file = nullptr)
       UpdateControlPanelDisplay();
       SetWindowPos(display.hWnd, nuonEnv.bAlwaysOnTop ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
       Run();
+      lastLoadedFile = ofn.lpstrFile;
+      if(gdb.Listening())
+      {
+        gdb.SetProgram(loadPath);
+        gdb.Hold(); // the program waits at its entry point for the debugger
+      }
       return true;
     }
   }
@@ -1209,10 +1218,33 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
   //
 
-  if (lpCmdLine && lpCmdLine[0] != '\0') // load via commandline
+  // --gdb [HOST:]PORT before the file name: a debug server for the GDB remote protocol on 127.0.0.1:PORT
+  const char* cmdLine = lpCmdLine ? lpCmdLine : "";
+  int gdbPort = 0;
+  string gdbHost;
+  if (strncmp(cmdLine, "--gdb ", 6) == 0)
   {
-    string fileName(lpCmdLine);
-    if (lpCmdLine[0] == '\"')
+    const char* const arg = cmdLine + 6;
+    const char* end = strchr(arg, ' ');
+    if (!end)
+      end = arg + strlen(arg);
+    GdbStub::ParseAddress(string(arg, end).c_str(), gdbHost, gdbPort);
+    cmdLine = end;
+    while (*cmdLine == ' ')
+      cmdLine++;
+  }
+  if (gdbPort)
+  {
+    gdb.onMessage = [](const char* text) { SetWindowText(display.hWnd, (string("Nuance - GDB server: ") + text).c_str()); };
+    gdb.onScreenshot = [](const char* file) { return SaveVideoPng(file, 720, 480); };
+    gdb.onReset = []() { static string game; game = lastLoadedFile; Load(game.c_str()); }; // Load stops it at its entry again
+    gdb.Listen(gdbPort, gdbHost);
+  }
+
+  if (cmdLine[0] != '\0') // load via commandline
+  {
+    string fileName(cmdLine);
+    if (cmdLine[0] == '\"')
     {
       size_t idx = fileName.find_last_of('\"');
       if(idx != string::npos)
@@ -1221,7 +1253,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     Load(fileName.c_str());
     load4firsttime = false;
 
-    if (nuonEnv.bStartFullscreen && !nuonEnv.debugLogFile) // dont want fullscreen when programming
+    if (nuonEnv.bStartFullscreen && !nuonEnv.debugLogFile && !gdbPort) // dont want fullscreen when programming
       display.ToggleFullscreen();
   }
   else if(nuonEnv.bAutomaticLoadPopup && Load()) // load via file open popup on start
@@ -1251,12 +1283,19 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
       }
     }
 
+    // while the debugger has the target stopped, this waits for its packets
+    if (gdb.Listening() && !gdb.Poll(gdb.Stopped() ? 15 : 0))
+      bQuit = true; // the debugger killed the program
+
     uint64 cycles = 0;
-    while(bRun && !nuonEnv.trigger_render_video)
+    while(bRun && !gdb.Stopped() && !nuonEnv.trigger_render_video)
     {
       cycles++;
 
       nuonEnv.ExecuteCycle();
+
+      if (gdb.Connected() && gdb.CheckStop())
+        break;
 
       // handle the sysTimer0, sysTimer1 and vidTimer (video refresh at 50/60Hz)
       // note that these all run at the real hostCPU time rate, NOT the actual emulated time/cycles!
@@ -1366,6 +1405,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 /********************************************************************
 CLEANUP AND APPLICATION SHUTDOWN CODE
 ********************************************************************/
+
+  gdb.ReportExit(0);
 
   if(nuonEnv.bRememberWindow)
   {

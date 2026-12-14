@@ -1083,6 +1083,8 @@ void KPrintf(MPE &mpe)
 
     char buf[4096];
     NuonSprintf(mpe, stackPtr + 4, buf, sizeof(buf), str);
+    if (nuonEnv.debugOutput) // a debugger shows the program's output as it runs
+      nuonEnv.debugOutput(buf);
 
     if (nuonEnv.debugLogFile)
     {

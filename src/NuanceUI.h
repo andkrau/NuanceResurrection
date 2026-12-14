@@ -9,5 +9,6 @@ bool NuanceUI_IsVisible();
 void NuanceUI_SetVisible(bool v);
 void NuanceUI_TogglePause();
 void NuanceUI_UpdateTitle(int kcs, int fps);
+void NuanceUI_ShowMessage(const char* text);
 
 #endif
