@@ -82,7 +82,9 @@ void ControllerInitialize(MPE &mpe)
   spinnerPosition = 0;
 
   const uint32 properties = Controller1Properties();
-  controller[1].config = SwapBytes((uint32)(nuonControllerAnnounceAtBoot ? CONTROLLER_CHANGED_BIT : CONTROLLER_STATUS_BIT) | properties);
+  //the controller is connected (status) either way: a program that clears changed itself and then
+  //reads status would otherwise see no controller
+  controller[1].config = SwapBytes((uint32)(nuonControllerAnnounceAtBoot ? CONTROLLER_CHANGED_BIT : 0) | (uint32)CONTROLLER_STATUS_BIT | properties);
 }
 
 void DeviceDetect(MPE &mpe)
