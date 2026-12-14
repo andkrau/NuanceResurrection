@@ -28,6 +28,7 @@
 #include "Bios.h"
 #include "NuanceUI.h"
 #include "archive.h"
+#include "gdb_stub.h"
 #include "liveaudio.h"
 
 NuonEnvironment nuonEnv;
@@ -48,6 +49,7 @@ std::string g_LastLoadedPath;   // original argv path (for Reset → re-Load sam
 static bool load4firsttime = true;
 
 GLWindow display;
+static GdbStub gdb(nuonEnv); // --gdb PORT
 
 static bool GetMPERunStatus(const uint32 which)
 {
@@ -162,6 +164,8 @@ bool Load(const char* file)
     nuonEnv.mpe[3].Go();
     s_loadedOnce = true;
     Run();
+    if (gdb.Listening())
+      gdb.Hold(); // the program waits at its entry point for the debugger
     return true;
   }
   return false;
@@ -191,12 +195,30 @@ int main(int argc, char* argv[])
   // Initialize OpenGL viewport
   OnDisplayResize(display.clientWidth, display.clientHeight);
 
-  if (argc > 1) {
-    if (Load(argv[1]))
+  const char* game = nullptr;
+  int gdbPort = 0;
+  for (int i = 1; i < argc; i++) {
+    if (!strcmp(argv[i], "--gdb") && i + 1 < argc)
+      gdbPort = atoi(argv[++i]);
+    else if (!game)
+      game = argv[i];
+  }
+
+  if (gdbPort) {
+    gdb.onMessage = [](const char* text) {
+      const std::string msg = std::string("GDB server: ") + text;
+      NuanceUI_ShowMessage(msg.c_str());
+    };
+    gdb.Listen(gdbPort);
+  }
+
+  if (game) {
+    if (Load(game))
       load4firsttime = false;
   } else {
-    printf("Usage: nuance <rom_file>\n");
+    printf("Usage: nuance [--gdb PORT] <rom_file>\n");
     printf("  Supported formats: .run, .cd, .nuon, .cof, .iso, .img, .zip, .7z, .chd\n");
+    printf("  --gdb PORT: wait for a debugger (GDB remote protocol) on 127.0.0.1:PORT\n");
   }
 
   nuonEnv.videoDisplayCycleCount = 0;
@@ -206,12 +228,19 @@ int main(int argc, char* argv[])
   {
     display.MessagePump();
 
+    // while the debugger has the target stopped, this waits for its packets
+    if (gdb.Listening() && !gdb.Poll(gdb.Stopped() ? 15 : 0))
+      bQuit = true; // the debugger killed the program
+
     uint64 cycles = 0;
-    while (bRun && !nuonEnv.trigger_render_video)
+    while (bRun && !gdb.Stopped() && !nuonEnv.trigger_render_video)
     {
       cycles++;
 
       nuonEnv.ExecuteCycle();
+
+      if (gdb.Connected() && gdb.CheckStop())
+        break;
 
       if ((cycles % 500) == 0)
       {
@@ -290,12 +319,15 @@ int main(int argc, char* argv[])
       OnDisplayPaint(0, 0);
       nuonEnv.trigger_render_video = false;
     }
-    else if (!bRun)
+    else if (!bRun || gdb.Stopped())
     {
       OnDisplayPaint(0, 0);
-      usleep(16000);
+      if (!gdb.Stopped())
+        usleep(16000);
     }
   }
+
+  gdb.ReportExit(0);
 
   VideoCleanup();
   display.CleanUp();
