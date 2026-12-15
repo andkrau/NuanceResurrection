@@ -31,25 +31,26 @@ bool BilinearZInhibitsWrite(const uint32 zcompare, const uint32 ztarget, const u
 void BilinearWalkOrder(const uint32 bva, const int32 xsize, const int32 xlen, const int32 ylen,
   int32& aStart, int32& aStep, int32& bStart, int32& bStep, int32& aCount, int32& bCount)
 {
+  //a decrement counts down from xpos or ypos, as on the N501 (see DMABiLinear)
   switch(bva)
   {
     default:
     case 0: //horizontal, x increment, y increment
       aStart = 0;                    aStep = 1;      bStart = 0;                    bStep = xsize;  aCount = xlen; bCount = ylen; break;
     case 1: //horizontal, x decrement, y increment
-      aStart = xlen - 1;             aStep = -1;     bStart = 0;                    bStep = xsize;  aCount = xlen; bCount = ylen; break;
+      aStart = 0;                    aStep = -1;     bStart = 0;                    bStep = xsize;  aCount = xlen; bCount = ylen; break;
     case 2: //vertical, y increment, x increment
       aStart = 0;                    aStep = xsize;  bStart = 0;                    bStep = 1;      aCount = ylen; bCount = xlen; break;
     case 3: //vertical, y decrement, x increment
-      aStart = (ylen - 1) * xsize;   aStep = -xsize; bStart = 0;                    bStep = 1;      aCount = ylen; bCount = xlen; break;
+      aStart = 0;                    aStep = -xsize; bStart = 0;                    bStep = 1;      aCount = ylen; bCount = xlen; break;
     case 4: //horizontal, x increment, y decrement
-      aStart = 0;                    aStep = 1;      bStart = (ylen - 1) * xsize;   bStep = -xsize; aCount = xlen; bCount = ylen; break;
+      aStart = 0;                    aStep = 1;      bStart = 0;                    bStep = -xsize; aCount = xlen; bCount = ylen; break;
     case 5: //horizontal, x decrement, y decrement
-      aStart = xlen - 1;             aStep = -1;     bStart = (ylen - 1) * xsize;   bStep = -xsize; aCount = xlen; bCount = ylen; break;
+      aStart = 0;                    aStep = -1;     bStart = 0;                    bStep = -xsize; aCount = xlen; bCount = ylen; break;
     case 6: //vertical, y increment, x decrement
-      aStart = 0;                    aStep = xsize;  bStart = xlen - 1;             bStep = -1;     aCount = ylen; bCount = xlen; break;
+      aStart = 0;                    aStep = xsize;  bStart = 0;                    bStep = -1;     aCount = ylen; bCount = xlen; break;
     case 7: //vertical, y decrement, x decrement
-      aStart = (ylen - 1) * xsize;   aStep = -xsize; bStart = xlen - 1;             bStep = -1;     aCount = ylen; bCount = xlen; break;
+      aStart = 0;                    aStep = -xsize; bStart = 0;                    bStep = -1;     aCount = ylen; bCount = xlen; break;
   }
 }
 
