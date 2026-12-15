@@ -880,6 +880,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - nuance-cli: add `--player-rom FILE`
 - Implement system timer 2 (`TimerInit(2, rate)` and its interrupt); Iron Soldier 3's levels hung on a black screen without it
 - Recompile a packet whose compiled code was dropped from the native code cache, instead of interpreting it until the next full flush
+- Pixel type 6 (32-bit pixels with 32-bit Z): `st_pz` stores the Z value, and the pixel's low byte goes to and from bits 7-0 of the third element, as on a Samsung DVD-N501
 - Fix The Next Tetris' audio skipping and crashes: the memory manager now records a block allocated above all existing ones (MemFree could not find it), and the program's interrupt handlers, comm receive handlers and async media callbacks now run on their own stack, so they no longer overwrite registers that compiled code keeps below r31
 - Implement the BIOS call `_MemLoadCoffX` (load a COFF image from memory); Iron Soldier 3 boot-looped without it
 - MemAlloc no longer hands out system RAM (it gave a program's own code and data away, starting at `$80010000`): as in the VM Labs BIOS, system RAM joins the pool only through `_MemAdd`, which is now implemented

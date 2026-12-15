@@ -601,6 +601,14 @@ void __fastcall _LoadPixelAbsolute(MPE* const __restrict mpe, const void* const 
         regs[2] = (regs[2] - 0x20000000U) & 0xFFC00000U;
       }
 #endif
+      //Type 6: the pixel's low byte, unused in the manual, comes along in
+      //Vn[2] bits 7-0 (measured on a Samsung DVD-N501 by nuon-probe)
+      if(pixType == 0x6)
+#ifdef NUANCE_LITTLE_ENDIAN
+        regs[2] |= pixelData32 >> 24;
+#else
+        regs[2] |= pixelData32 & 0xFFu;
+#endif
       return;
     }
   }
@@ -702,6 +710,14 @@ void Execute_LoadPixelAbsolute(MPE &mpe, const uint32 pRegs[48], const Nuance &n
         mpe.regs[dest+1] = (mpe.regs[dest+1] - 0x20000000U) & 0xFFC00000U;
         mpe.regs[dest+2] = (mpe.regs[dest+2] - 0x20000000U) & 0xFFC00000U;
       }
+      //Type 6: the pixel's low byte, unused in the manual, comes along in
+      //Vn[2] bits 7-0 (measured on a Samsung DVD-N501 by nuon-probe)
+      if(pixType == 0x6)
+#ifdef NUANCE_LITTLE_ENDIAN
+        mpe.regs[dest+2] |= pixelData32 >> 24;
+#else
+        mpe.regs[dest+2] |= pixelData32 & 0xFFu;
+#endif
 
       return;
     }
@@ -791,6 +807,14 @@ void __fastcall _LoadPixelZAbsolute(MPE* const __restrict mpe, const void* const
         regs[1] = (regs[1] - 0x20000000U) & 0xFFC00000U;
         regs[2] = (regs[2] - 0x20000000U) & 0xFFC00000U;
       }
+#endif
+      //Type 6: the pixel's low byte, unused in the manual, comes along in
+      //Vn[2] bits 7-0 (measured on a Samsung DVD-N501 by nuon-probe)
+      if(pixType == 0x6)
+#ifdef NUANCE_LITTLE_ENDIAN
+        regs[2] |= pixelData32 >> 24;
+#else
+        regs[2] |= pixelData32 & 0xFFu;
 #endif
       if(pixType == 0x4)
 #ifdef NUANCE_LITTLE_ENDIAN
@@ -901,6 +925,14 @@ void Execute_LoadPixelZAbsolute(MPE &mpe, const uint32 pRegs[48], const Nuance &
         mpe.regs[dest+1] = (mpe.regs[dest+1] - 0x20000000U) & 0xFFC00000U;
         mpe.regs[dest+2] = (mpe.regs[dest+2] - 0x20000000U) & 0xFFC00000U;
       }
+      //Type 6: the pixel's low byte, unused in the manual, comes along in
+      //Vn[2] bits 7-0 (measured on a Samsung DVD-N501 by nuon-probe)
+      if(pixType == 0x6)
+#ifdef NUANCE_LITTLE_ENDIAN
+        mpe.regs[dest+2] |= pixelData32 >> 24;
+#else
+        mpe.regs[dest+2] |= pixelData32 & 0xFFu;
+#endif
 
       return;
     }
@@ -1332,11 +1364,14 @@ void __fastcall _StorePixelAbsolute(const MPE* const __restrict mpe, void* const
     case 0x6:
     {
       //32 bit
+      //Type 4 keeps the byte in memory; type 6 stores Vn[2] bits 7-0 there
+      //(measured on a Samsung DVD-N501 by nuon-probe)
 #ifdef NUANCE_LITTLE_ENDIAN
-      *((uint32 *)memPtr) = SaturateColorComponents32bit(regs[0], regs[1], regs[2], ChnormOffset) | (*((uint32*)memPtr) & 0xFF000000u);
+      const uint32 low = (pixType == 0x6) ? (regs[2] << 24) : (*((uint32*)memPtr) & 0xFF000000u);
 #else
-      *((uint32 *)memPtr) = SaturateColorComponents32bit(regs[0], regs[1], regs[2], ChnormOffset) | (*((uint32*)memPtr) & 0xFFu);
+      const uint32 low = (pixType == 0x6) ? (regs[2] & 0xFFu) : (*((uint32*)memPtr) & 0xFFu);
 #endif
+      *((uint32 *)memPtr) = SaturateColorComponents32bit(regs[0], regs[1], regs[2], ChnormOffset) | low;
     }
   }
 }
@@ -1387,11 +1422,14 @@ void Execute_StorePixelAbsolute(MPE &mpe, const uint32 pRegs[48], const Nuance &
     case 0x6:
     {
       //32 bit
+      //Type 4 keeps the byte in memory; type 6 stores Vn[2] bits 7-0 there
+      //(measured on a Samsung DVD-N501 by nuon-probe)
 #ifdef NUANCE_LITTLE_ENDIAN
-      *((uint32 *)memPtr) = SaturateColorComponents32bit(pRegs[src], pRegs[src+1], pRegs[src+2], ChnormOffset) | (*((uint32*)memPtr) & 0xFF000000u);
+      const uint32 low = (pixType == 0x6) ? (pRegs[src+2] << 24) : (*((uint32*)memPtr) & 0xFF000000u);
 #else
-      *((uint32 *)memPtr) = SaturateColorComponents32bit(pRegs[src], pRegs[src+1], pRegs[src+2], ChnormOffset) | (*((uint32*)memPtr) & 0xFFu);
+      const uint32 low = (pixType == 0x6) ? (pRegs[src+2] & 0xFFu) : (*((uint32*)memPtr) & 0xFFu);
 #endif
+      *((uint32 *)memPtr) = SaturateColorComponents32bit(pRegs[src], pRegs[src+1], pRegs[src+2], ChnormOffset) | low;
     }
   }
 }
@@ -1430,16 +1468,21 @@ void __fastcall _StorePixelZAbsolute(const MPE* const __restrict mpe, void* cons
     {
       //32 bit
       uint32 pixelData32 = SaturateColorComponents32bit(regs[0], regs[1], regs[2], ChnormOffset);
-      if(pixType == 0x4)
 #ifdef NUANCE_LITTLE_ENDIAN
+      if(pixType == 0x4)
         pixelData32 |= (regs[3] & 0xFF000000u);
+      else //Vn[2] bits 7-0 (measured on a Samsung DVD-N501 by nuon-probe)
+        pixelData32 |= (regs[2] << 24);
 #else
+      if(pixType == 0x4)
         pixelData32 |= (regs[3] >> 24);
+      else
+        pixelData32 |= (regs[2] & 0xFFu);
 #endif
       ((uint32 *)memPtr)[0] = pixelData32;
       //+32Z
-      //if(pixType == 0x6)
-        //((uint32 *)memPtr)[1] = SwapBytes(regs[3]);
+      if(pixType == 0x6)
+        ((uint32 *)memPtr)[1] = SwapBytes(regs[3]);
       return;
     }
   }
@@ -1498,16 +1541,21 @@ void Execute_StorePixelZAbsolute(MPE &mpe, const uint32 pRegs[48], const Nuance 
     {
       //32 bit
       uint32 pixelData32 = SaturateColorComponents32bit(pRegs[src], pRegs[src+1], pRegs[src+2], ChnormOffset);
-      if(pixType == 0x4)
 #ifdef NUANCE_LITTLE_ENDIAN
+      if(pixType == 0x4)
         pixelData32 |= (pRegs[src+3] & 0xFF000000u);
+      else //Vn[2] bits 7-0 (measured on a Samsung DVD-N501 by nuon-probe)
+        pixelData32 |= (pRegs[src+2] << 24);
 #else
+      if(pixType == 0x4)
         pixelData32 |= (pRegs[src+3] >> 24);
+      else
+        pixelData32 |= (pRegs[src+2] & 0xFFu);
 #endif
       ((uint32 *)memPtr)[0] = pixelData32;
       //+32Z
-      //if(pixType == 0x6)
-        //((uint32 *)memPtr)[1] = SwapBytes(pRegs[src+3]);
+      if(pixType == 0x6)
+        ((uint32 *)memPtr)[1] = SwapBytes(pRegs[src+3]);
       return;
     }
   }
