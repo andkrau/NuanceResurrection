@@ -874,6 +874,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Fix regression in Y color saturation (negative Y now 0 again, as intended)
 - Fix video channels stepping of framebuffer rows (now uses the (clamped) DMA-flags width)
 - Fix IL blocks to keep NOP delay slots, so the branch is taken after the second delay slot
+- kprintf prints `%c` (it printed the letter c and skipped the argument)
 - Properly report the analog stick axes: now reports -128..127 instead of -1/0/+1
 - Add `StartFullscreen`, `LockAspect4x3`, `WindowSize`, `WindowPosition` and `RememberWindow` options to nuance.cfg
 - Add `ANALOG_X` and `ANALOG_Y` to the `Controller1Mappings` in nuance.cfg, also configurable in the UI

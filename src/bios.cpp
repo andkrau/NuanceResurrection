@@ -964,6 +964,14 @@ static const char *BuildFmtString(MPE& mpe, uint32& stackPtr, char* fmtString, c
       doEnding = false;
       break;
 
+    case 'c':
+      // A char is passed as an int.
+      *fmtString++ = c;
+      srcFmtString++;
+      typeOut = NPF_TYPE_INT;
+      doEnding = false;
+      break;
+
     case 'p':
       *fmtString++ = '#';
       *fmtString++ = 'x';
