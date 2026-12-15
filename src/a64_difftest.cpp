@@ -433,9 +433,9 @@ bool IsSafeControlRegisterAccess(const InstructionCacheEntry &entry)
         bFound = true;
         break;
       case Handler_StoreScalarControlRegisterImmediate:
-        // A constant written to cc with either coprocessor flag set: constant
-        // propagation deliberately drops those two bits and the interpreter
-        // keeps them. Not something a program does.
+        // A constant written to cc with either coprocessor flag set: the
+        // write leaves those two bits as they were, and constant propagation
+        // no longer knows them. Not something a program does.
         if(((((uint32)fields[FIELD_MEM_TO]) & 0x1FF0) >> 4) == 0x04 && (fields[FIELD_MEM_FROM] & (CC_COPROCESSOR0 | CC_COPROCESSOR1)))
           return false;
         // fall through

@@ -294,7 +294,9 @@ void MPE::WriteControlRegister(const uint32 address, const uint32 data)
       excephalten = data & 0x1FFFU;
       return;
     case 0x4:
-      cc = data & 0x7FFU;
+      //cf0 and cf1 come from the coprocessors: writing cc does not change
+      //them (measured on a Samsung DVD-N501 by nuon-probe)
+      cc = (cc & (CC_COPROCESSOR0 | CC_COPROCESSOR1)) | (data & 0x1FFU);
       return;
     case 0x5:
       //pcfetch: PC value (16-bit aligned).
