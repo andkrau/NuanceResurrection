@@ -2614,10 +2614,12 @@ void EmitControlRegisterStore(EmitterVariables * const vars, const uint32 addres
     case (0x40 >> 4):
       //cc
       {
-      vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x7FFU, srcReg);
+      //cf0 and cf1 are left alone, as in MPE::WriteControlRegister
+      vars->mpe->nativeCodeCache.X86Emit_ANDIR(0x1FFU, srcReg);
       const x86BaseReg baseReg = GetMiscRegWriteBaseReg(vars,REGINDEX_CC);
       const int32 disp = GetMiscRegEmitDisp(vars,REGINDEX_CC);
-      vars->mpe->nativeCodeCache.X86Emit_MOVRM(srcReg, baseReg, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, disp);
+      vars->mpe->nativeCodeCache.X86Emit_ANDIM(CC_COPROCESSOR0 | CC_COPROCESSOR1, x86MemPtr::x86MemPtr_dword, baseReg, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, disp);
+      vars->mpe->nativeCodeCache.X86Emit_ORRM(srcReg, baseReg, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, disp);
       }
       break;
     case (0x80 >> 4):
@@ -2867,7 +2869,10 @@ void EmitControlRegisterStoreImmediate(EmitterVariables * const vars, const uint
       {
       const x86BaseReg baseReg = GetMiscRegWriteBaseReg(vars,REGINDEX_CC);
       const int32 disp = GetMiscRegEmitDisp(vars,REGINDEX_CC);
-      vars->mpe->nativeCodeCache.X86Emit_MOVIM(imm & 0x7FFU, x86MemPtr::x86MemPtr_dword, baseReg, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, disp);
+      //cf0 and cf1 are left alone, as in MPE::WriteControlRegister
+      vars->mpe->nativeCodeCache.X86Emit_ANDIM(CC_COPROCESSOR0 | CC_COPROCESSOR1, x86MemPtr::x86MemPtr_dword, baseReg, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, disp);
+      if(imm & 0x1FFU)
+        vars->mpe->nativeCodeCache.X86Emit_ORIM(imm & 0x1FFU, x86MemPtr::x86MemPtr_dword, baseReg, x86IndexReg::x86IndexReg_none, x86ScaleVal::x86Scale_1, disp);
       }
       break;
     case (0x80 >> 4):
