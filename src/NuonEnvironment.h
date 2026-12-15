@@ -8,6 +8,8 @@
 #include <string>
 #include <cstdio>
 #include <atomic>
+#include <algorithm>
+#include <vector>
 #include "audio.h"
 #include "mpe.h"
 #include "InputManager.h"
@@ -334,6 +336,17 @@ public:
 
   static constexpr size_t KPRINT_RING_SIZE = 32;
   static constexpr size_t KPRINT_LINE_LENGTH = 100;
+
+  // Packets in external memory that cross a 32-byte cache line, each noted
+  // once (the first 64): a NUON fetches them through its instruction cache
+  // and runs them wrongly, though they run here.
+  std::vector<uint32> cacheLineCrossings;
+  void NoteCacheLineCrossing(uint32 address)
+  {
+    if (cacheLineCrossings.size() < 64 &&
+        std::find(cacheLineCrossings.begin(), cacheLineCrossings.end(), address) == cacheLineCrossings.end())
+      cacheLineCrossings.push_back(address);
+  }
 
 private:
   bool StrToCtrlrBitnum(const char* str, unsigned int *bitnum);

@@ -1042,6 +1042,13 @@ void MPE::DecompressPacket(const uint8 *iBuffer, InstructionCacheEntry &pICacheE
 
   pStruct.nuances[FIXED_FIELD(SLOT_ECU,FIELD_ECU_PCROUTE)] = pICacheEntry.pcroute;
 
+  // External memory is fetched through the instruction cache, and a packet
+  // that crosses one of its 32-byte lines runs wrongly on a NUON. The BIOS's
+  // memory, from $80760000 up, is left out: Nuance's BIOS is its own.
+  if ((pICacheEntry.pcexec >= 0x40000000) && (pICacheEntry.pcexec < 0x80760000) &&
+      ((pICacheEntry.pcexec & 31) + (pICacheEntry.pcroute - pICacheEntry.pcexec) > 32))
+    nuonEnv.NoteCacheLineCrossing(pICacheEntry.pcexec);
+
   if(pStruct.packetInfo & PACKETINFO_NEEDS_PCFETCHNEXT)
   {
     pICacheEntry.pcfetchnext = pICacheEntry.pcroute + GetPacketDelta(iBuffer, 2);

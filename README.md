@@ -367,6 +367,12 @@ work without a display (`DISPLAY` unset, CI). `--no-video` skips GL entirely. At
 goes to stdout: the result, frame and cycle counts, the screenshots, and each MPE's `pcexec`, `mpectl`
 and `cc` (`--regs` adds the registers). kprintf output goes to stderr, or to `--kprintf FILE`.
 
+A NUON fetches code in external memory through its instruction cache, and a packet that crosses one
+of the cache's 32-byte lines runs wrongly there, though it runs in the emulator. Code assembled with
+`llama -c` (as `mgcc` does) is padded so this does not happen; code assembled without it is fine only
+where it does not run in place. nuance-cli warns on stderr when the program ran such packets, and lists
+the first 64 in the report's `cache_line_crossings`.
+
 Exit codes: 0 ran all frames, 2 load failed, 3 all MPEs halted, 4 breakpoint (`--break ADDR`),
 5 timeout (`--timeout SECONDS`), 6 bad script. `nuance-cli --help` lists all options.
 
@@ -897,6 +903,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 - Generate the AC-3 tables of the MPE 0 data ROM, which AC-3 decoders read
 - Clang/GCC builds now enforce SSSE3
 - Add optional deterministic timing (`SetDeterministicTiming`): emulated time follows the executed emulation loop cycles instead of the host clock, so a run can be repeated exactly
+- nuance-cli: warn about packets in external memory that cross a 32-byte cache line, which a NUON runs wrongly (`cache_line_crossings` in the report)
 - Add `nuance-cli` (`-DNUANCE_BUILD_CLI=ON`, Linux): runs a program without a window, with deterministic timing, scripted controller input and screenshots, for automated tests (see Headless runner (nuance-cli))
 - Add `make bios` to rebuild bios.cof, minibios.cof and minibiosX.cof from their sources with the VM Labs SDK (see Building the BIOS)
 - BIOS: the comm receive handler queues packets for `CommRecvInfo`, `CommRecvInfoQuery`, `_comm_recv` and `_comm_query` instead of keeping only the latest one (Iron Soldier 3 no longer hangs at the end of a movie)

@@ -690,6 +690,10 @@ int main(int argc, char *argv[])
       fprintf(stderr, "--dump-mem %s failed\n", d.c_str());
   }
 
+  if (!nuonEnv.cacheLineCrossings.empty())
+    fprintf(stderr, "warning: %s%zu packets in external memory cross a 32-byte cache line, the first at %08X: a NUON runs them wrongly\n",
+            nuonEnv.cacheLineCrossings.size() == 64 ? "at least " : "", nuonEnv.cacheLineCrossings.size(), nuonEnv.cacheLineCrossings[0]);
+
   static const char* const resultNames[] = { "done", "usage", "load_failed", "halted", "breakpoint", "timeout", "script_failed" };
   std::string report = "{\n";
   report += "  \"game\": " + JsonString(opt.game) + ",\n";
@@ -708,6 +712,14 @@ int main(int argc, char *argv[])
   report += "  \"shots\": [";
   for (size_t i = 0; i < shots.size(); i++)
     report += std::string(i ? ", " : "") + "{\"frame\": " + std::to_string(shots[i].frame) + ", \"file\": " + JsonString(shots[i].file) + ", \"ok\": " + (shots[i].ok ? "true" : "false") + "}";
+  report += "],\n";
+  report += "  \"cache_line_crossings\": [";
+  for (size_t i = 0; i < nuonEnv.cacheLineCrossings.size(); i++)
+  {
+    char addr[16];
+    snprintf(addr, sizeof(addr), "\"%08X\"", nuonEnv.cacheLineCrossings[i]);
+    report += std::string(i ? ", " : "") + addr;
+  }
   report += "],\n";
   report += "  \"mpe\": [";
   for (int i = 0; i < 4; i++)
