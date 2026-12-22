@@ -261,10 +261,11 @@ if(BUILD_LIBRETRO)
     target_compile_definitions(nuance_libretro PRIVATE LIBRETRO)
     set(NUANCE_TARGET nuance_libretro)
 else()
+ # gdb_stub: the debug server behind --gdb PORT (the libretro core has none)
  if(NOT WIN32)
-    add_executable(nuance ${NUANCE_SOURCES})
+    add_executable(nuance ${NUANCE_SOURCES} src/gdb_stub.cpp)
  else()
-    add_executable(nuance WIN32 ${NUANCE_SOURCES})
+    add_executable(nuance WIN32 ${NUANCE_SOURCES} src/gdb_stub.cpp)
  endif()
     set(NUANCE_TARGET nuance)
 endif()
@@ -379,7 +380,7 @@ endif()
 # DirectX GUIDs (IID_IDirectInput8A / c_dfDIJoystick2); the libretro core has
 # no DirectInput path.
 if(WIN32 AND NOT BUILD_LIBRETRO)
-    target_link_libraries(${NUANCE_TARGET} PRIVATE dinput8 dxguid)
+    target_link_libraries(${NUANCE_TARGET} PRIVATE dinput8 dxguid ws2_32)
 endif()
 
 # On a MinGW build, statically link the GCC/libstdc++/winpthread runtimes so the
@@ -477,7 +478,7 @@ if(NUANCE_BUILD_CLI AND NOT WIN32 AND NOT NUANCE_GLES)
 
     set(NUANCE_CLI_SOURCES ${NUANCE_SOURCES})
     list(FILTER NUANCE_CLI_SOURCES EXCLUDE REGEX "NuanceMain|GLWindow|InputManager|NuanceUI|imgui_impl")
-    add_executable(nuance-cli ${NUANCE_CLI_SOURCES} src/nuance_cli.cpp)
+    add_executable(nuance-cli ${NUANCE_CLI_SOURCES} src/nuance_cli.cpp src/gdb_stub.cpp)
 
     # Same include paths, defines and flags as the main target
     foreach(prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
