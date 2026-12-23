@@ -36,6 +36,7 @@ static bool g_ShowConsolePanel  = false;
 static bool g_ConsoleAutoScroll = true;
 static int  g_RegsPanelMpe = -1;       // -1 = closed, 0..3 = which MPE to show
 static int  g_RebindingBitnum = -1;    // -1 = not capturing, otherwise CTRLR_BITNUM_* to bind
+static int  g_InputPlayer = 0;         // the player the Input Mapping panel shows (0 = player 1)
 static Display* g_Display = nullptr;
 static Window g_Window = 0;
 
@@ -394,6 +395,16 @@ static void DrawInputPanel()
     }
 
     ImGui::TextDisabled("Keyboard only on Linux. Click \"Bind\" then press the new key.");
+    ImGui::TextDisabled("Players 2-4 count as connected only if they have a key set. \"Reset to defaults\" clears their keys.");
+    for (int p = 0; p < (int)MAX_PLAYERS; p++) {
+        char label[16];
+        snprintf(label, sizeof(label), "Player %d", p + 1);
+        if (p) ImGui::SameLine();
+        if (ImGui::RadioButton(label, g_InputPlayer == p)) {
+            g_InputPlayer = p;
+            g_RebindingBitnum = -1;
+        }
+    }
     ImGui::Separator();
 
     if (ImGui::BeginTable("input_mapping", 3,
@@ -408,7 +419,7 @@ static void DrawInputPanel()
             ImGui::TableNextColumn(); ImGui::TextUnformatted(kInputBitnumName[bitnum]);
 
             ImGui::TableNextColumn();
-            const ControllerButtonMapping& m = nuonEnv.GetMappingForCTRLRBitnum(bitnum);
+            const ControllerButtonMapping& m = nuonEnv.GetMappingForCTRLRBitnum(bitnum, g_InputPlayer);
             char buf[32];
             if (m.type == InputManager::KEY) {
                 ImGui::TextUnformatted(VKDisplayName(m.idx, buf, sizeof(buf)));
@@ -440,8 +451,8 @@ static void DrawInputPanel()
         // The default mapping table lives in nuonEnv.controllerDefaultMapping[].
         // Restore each bit-num from there.
         for (int i = 0; i < 16; i++) {
-            const ControllerButtonMapping& def = nuonEnv.GetDefaultMappingForCTRLRBitnum(i);
-            nuonEnv.SetControllerButtonMapping(i, def);
+            const ControllerButtonMapping& def = nuonEnv.GetDefaultMappingForCTRLRBitnum(i, g_InputPlayer);
+            nuonEnv.SetControllerButtonMapping(i, def, g_InputPlayer);
         }
     }
     if (s_inSaveAt > 0.0 && (ImGui::GetTime() - s_inSaveAt) < 3.0) {
@@ -982,7 +993,7 @@ bool NuanceUI_ProcessEvent(void* event)
                 int vk = XKeyToVK(key);
                 if (vk > 0) {
                     nuonEnv.SetControllerButtonMapping(
-                        g_RebindingBitnum, ControllerButtonMapping(InputManager::KEY, vk, 0));
+                        g_RebindingBitnum, ControllerButtonMapping(InputManager::KEY, vk, 0), g_InputPlayer);
                     g_RebindingBitnum = -1;
                 }
             }

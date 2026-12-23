@@ -170,6 +170,24 @@ class MPE;
 void ControllerInitialize(MPE &mpe);
 void DeviceDetect(MPE &mpe);
 
+// Players and the controller slots (_Controller[] entries) they appear in.
+// Slot 0 is the IR remote. A NUON player has two ports: slot 1 is the first,
+// slot 5 the second, and a multi-controller adapter puts its others in slots
+// 2-4 (first port) and 6-8 (second port). Player 1 is the first port, player 2
+// the second, and players 3 and 4 the adapter's next two on the first port.
+constexpr uint32 NUM_CONTROLLER_SLOTS = 9;
+constexpr unsigned int MAX_PLAYERS = 4;
+constexpr uint32 kPlayerSlot[MAX_PLAYERS] = { 1, 5, 2, 3 };
+inline uint32 PlayerSlot(unsigned int player) { return kPlayerSlot[player < MAX_PLAYERS ? player : 0]; }
+
+// Connects or disconnects the controller in a slot. As on real hardware, this
+// sets the slot's changed bit, and the game then calls _DeviceDetect to read
+// the new state. Does nothing if the slot is already in that state, or for
+// slots 0 (the remote) and 1 (always connected). Can be called before the BIOS
+// has set up the controllers.
+void ControllerSetConnected(uint32 slot, bool connected);
+bool ControllerIsConnected(uint32 slot);
+
 // Quadrature spinner on controller 1 (enabled by the [Spinner] cfg option)
 void SpinnerAddCounts(int32 counts); // host mouse X counts, any thread
 void SpinnerUpdate();                // once per video frame: writes d5.spinner1

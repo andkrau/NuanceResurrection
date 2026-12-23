@@ -12,9 +12,6 @@
 
 extern NuonEnvironment nuonEnv;
 
-// Last analog stick position of the polled joystick (see InputManager.h)
-volatile int8 g_joyAnalogX = 0, g_joyAnalogY = 0;
-
 InputManager::~InputManager() {}
 
 class InputManagerImpl final : public InputManager
@@ -34,12 +31,28 @@ private:
   size_t joyArrayLen;
 
   size_t numJoysticks;
-  LPDIRECTINPUTDEVICE8 pJoystick1;
+  LPDIRECTINPUTDEVICE8 pPlayerJoy[MAX_PLAYERS]; // each player's joystick, or null
   LPDIRECTINPUTDEVICE8 pGrabbedJoy;
 
-  unsigned int whichController;
-  uint16 keyButtons;
-  uint16 joyButtons;
+  // Z switches player 1 to the remote's slot (0) and back, unless a player has Z as a button
+  unsigned int player1Slot;
+  uint16 keyButtons[MAX_PLAYERS];
+  // Each player's joystick as last read, for key events between reads
+  uint16 joyButtons[MAX_PLAYERS];
+  int8 joyAnalog[MAX_PLAYERS][2];
+
+  // For anyPressed: what the grabbed joystick showed when last read
+  bool povLastState[4][4];
+  bool axisLastState[8][2];
+  bool butLastState[128];
+
+  bool IsUsed(LPDIRECTINPUTDEVICE8 pDev) const;
+  void Acquire(LPDIRECTINPUTDEVICE8 pDev);
+  void Unacquire(LPDIRECTINPUTDEVICE8 pDev);
+  static bool ReadJoystick(LPDIRECTINPUTDEVICE8 pDev, DIJOYSTATE2& js);
+  void ReportAnyPressed(const DIJOYSTATE2& js, ANYPRESSED_CALLBACK anyPressed, void* anyCtx);
+  void UpdateConnections() const;
+  void ApplyPlayer(CONTROLLER_CALLBACK applyState, unsigned int player) const;
 
 public:
   InputManagerImpl() : InputManager(),
@@ -51,18 +64,22 @@ public:
     pJoysticks(nullptr),
     joyArrayLen(0),
     numJoysticks(0),
-    pJoystick1(nullptr),
+    pPlayerJoy{},
     pGrabbedJoy(nullptr),
-    whichController(1),
-    keyButtons(0),
-    joyButtons(0)
+    player1Slot(1),
+    keyButtons{},
+    joyButtons{},
+    joyAnalog{},
+    povLastState{},
+    axisLastState{},
+    butLastState{}
   {
   }
   ~InputManagerImpl();
 
   bool Init(HWND hDpyWnd) override;
   void Activate() override;
-  bool SetJoystick(size_t i) override;
+  bool SetJoystick(unsigned int player, int idx) override;
   void UpdateState(CONTROLLER_CALLBACK applyState, ANYPRESSED_CALLBACK anyPressed, void* anyCtx) override;
   void keyDown(CONTROLLER_CALLBACK applyState, int16 vkey) override;
   void keyUp(CONTROLLER_CALLBACK applyState, int16 vkey) override;
@@ -187,9 +204,10 @@ BOOL CALLBACK InputManagerImpl::EnumJoysticksCallback(const DIDEVICEINSTANCE* pD
   _tcscpy_s(im->pJoysticks[i].tszName, _countof(im->pJoysticks[i].tszName), pDi8Dev->tszInstanceName);
   im->numJoysticks++;
 
-  if (im->pJoysticks[i].guid == nuonEnv.GetController1Joystick())
+  for (unsigned int p = 0; p < MAX_PLAYERS; p++)
   {
-    im->pJoystick1 = im->pDi8Devs[i];
+    if (im->pJoysticks[i].guid == nuonEnv.GetControllerJoystick(p))
+      im->pPlayerJoy[p] = im->pDi8Devs[i];
   }
 
   return DIENUM_CONTINUE;
@@ -222,17 +240,20 @@ bool InputManagerImpl::Init(HWND hDpyWnd)
     return false;
   }*/
 
-  if (!pJoystick1 && !FAILED(hr) && (numJoysticks != 0)) pJoystick1 = pDi8Devs[0];
+  // Player 1 takes the first joystick when the one in the config is not there
+  if (!pPlayerJoy[0] && !FAILED(hr) && (numJoysticks != 0)) pPlayerJoy[0] = pDi8Devs[0];
+
+  UpdateConnections();
 
   return true;
 }
 
 InputManagerImpl::~InputManagerImpl()
 {
-  if (pJoystick1)
+  for (unsigned int p = 0; p < MAX_PLAYERS; p++)
   {
-    pJoystick1->Unacquire();
-    pJoystick1 = nullptr;
+    if (pPlayerJoy[p]) pPlayerJoy[p]->Unacquire();
+    pPlayerJoy[p] = nullptr;
   }
 
   for (size_t i = 0; i < numJoysticks; i++)
@@ -250,20 +271,52 @@ InputManagerImpl::~InputManagerImpl()
   }
 }
 
-void InputManagerImpl::Activate()
+bool InputManagerImpl::IsUsed(LPDIRECTINPUTDEVICE8 pDev) const
 {
-  if (pJoystick1) pJoystick1->Acquire();
+  for (unsigned int p = 0; p < MAX_PLAYERS; p++)
+    if (pDev && (pPlayerJoy[p] == pDev)) return true;
+  return false;
 }
 
-bool InputManagerImpl::SetJoystick(size_t idx)
+void InputManagerImpl::Acquire(LPDIRECTINPUTDEVICE8 pDev)
 {
-  if (idx >= numJoysticks) return false;
+  if (pDev && (pDev != pGrabbedJoy)) pDev->Acquire();
+}
+
+void InputManagerImpl::Unacquire(LPDIRECTINPUTDEVICE8 pDev)
+{
+  // Only once no player uses it any more
+  if (pDev && (pDev != pGrabbedJoy) && !IsUsed(pDev)) pDev->Unacquire();
+}
+
+// Player 1 is always connected. Players 2-4 are connected only if they have a
+// joystick or at least one key set.
+void InputManagerImpl::UpdateConnections() const
+{
+  for (unsigned int p = 1; p < MAX_PLAYERS; p++)
+    ControllerSetConnected(PlayerSlot(p), (pPlayerJoy[p] != nullptr) || nuonEnv.PlayerHasKeyMapping(p));
+}
+
+void InputManagerImpl::Activate()
+{
+  for (unsigned int p = 0; p < MAX_PLAYERS; p++)
+    Acquire(pPlayerJoy[p]);
+}
+
+bool InputManagerImpl::SetJoystick(const unsigned int player, const int idx)
+{
+  if (player >= MAX_PLAYERS) return false;
+  if ((idx >= 0) && ((size_t)idx >= numJoysticks)) return false;
   if (pGrabbedJoy) return false;
-  if (pJoystick1) pJoystick1->Unacquire();
 
-  pJoystick1 = pDi8Devs[idx];
+  LPDIRECTINPUTDEVICE8 pOld = pPlayerJoy[player];
+  pPlayerJoy[player] = (idx >= 0) ? pDi8Devs[idx] : nullptr;
+  Unacquire(pOld);
+  Acquire(pPlayerJoy[player]);
 
-  pJoystick1->Acquire();
+  joyButtons[player] = 0;
+  joyAnalog[player][0] = joyAnalog[player][1] = 0;
+  UpdateConnections();
 
   return true;
 }
@@ -275,7 +328,7 @@ bool InputManagerImpl::GrabJoystick(HWND hWndGrab, size_t i)
 
   if (i >= numJoysticks) return false;
 
-  if (pDi8Devs[i] == pJoystick1) pJoystick1->Unacquire();
+  if (IsUsed(pDi8Devs[i])) pDi8Devs[i]->Unacquire();
 
   HRESULT hr = pDi8Devs[i]->SetCooperativeLevel(hWndGrab, DISCL_EXCLUSIVE | DISCL_BACKGROUND);
 
@@ -297,6 +350,11 @@ bool InputManagerImpl::GrabJoystick(HWND hWndGrab, size_t i)
   hWnd = hWndGrab;
   pGrabbedJoy = pDi8Devs[i];
 
+  // Whatever is held as the grab starts is not a new press
+  DIJOYSTATE2 js;
+  if (ReadJoystick(pGrabbedJoy, js))
+    ReportAnyPressed(js, nullptr, nullptr);
+
   return true;
 }
 
@@ -310,12 +368,13 @@ void InputManagerImpl::UngrabJoystick()
 
   pGrabbedJoy->SetCooperativeLevel(hWnd, DISCL_EXCLUSIVE | DISCL_BACKGROUND);
 
-  if (pGrabbedJoy == pJoystick1)
-  {
-    pJoystick1->Acquire();
-  }
-
+  LPDIRECTINPUTDEVICE8 pDev = pGrabbedJoy;
   pGrabbedJoy = nullptr;
+
+  if (IsUsed(pDev))
+  {
+    pDev->Acquire();
+  }
 }
 
 const Joystick* InputManagerImpl::EnumJoysticks(size_t* pNumJoysticks)
@@ -324,228 +383,192 @@ const Joystick* InputManagerImpl::EnumJoysticks(size_t* pNumJoysticks)
   return pJoysticks;
 }
 
+bool InputManagerImpl::ReadJoystick(LPDIRECTINPUTDEVICE8 pDev, DIJOYSTATE2& js)
+{
+  HRESULT hr;
+  int tries = 0;
+  do {
+    hr = pDev->Poll();
+    if (!FAILED(hr)) hr = pDev->GetDeviceState(sizeof(DIJOYSTATE2), &js);
+    if (FAILED(hr)) hr = pDev->Acquire();
+  } while ((hr == DIERR_INPUTLOST) && (++tries < 4));
+
+  return !FAILED(hr);
+}
+
+// The joystick axes lX..rglSlider[1], in the order JOYAXIS_<idx> numbers them
+static constexpr size_t AxisCount = (offsetof(DIJOYSTATE2, rglSlider) + sizeof(DIJOYSTATE2::rglSlider) -
+                                     offsetof(DIJOYSTATE2, lX)) / sizeof(LONG);
+
+// Which of the POV hat's directions (0 = up, 1 = right, 2 = down, 3 = left) an angle holds:
+// a diagonal holds both of its neighbours
+static void PovDirections(const DWORD angle, bool dirs[4])
+{
+  dirs[0] = dirs[1] = dirs[2] = dirs[3] = false;
+
+  if (LOWORD(angle) == 0xFFFF) return; // Centered
+
+  // Eight sectors of 45 degrees, the first centred on north
+  const unsigned int sector = ((angle + 2250) / 4500) % 8;
+  switch (sector)
+  {
+  case 0: dirs[0] = true; break;
+  case 1: dirs[0] = dirs[1] = true; break;
+  case 2: dirs[1] = true; break;
+  case 3: dirs[1] = dirs[2] = true; break;
+  case 4: dirs[2] = true; break;
+  case 5: dirs[2] = dirs[3] = true; break;
+  case 6: dirs[3] = true; break;
+  default: dirs[3] = dirs[0] = true; break;
+  }
+}
+
+// Is the joystick input a mapping names held? An axis counts past half travel.
+static bool IsHeld(const DIJOYSTATE2& js, const ControllerButtonMapping& m)
+{
+  switch (m.type)
+  {
+  case InputManager::JOYBUT:
+    return (m.idx >= 0) && ((size_t)m.idx < _countof(js.rgbButtons)) && (js.rgbButtons[m.idx] & 0x80);
+
+  case InputManager::JOYAXIS:
+    if ((m.idx < 0) || ((size_t)m.idx >= AxisCount)) return false;
+    return m.subIdx ? ((&js.lX)[m.idx] >= 64) : ((&js.lX)[m.idx] <= -64);
+
+  case InputManager::JOYPOV:
+  {
+    if ((m.idx < 0) || ((size_t)m.idx >= _countof(js.rgdwPOV)) || (m.subIdx < 0) || (m.subIdx > 3)) return false;
+    bool dirs[4];
+    PovDirections(js.rgdwPOV[m.idx], dirs);
+    return dirs[m.subIdx];
+  }
+
+  default:
+    return false;
+  }
+}
+
+// Calls anyPressed (when given) with the first input pressed since the last call
+void InputManagerImpl::ReportAnyPressed(const DIJOYSTATE2& js, ANYPRESSED_CALLBACK anyPressed, void* anyCtx)
+{
+  static_assert(_countof(js.rgdwPOV) <= _countof(povLastState), "POV state");
+  static_assert(AxisCount <= _countof(axisLastState), "axis state");
+  static_assert(_countof(js.rgbButtons) <= _countof(butLastState), "button state");
+
+  bool reported = !anyPressed;
+  auto report = [&](bool now, bool& last, InputType type, int idx, int subIdx) {
+    if (now && !last && !reported)
+    {
+      anyPressed(anyCtx, type, idx, subIdx);
+      reported = true;
+    }
+    last = now;
+  };
+
+  for (int idx = 0; idx < (int)_countof(js.rgdwPOV); idx++)
+  {
+    bool dirs[4];
+    PovDirections(js.rgdwPOV[idx], dirs);
+    // A diagonal is not clear enough to bind
+    const int held = dirs[0] + dirs[1] + dirs[2] + dirs[3];
+    for (int subIdx = 0; subIdx < 4; subIdx++)
+      report(dirs[subIdx] && (held == 1), povLastState[idx][subIdx], JOYPOV, idx, subIdx);
+  }
+
+  for (int idx = 0; idx < (int)AxisCount; idx++)
+  {
+    const LONG v = (&js.lX)[idx];
+    report(v <= -64, axisLastState[idx][0], JOYAXIS, idx, 0);
+    report(v >= 64, axisLastState[idx][1], JOYAXIS, idx, 1);
+  }
+
+  for (int idx = 0; idx < (int)_countof(js.rgbButtons); idx++)
+    report((js.rgbButtons[idx] & 0x80) != 0, butLastState[idx], JOYBUT, idx, 0);
+}
+
+void InputManagerImpl::ApplyPlayer(CONTROLLER_CALLBACK applyState, const unsigned int player) const
+{
+  if (!applyState) return;
+  const uint32 slot = (player == 0) ? player1Slot : PlayerSlot(player);
+  if ((player != 0) && !ControllerIsConnected(slot)) return;
+  applyState(slot, keyButtons[player] | joyButtons[player], joyAnalog[player][0], joyAnalog[player][1]);
+}
+
 void InputManagerImpl::UpdateState(CONTROLLER_CALLBACK applyState, ANYPRESSED_CALLBACK anyPressed, void* anyCtx)
 {
-  LPDIRECTINPUTDEVICE8 pJoy = pGrabbedJoy ? pGrabbedJoy : pJoystick1;
-
-  if (!pJoy)
+  // Binding an input in the configuration dialog: only the grabbed joystick
+  if (anyPressed)
   {
-    g_joyAnalogX = g_joyAnalogY = 0;
+    DIJOYSTATE2 js;
+    if (pGrabbedJoy && ReadJoystick(pGrabbedJoy, js))
+      ReportAnyPressed(js, anyPressed, anyCtx);
     return;
   }
 
-  DIJOYSTATE2 js;
-  HRESULT hr;
-  do {
-    hr = pJoy->Poll();
-    if (!FAILED(hr)) hr = pJoy->GetDeviceState(sizeof(DIJOYSTATE2), &js);
-    if (FAILED(hr)) hr = pJoy->Acquire();
-  } while (hr == DIERR_INPUTLOST);
+  // Setting or removing a player's keys can connect or disconnect that player
+  UpdateConnections();
 
-  if (!FAILED(hr))
+  for (unsigned int p = 0; p < MAX_PLAYERS; p++)
   {
-    InputType type;
-    int idx;
-    int subIdx;
+    uint16 buttons = 0;
+    int8 analog[2] = {};
 
-    // The joystick axes lX..rglSlider[1], in the order JOYAXIS_<idx> numbers them
-    constexpr size_t AxisCount = (offsetof(DIJOYSTATE2, rglSlider) + sizeof(js.rglSlider) -
-                                  offsetof(DIJOYSTATE2, lX)) / sizeof(LONG);
-
-    // Analog stick for the NUON controller (right and up = positive). Each axis
-    // reads the joystick axis its mapping names, negated when the mapping says
-    // that axis's minimum is the positive end (DirectInput Y grows downwards)
+    // The same joystick can serve more than one player; one being bound in the dialog serves none
+    LPDIRECTINPUTDEVICE8 pJoy = pPlayerJoy[p];
+    DIJOYSTATE2 js;
+    if (pJoy && (pJoy != pGrabbedJoy) && ReadJoystick(pJoy, js))
     {
-      const LONG* const axes = &js.lX;
-      int8 analog[2];
+      for (unsigned int bit = 0; bit < 16; bit++)
+        if (IsHeld(js, nuonEnv.GetMappingForCTRLRBitnum(bit, p)))
+          buttons |= (uint16)(1u << bit);
+
+      // Analog stick for the NUON controller (right and up = positive). Each axis
+      // reads the joystick axis its mapping names, negated when the mapping says
+      // that axis's minimum is the positive end (DirectInput Y grows downwards)
       for (unsigned int a = 0; a < 2; a++)
       {
-        const ControllerButtonMapping& m = nuonEnv.GetAnalogMapping(a);
+        const ControllerButtonMapping& m = nuonEnv.GetAnalogMapping(a, p);
         LONG v = 0;
         if ((m.idx >= 0) && ((size_t)m.idx < AxisCount))
-          v = m.subIdx ? axes[m.idx] : -axes[m.idx];
+          v = m.subIdx ? (&js.lX)[m.idx] : -(&js.lX)[m.idx];
         analog[a] = (int8)(v < -128 ? -128 : v > 127 ? 127 : v);
       }
-      g_joyAnalogX = analog[0];
-      g_joyAnalogY = analog[1];
     }
 
-#define DO_CTRLR1()                                                                             \
-  do {                                                                                          \
-    CURSTATE() = true;                                                                          \
-    int bitnum = nuonEnv.GetCTRLRBitnumFromMapping(ControllerButtonMapping(type, idx, subIdx)); \
-    if (bitnum >= 0) joyButtons |= (1 << bitnum);                                               \
-  } while (0)
-
-#define DO_ANYPRESSED()                                   \
-    do {                                                  \
-        if (anyPressed && (CURSTATE() && !PREVSTATE())) { \
-            anyPressed(anyCtx, type, idx, subIdx);        \
-            return;                                       \
-        }                                                 \
-    } while (0)
-
-    joyButtons = 0;
-
-    static bool povLastState[_countof(js.rgdwPOV)][4] = {};
-    bool povState[_countof(js.rgdwPOV)][4] = {};
-#define CURSTATE() (povState[idx][subIdx])
-#define PREVSTATE() (povLastState[idx][subIdx])
-    type = JOYPOV;
-    for (idx = 0; idx < (int)_countof(js.rgdwPOV); idx++)
-    {
-      DWORD angle = js.rgdwPOV[idx];
-
-      if (LOWORD(angle) == 0xFFFF) continue; // Centered
-
-      if ((angle > 33750) || (angle <= 2250))
-      {
-        // North
-        subIdx = 0;
-        povState[idx][subIdx] = true;
-        DO_CTRLR1();
-        DO_ANYPRESSED();
-      }
-      else if ((angle > 2250) && (angle <= 6750))
-      {
-        // Northeast
-        subIdx = 0;
-        DO_CTRLR1();
-        subIdx = 1;
-        DO_CTRLR1();
-        // DO_ANYPRESSED(); Unclear which button this is.
-      }
-      else if ((angle > 6750) && (angle <= 11250))
-      {
-        // East
-        subIdx = 1;
-        DO_CTRLR1();
-        DO_ANYPRESSED();
-      }
-      else if ((angle > 11250) && (angle <= 15750))
-      {
-        // Southeast
-        subIdx = 1;
-        DO_CTRLR1();
-        subIdx = 2;
-        DO_CTRLR1();
-        // DO_ANYPRESSED(); Unclear which button this is.
-      }
-      else if ((angle > 15750) && (angle <= 20250))
-      {
-        // Down
-        subIdx = 2;
-        DO_CTRLR1();
-        DO_ANYPRESSED();
-      }
-      else if ((angle > 20250) && (angle <= 24750))
-      {
-        // Southwest
-        subIdx = 2;
-        DO_CTRLR1();
-        subIdx = 3;
-        DO_CTRLR1();
-        // DO_ANYPRESSED(); Unclear which button this is.
-      }
-      else if ((angle > 24750) && (angle <= 29250))
-      {
-        // West
-        subIdx = 3;
-        DO_CTRLR1();
-        DO_ANYPRESSED();
-      }
-      else if ((angle > 29250) && (angle <= 33750))
-      {
-        // Northwest
-        subIdx = 3;
-        DO_CTRLR1();
-        subIdx = 0;
-        DO_CTRLR1();
-        // DO_ANYPRESSED(); Unclear which button this is.
-      }
-    }
-    memcpy_s(&povLastState[0][0], sizeof(povLastState), &povState[0][0], sizeof(povState));
-#undef CURSTATE
-#undef PREVSTATE
-
-    static bool axisLastState[AxisCount][2] = {};
-    bool axisState[AxisCount][2] = {};
-#define CURSTATE() (axisState[idx][subIdx])
-#define PREVSTATE() (axisLastState[idx][subIdx])
-    type = JOYAXIS;
-    LONG* pAxis;
-    for (idx = 0, pAxis = &js.lX; &pAxis[idx] < &js.rglSlider[_countof(js.rglSlider)]; idx++)
-    {
-      // type = JOYAXIS, index = i, subIndex = MIN->0, MAX->1 (past half travel)
-      if (pAxis[idx] <= -64) {
-        subIdx = 0;
-        DO_CTRLR1();
-        DO_ANYPRESSED();
-      }
-      else if (pAxis[idx] >= 64) {
-        subIdx = 1;
-        DO_CTRLR1();
-        DO_ANYPRESSED();
-      }
-    }
-    memcpy_s(&axisLastState[0][0], sizeof(axisLastState), &axisState[0][0], sizeof(axisState));
-#undef CURSTATE
-#undef PREVSTATE
-
-    static bool butLastState[_countof(js.rgbButtons)] = {};
-    bool butState[_countof(js.rgbButtons)] = {};
-#define CURSTATE() (butState[idx])
-#define PREVSTATE() (butLastState[idx])
-    type = JOYBUT;
-    subIdx = 0;
-    for (idx = 0; idx < _countof(js.rgbButtons); idx++)
-    {
-      if (js.rgbButtons[idx] & 0x80)
-      {
-        /*
-        TCHAR buttonMsg[1024];
-        _sntprintf_s(buttonMsg, _countof(buttonMsg), _T("Button %d pressed"), i);
-        MessageBox(nullptr, buttonMsg, "Button pressed", MB_ICONINFORMATION);
-        */
-        DO_CTRLR1();
-        DO_ANYPRESSED();
-      }
-    }
-    memcpy_s(&butLastState[0], sizeof(butLastState), &butState[0], sizeof(butState));
-#undef CURSTATE
-#undef PREVSTATE
-
-    if (applyState) applyState(whichController, keyButtons | joyButtons);
+    joyButtons[p] = buttons;
+    joyAnalog[p][0] = analog[0];
+    joyAnalog[p][1] = analog[1];
+    ApplyPlayer(applyState, p);
   }
 }
 
 void InputManagerImpl::keyDown(CONTROLLER_CALLBACK applyState, int16 vkey)
 {
-  const int bitNum = nuonEnv.GetCTRLRBitnumFromMapping(ControllerButtonMapping(KEY, vkey, 0));
+  for (unsigned int p = 0; p < MAX_PLAYERS; p++)
+    keyButtons[p] |= nuonEnv.GetCTRLRButtonsFromMapping(ControllerButtonMapping(KEY, vkey, 0), p);
 
-  if (bitNum >= 0)
-  {
-    keyButtons |= 1 << bitNum;
-  }
-
-  if (applyState) applyState(whichController, keyButtons | joyButtons);
+  for (unsigned int p = 0; p < MAX_PLAYERS; p++)
+    ApplyPlayer(applyState, p);
 }
 
 void InputManagerImpl::keyUp(CONTROLLER_CALLBACK applyState, int16 vkey)
 {
-  const int bitNum = nuonEnv.GetCTRLRBitnumFromMapping(ControllerButtonMapping(KEY, vkey, 0));
-
-  if (bitNum >= 0)
+  bool isMapped = false;
+  for (unsigned int p = 0; p < MAX_PLAYERS; p++)
   {
-    keyButtons &= ~(1 << bitNum);
+    const uint16 buttons = nuonEnv.GetCTRLRButtonsFromMapping(ControllerButtonMapping(KEY, vkey, 0), p);
+    keyButtons[p] &= ~buttons;
+    isMapped |= (buttons != 0);
   }
 
-  if (vkey == 'Z')
+  // Z is the remote switch only while no player uses it as a button
+  if ((vkey == 'Z') && !isMapped)
   {
-    whichController = 1 - whichController;
+    player1Slot = 1 - player1Slot;
   }
 
-  if (applyState) applyState(whichController, keyButtons | joyButtons);
+  for (unsigned int p = 0; p < MAX_PLAYERS; p++)
+    ApplyPlayer(applyState, p);
 }
 
 

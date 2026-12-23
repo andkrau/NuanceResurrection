@@ -241,29 +241,52 @@ static uint16 ScriptedButtons()
     return buttons;
 }
 
-static void ApplyControllerState(unsigned int controllerIdx, uint16 buttons)
+static void ApplyControllerState(unsigned int slot, uint16 buttons)
 {
-    if (controller)
-        controller[controllerIdx].buttons = SwapBytes(buttons);
+    if (controller && slot < NUM_CONTROLLER_SLOTS)
+        controller[slot].buttons = SwapBytes(buttons);
+}
+
+// Players 2 to 4 use the frontend's ports 1 to 3 (it counts from 0). The
+// nuance_players core option sets how many controllers are connected; a port
+// that the frontend sets to "no device" is not connected.
+static unsigned numPlayers = 1;
+static unsigned portDevice[MAX_PLAYERS] = { RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD };
+
+static bool PlayerConnected(unsigned player)
+{
+    return player == 0 || (player < numPlayers && portDevice[player] != RETRO_DEVICE_NONE);
+}
+
+static void UpdateConnections()
+{
+    for (unsigned p = 1; p < MAX_PLAYERS; p++)
+        ControllerSetConnected(PlayerSlot(p), PlayerConnected(p));
+}
+
+static uint16 GetPortButtons(unsigned port)
+{
+    uint16 buttons = 0;
+    if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP))    buttons |= CTRLR_DPAD_UP;
+    if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN))  buttons |= CTRLR_DPAD_DOWN;
+    if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT))  buttons |= CTRLR_DPAD_LEFT;
+    if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT)) buttons |= CTRLR_DPAD_RIGHT;
+    if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A))     buttons |= CTRLR_BUTTON_A;
+    if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B))     buttons |= CTRLR_BUTTON_B;
+    if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START)) buttons |= CTRLR_BUTTON_START;
+    if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT))buttons |= CTRLR_BUTTON_NUON;
+    if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L))     buttons |= CTRLR_BUTTON_L;
+    if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R))     buttons |= CTRLR_BUTTON_R;
+    if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X))     buttons |= CTRLR_BUTTON_C_UP;
+    if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y))     buttons |= CTRLR_BUTTON_C_LEFT;
+    if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2))    buttons |= CTRLR_BUTTON_C_DOWN;
+    if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2))    buttons |= CTRLR_BUTTON_C_RIGHT;
+    return buttons;
 }
 
 static uint16 GetInputButtons()
 {
-    uint16 buttons = 0;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP))    buttons |= CTRLR_DPAD_UP;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN))  buttons |= CTRLR_DPAD_DOWN;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT))  buttons |= CTRLR_DPAD_LEFT;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT)) buttons |= CTRLR_DPAD_RIGHT;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A))     buttons |= CTRLR_BUTTON_A;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B))     buttons |= CTRLR_BUTTON_B;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START)) buttons |= CTRLR_BUTTON_START;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT))buttons |= CTRLR_BUTTON_NUON;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L))     buttons |= CTRLR_BUTTON_L;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R))     buttons |= CTRLR_BUTTON_R;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X))     buttons |= CTRLR_BUTTON_C_UP;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y))     buttons |= CTRLR_BUTTON_C_LEFT;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2))    buttons |= CTRLR_BUTTON_C_DOWN;
-    if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2))    buttons |= CTRLR_BUTTON_C_RIGHT;
+    uint16 buttons = GetPortButtons(0);
 
     // NUANCE_AUTOPRESS=<frames>[,<buttons>]: hold the named buttons (START if
     // none are named; any of start a b left right up down, separated by '+')
@@ -681,6 +704,12 @@ static void ApplyCoreOptions()
             }
         }
     }
+    var = { "nuance_players", nullptr };
+    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) {
+        const int n = atoi(var.value);
+        numPlayers = (n >= 1 && n <= (int)MAX_PLAYERS) ? (unsigned)n : 1;
+        UpdateConnections();
+    }
     var = { "nuance_skip_controller_message", nullptr };
     if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) {
         extern bool nuonControllerAnnounceAtBoot; // read when the BIOS sets the controller up
@@ -722,6 +751,7 @@ void retro_set_environment(retro_environment_t cb)
         { "nuance_max_fps", "Maximum game frame rate; config file|unlimited|30|24|20|15" },
         { "nuance_t3k_high_scores", "Tempest 3000 high scores; keep|do not keep|erase" },
         { "nuance_controller", "Controller; d-pad only|analog stick|NUON analog stick (not for Tempest 3000)" },
+        { "nuance_players", "Number of controllers connected; 1|2|3|4" },
         { "nuance_skip_controller_message", "Skip the 'controller configuration has changed' screen; disabled|enabled" },
         { "nuance_spinner_sensitivity", "Analog stick sensitivity; 100%|10%|20%|30%|40%|50%|60%|70%|80%|90%|110%|120%|130%|140%|150%|175%|200%|250%|300%|400%" },
         { "nuance_spinner_inertia", "Analog stick weight (inertia); 100%|0%|10%|20%|30%|40%|50%|60%|70%|80%|90%|110%|120%|130%|140%|150%|160%|170%|180%|190%|200%" },
@@ -745,6 +775,25 @@ void retro_set_environment(retro_environment_t cb)
         { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "C-Left" },
         { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "C-Down" },
         { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "C-Right" },
+#define NUANCE_PORT_DESC(p) \
+        { p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "D-Pad Up" }, \
+        { p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "D-Pad Down" }, \
+        { p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "D-Pad Left" }, \
+        { p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "D-Pad Right" }, \
+        { p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "A" }, \
+        { p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "B" }, \
+        { p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Start" }, \
+        { p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "NUON" }, \
+        { p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "L Shoulder" }, \
+        { p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "R Shoulder" }, \
+        { p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "C-Up" }, \
+        { p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "C-Left" }, \
+        { p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "C-Down" }, \
+        { p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "C-Right" },
+        NUANCE_PORT_DESC(1)
+        NUANCE_PORT_DESC(2)
+        NUANCE_PORT_DESC(3)
+#undef NUANCE_PORT_DESC
         { 0, 0, 0, 0, NULL },
     };
     cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, desc);
@@ -802,7 +851,12 @@ void retro_deinit(void)
     CleanupArchives();
 }
 
-void retro_set_controller_port_device(unsigned, unsigned) {}
+void retro_set_controller_port_device(unsigned port, unsigned device)
+{
+    if (port >= MAX_PLAYERS) return;
+    portDevice[port] = device;
+    UpdateConnections();
+}
 
 void retro_reset(void)
 {
@@ -1407,6 +1461,19 @@ void retro_run(void)
     uint16 buttons = GetInputButtons();
     ApplyControllerState(1, buttons);
     ApplyAnalogControls();
+    for (unsigned p = 1; p < MAX_PLAYERS; p++) {
+        if (!controller || !PlayerConnected(p)) continue;
+        const uint32 slot = PlayerSlot(p);
+        ApplyControllerState(slot, GetPortButtons(p));
+        // The controller option applies to every player: outside NUON analog mode the stick is centred
+        int x = 0, y = 0;
+        if (controlMode == CONTROL_NUON_ANALOG) {
+            x = input_state_cb(p, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+            y = input_state_cb(p, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+        }
+        controller[slot].d1.xAxis = (int8)(x * 127 / 32767);
+        controller[slot].d2.yAxis = (int8)(-y * 127 / 32767);
+    }
     {
         // NUANCE_T3K_TRACE=<from>,<to>: log the claw's position (in thousandths of a lane, from the game's own
         // variable) once per game frame

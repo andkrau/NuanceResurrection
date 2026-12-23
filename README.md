@@ -391,7 +391,10 @@ Exit codes: 0 ran all frames, 2 load failed, 3 all MPEs halted, 4 breakpoint (`-
 1500 end                     # stop here
 ```
 
-Buttons: `UP DOWN LEFT RIGHT A B START NUON L R C_UP C_DOWN C_LEFT C_RIGHT`.
+Buttons: `UP DOWN LEFT RIGHT A B START NUON L R C_UP C_DOWN C_LEFT C_RIGHT`. They are player 1's unless
+the first word after the command is `p2`, `p3` or `p4` (`700 press p2 START`). Every player
+the script uses is connected from the start; `--players N` connects N controllers whether or not the
+script uses them (see Multiple controllers).
 
 ## printf Debugging (kprintf) Support
 
@@ -814,6 +817,49 @@ button on the "Set up USB game controllers" control panel widget. Note the
 buttons in the config file are indexed from zero, while the numbering in the
 control panel widget starts at 1.
 
+### Multiple controllers
+
+Up to four controllers are supported. A NUON console has two controller ports, and
+a multi-controller adapter adds more pads to a port. Games see each controller as a
+slot in the BIOS's controller array (`_Controller[]`; slot 0 is the IR remote):
+
+| Player | Slot | On real hardware |
+|--------|------|------------------|
+| 1 | 1 | first port |
+| 2 | 5 | second port |
+| 3 | 2 | second pad of an adapter in the first port |
+| 4 | 3 | third pad of an adapter in the first port |
+
+Player 1 is always connected. Connecting or disconnecting another controller sets its
+slot's `changed` bit, and the game then calls `_DeviceDetect` to read the new state.
+
+- **Windows**: in Configure Input, choose a player, then that player's joystick and
+  buttons. Players 2 to 4 count as connected only if they have a joystick or a key
+  set. Several players can share the keyboard, each with their own keys, and one
+  key can be set for several buttons. The default buttons for players 2 to 4 suit an
+  Xbox-style pad:
+
+  | NUON | Pad |
+  |------|-----|
+  | D-pad | D-pad |
+  | A, B | B, A |
+  | C-Up, C-Left | Y, X |
+  | C-Right, C-Down | right stick right, down |
+  | L, R | shoulder buttons |
+  | Start, NUON | Start, Back |
+
+- **Linux**: keyboard only. In the Input Mapping panel, choose a player and bind their
+  keys. Players 2 to 4 count as connected only if they have a key set; "Reset to
+  defaults" clears their keys.
+- **libretro**: the `Number of controllers connected` core option (1 to 4, default 1).
+  Players 2 to 4 use the frontend's ports 2 to 4, with the same button layout as port 1.
+  A port set to no device is not connected.
+- **nuance-cli**: `--players N`, or `p2` to `p4` in a script.
+
+nuance.cfg holds a `[Controller<n>Mappings]` and a `[Controller<n>GUID]` section
+for each player `<n>` from 1 to 4, in the format above. A zero GUID is no
+joystick (player 1 then takes the first one found).
+
 ### Spinner
 
 Controller 1 can also report a spinner (a quadrature dial, as on an arcade cabinet), driven
@@ -848,6 +894,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 ## History
 
 **version 0.6.8:**
+- Add up to four controllers: player 2 on the second port, players 3 and 4 on an adapter on the first (see Multiple controllers). Windows: a joystick and bindings per player in Configure Input; Linux: per-player keys in the Input Mapping panel; libretro: a core option for the number of controllers, and ports 2 to 4; nuance-cli: `--players N` and `p2`-`p4` in scripts
 - Various libretro related enhancements/fixes (audio buffering, black screen fix, arm build support (which results in Android, macOS, tvOS builds))
 - Add macOS (Apple silicon) support as a libretro core, see Installation (macOS)
 - Add an Arm64 dynamic compiler, used by Arm64 builds when `[Arm64NativeCode]` in nuance.cfg allows it (`Auto`: on for Apple silicon and Android); Tempest 3000 now runs at the original hardware's speed on an M4 Pro

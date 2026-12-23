@@ -581,19 +581,33 @@ static int EditIDToAnalogAxis(int id)
   }
 }
 
+// The dialog's copy of every player's settings, put in place by OK
+struct PlayerEdit
+{
+  int joystick; // index into EnumJoysticks, or -1 for none
+  ControllerButtonMapping buttons[16];
+  ControllerButtonMapping analog[2];
+};
+static PlayerEdit editPlayers[MAX_PLAYERS];
+static unsigned int editPlayer = 0; // the one the dialog shows
+
 static const ControllerButtonMapping& GetEditMapping(int id)
 {
   const int axis = EditIDToAnalogAxis(id);
-  return (axis >= 0) ? nuonEnv.GetAnalogMapping(axis) : nuonEnv.GetMappingForCTRLRBitnum(EditIDToCtrlrBitnum(id));
+  return (axis >= 0) ? editPlayers[editPlayer].analog[axis] : editPlayers[editPlayer].buttons[EditIDToCtrlrBitnum(id) & 0xF];
 }
 
 static void SetEditMapping(int id, const ControllerButtonMapping& mapping)
 {
   const int axis = EditIDToAnalogAxis(id);
   if (axis >= 0)
-    nuonEnv.SetAnalogMapping(axis, mapping);
+  {
+    // Only joystick axes can drive the analog stick
+    if (mapping.type == InputManager::JOYAXIS)
+      editPlayers[editPlayer].analog[axis] = mapping;
+  }
   else
-    nuonEnv.SetControllerButtonMapping(EditIDToCtrlrBitnum(id), mapping);
+    editPlayers[editPlayer].buttons[EditIDToCtrlrBitnum(id) & 0xF] = mapping;
 }
 
 void SetNewMapping(HWND hWnd, InputManager::InputType type, int idx, int subIdx)
@@ -677,6 +691,71 @@ static void AnyJoyPressed(void* ctx, InputManager::InputType type, int idx, int 
 static constexpr unsigned int IDT_JOY_TIMER = 0x00000001;
 static HWND hFocusedWnd = nullptr;
 static int joyGrabbed = -1;
+
+// Player 1 always has a joystick when there is one; the others' list starts with none
+static int JoyComboOffset(unsigned int player) { return (player == 0) ? 0 : 1; }
+
+static void IgnorePressed(void*, InputManager::InputType, int, int) {}
+
+static void CfgInputGrab(HWND hwndDlg, InputManager* im, int joystick)
+{
+  if (joyGrabbed >= 0)
+  {
+    im->UngrabJoystick();
+    joyGrabbed = -1;
+  }
+  if ((joystick >= 0) && im->GrabJoystick(hwndDlg, (size_t)joystick)) joyGrabbed = joystick;
+}
+
+// Puts the edit boxes' bindings into the shown player's copy
+static void CfgInputStorePlayer(HWND hwndDlg)
+{
+#define STORE_MAPPING(id) \
+do { \
+  HWND hEditWnd = GetDlgItem(hwndDlg, (id)); \
+  char dlgText[ControllerButtonMapping::MAPPING_STRING_SIZE]; \
+  GetWindowTextA(hEditWnd, dlgText, _countof(dlgText)); \
+  ControllerButtonMapping newMap; \
+  if (ControllerButtonMapping::fromString(dlgText, &newMap)) SetEditMapping(id, newMap); \
+} while (0)
+  FOR_ALL_JOY_EDIT_CTRLS(STORE_MAPPING);
+#undef STORE_MAPPING
+}
+
+// Shows a player's copy: the joystick list and the edit boxes
+static void CfgInputShowPlayer(HWND hwndDlg, InputManager* im, unsigned int player)
+{
+  editPlayer = player;
+
+  char groupText[32];
+  sprintf_s(groupText, sizeof(groupText), "Player %u", player + 1);
+  SetDlgItemTextA(hwndDlg, IDC_JOYSTICK_GROUP, groupText);
+
+  size_t numJoysticks;
+  const Joystick* pJoysticks = im->EnumJoysticks(&numJoysticks);
+  HWND hwndCtrl = GetDlgItem(hwndDlg, IDC_JOYSTICK_COMBO);
+  SendMessage(hwndCtrl, CB_RESETCONTENT, 0, 0);
+  if (JoyComboOffset(player))
+    SendMessage(hwndCtrl, CB_ADDSTRING, 0, (LPARAM)_T("None (keyboard only)"));
+  for (size_t i = 0; i < numJoysticks; i++)
+    SendMessage(hwndCtrl, CB_ADDSTRING, 0, (LPARAM)pJoysticks[i].tszName);
+  if (!numJoysticks && !JoyComboOffset(player))
+    SendMessage(hwndCtrl, CB_ADDSTRING, 0, (LPARAM)_T("No Joystick/Joypad controller found"));
+  SendMessage(hwndCtrl, CB_SETCURSEL, (editPlayers[player].joystick >= 0) ? editPlayers[player].joystick + JoyComboOffset(player) : 0, 0);
+  EnableWindow(hwndCtrl, numJoysticks != 0);
+
+  CfgInputGrab(hwndDlg, im, editPlayers[player].joystick);
+
+  char mappingStr[ControllerButtonMapping::MAPPING_STRING_SIZE];
+#define SHOW_MAPPING(id) \
+do { \
+  GetEditMapping(id).toString(mappingStr, _countof(mappingStr)); \
+  SetDlgItemTextA(hwndDlg, (id), mappingStr); \
+} while (0)
+  FOR_ALL_JOY_EDIT_CTRLS(SHOW_MAPPING);
+#undef SHOW_MAPPING
+}
+
 INT_PTR CALLBACK CfgInputDialogProc(HWND hwndDlg, UINT msg, WPARAM wParam, LPARAM lParam)
 {
   InputManager* im = display.GetInputManager();
@@ -687,31 +766,30 @@ INT_PTR CALLBACK CfgInputDialogProc(HWND hwndDlg, UINT msg, WPARAM wParam, LPARA
     {
       size_t numJoysticks;
       const Joystick* pJoysticks = im->EnumJoysticks(&numJoysticks);
-      const GUID& controller1Joystick = nuonEnv.GetController1Joystick();
-      SSIZE_T controller1JoystickIdx = -1;
-      HWND hwndCtrl = GetDlgItem(hwndDlg, IDC_JOYSTICK_COMBO);
 
-      for (size_t i = 0; i < numJoysticks; i++) {
-        SendMessage(hwndCtrl, CB_ADDSTRING, 0, (LPARAM)pJoysticks[i].tszName);
-        if (controller1Joystick == pJoysticks[i].guid)
-        {
-          controller1JoystickIdx = i;
-        }
-      }
-
-      if (numJoysticks)
+      for (unsigned int p = 0; p < MAX_PLAYERS; p++)
       {
-        if (controller1JoystickIdx < 0) controller1JoystickIdx = 0;
-        SendMessage(hwndCtrl, CB_SETCURSEL, controller1JoystickIdx, 0);
-        if (im->GrabJoystick(hwndDlg, controller1JoystickIdx)) joyGrabbed = (int)controller1JoystickIdx;
-      }
-      else
-      {
-        SendMessage(hwndCtrl, CB_ADDSTRING, 0, (LPARAM)"No Joystick/Joypad controller found");
-        SendMessage(hwndCtrl, CB_SETCURSEL, 0, 0);
+        PlayerEdit& pe = editPlayers[p];
+        pe.joystick = -1;
+        for (size_t i = 0; i < numJoysticks; i++)
+          if (nuonEnv.GetControllerJoystick(p) == pJoysticks[i].guid) pe.joystick = (int)i;
+        if ((p == 0) && (pe.joystick < 0) && numJoysticks) pe.joystick = 0; // as InputManager::Init picks
+        for (unsigned int i = 0; i < 16; i++)
+          pe.buttons[i] = nuonEnv.GetMappingForCTRLRBitnum(i, p);
+        for (unsigned int i = 0; i < 2; i++)
+          pe.analog[i] = nuonEnv.GetAnalogMapping(i, p);
       }
 
-      char mappingStr[ControllerButtonMapping::MAPPING_STRING_SIZE];
+      HWND hwndPlayer = GetDlgItem(hwndDlg, IDC_PLAYER_COMBO);
+      for (unsigned int p = 0; p < MAX_PLAYERS; p++)
+      {
+        char playerText[16];
+        sprintf_s(playerText, sizeof(playerText), "Player %u", p + 1);
+        SendMessageA(hwndPlayer, CB_ADDSTRING, 0, (LPARAM)playerText);
+      }
+      SendMessage(hwndPlayer, CB_SETCURSEL, 0, 0);
+
+      HWND hwndCtrl;
 #define INIT_CTRLR_EDIT(id) \
 do { \
   hwndCtrl = GetDlgItem(hwndDlg, (id)); \
@@ -724,11 +802,11 @@ do { \
   { \
     pOrigEditProc = proc; \
   } \
-  GetEditMapping(id).toString(mappingStr, _countof(mappingStr)); \
-  SetWindowText(hwndCtrl, mappingStr); \
 } while (0)
       FOR_ALL_JOY_EDIT_CTRLS(INIT_CTRLR_EDIT);
 #undef INIT_CTRLR_EDIT
+
+      CfgInputShowPlayer(hwndDlg, im, 0);
     }
     break;
 
@@ -763,66 +841,64 @@ do { \
     {
     case IDB_OK:
       {
-        EndDialog(hwndDlg, TRUE);
-        if (joyGrabbed >= 0)
+        if (im)
         {
-          im->UngrabJoystick();
-          joyGrabbed = -1;
-        }
+          CfgInputStorePlayer(hwndDlg);
+          CfgInputGrab(hwndDlg, im, -1);
 
-        HWND hJoyCombo = GetDlgItem(hwndDlg, IDC_JOYSTICK_COMBO);
-        LRESULT res = SendMessage(hJoyCombo, CB_GETCURSEL, 0, 0);
-
-        if (res != CB_ERR)
-        {
           size_t numJoysticks;
           const Joystick* pJoysticks = im->EnumJoysticks(&numJoysticks);
-          im->SetJoystick((size_t)res);
-          nuonEnv.SetController1Joystick(pJoysticks[res].guid);
-        }
+          for (unsigned int p = 0; p < MAX_PLAYERS; p++)
+          {
+            const PlayerEdit& pe = editPlayers[p];
+            for (unsigned int i = 0; i < 16; i++)
+              nuonEnv.SetControllerButtonMapping(i, pe.buttons[i], p);
+            for (unsigned int i = 0; i < 2; i++)
+              nuonEnv.SetAnalogMapping(i, pe.analog[i], p);
 
-#define APPLY_MAPPING(id) \
-do { \
-  HWND hEditWnd = GetDlgItem(hwndDlg, (id)); \
-  char dlgText[ControllerButtonMapping::MAPPING_STRING_SIZE]; \
-  GetWindowTextA(hEditWnd, dlgText, _countof(dlgText)); \
-  ControllerButtonMapping newMap; \
-  ControllerButtonMapping::fromString(dlgText, &newMap); \
-  SetEditMapping(id, newMap); \
-} while (0)
-        FOR_ALL_JOY_EDIT_CTRLS(APPLY_MAPPING);
-#undef APPLY_MAPPING
+            // Player 1 keeps the joystick it has when none are found
+            if ((p == 0) && (pe.joystick < 0))
+              continue;
+            GUID guid = {};
+            if ((pe.joystick >= 0) && ((size_t)pe.joystick < numJoysticks))
+              guid = pJoysticks[pe.joystick].guid;
+            nuonEnv.SetControllerJoystick(p, guid);
+            im->SetJoystick(p, pe.joystick);
+          }
+        }
+        EndDialog(hwndDlg, TRUE);
       }
       return TRUE;
 
     case IDB_CANCEL:
+      if (im) CfgInputGrab(hwndDlg, im, -1);
       EndDialog(hwndDlg, FALSE);
-      if (joyGrabbed >= 0)
+      return TRUE;
+
+    case IDC_PLAYER_COMBO:
+      if (HIWORD(wParam) != CBN_SELENDOK) break;
+      if (im)
       {
-        im->UngrabJoystick();
-        joyGrabbed = -1;
+        const LRESULT res = SendMessage((HWND)lParam, CB_GETCURSEL, 0, 0);
+        if ((res != CB_ERR) && ((unsigned int)res < MAX_PLAYERS) && ((unsigned int)res != editPlayer))
+        {
+          CfgInputStorePlayer(hwndDlg);
+          CfgInputShowPlayer(hwndDlg, im, (unsigned int)res);
+        }
       }
       return TRUE;
 
     case IDC_JOYSTICK_COMBO:
       if (HIWORD(wParam) != CBN_SELENDOK) break;
-
-      if (joyGrabbed >= 0)
-      {
-        im->UngrabJoystick();
-      }
       if (im)
       {
-        HWND hJoyCombo = (HWND)lParam;
-        LRESULT res = SendMessage(hJoyCombo, CB_GETCURSEL, 0, 0);
-
-        if (res != CB_ERR)
+        size_t numJoysticks;
+        im->EnumJoysticks(&numJoysticks);
+        const LRESULT res = SendMessage((HWND)lParam, CB_GETCURSEL, 0, 0);
+        if ((res != CB_ERR) && numJoysticks)
         {
-          if (im->GrabJoystick(hwndDlg, (size_t)res)) joyGrabbed = (int)res;
-        }
-        else
-        {
-          MessageBox(NULL, _T("Error sending GETCURSEL message"), _T("Error"), MB_ICONERROR);
+          editPlayers[editPlayer].joystick = (int)res - JoyComboOffset(editPlayer);
+          CfgInputGrab(hwndDlg, im, editPlayers[editPlayer].joystick);
         }
       }
       return TRUE;
@@ -851,7 +927,8 @@ do { \
         hFocusedWnd = hEdit;
         if (joyGrabbed >= 0)
         {
-          im->UpdateState(NULL, NULL, NULL);
+          // What is held now is not a new press
+          im->UpdateState(NULL, IgnorePressed, nullptr);
           SetTimer(hwndDlg, IDT_JOY_TIMER, 50, nullptr);
         }
         InvalidateRect(hEdit, NULL, FALSE);
@@ -1078,14 +1155,13 @@ bool OnDisplayResize(uint16 width, uint16 height)
   return false;
 }
 
-static void ApplyControllerState(const unsigned int controllerIdx, const uint16 buttons)
+static void ApplyControllerState(const unsigned int slot, const uint16 buttons, const int8 analogX, const int8 analogY)
 {
-    if (controller)
+    if (controller && (slot < NUM_CONTROLLER_SLOTS))
     {
-        controller[controllerIdx].buttons = SwapBytes(buttons);
-        // Analog stick (see InputManager.h)
-        controller[controllerIdx].d1.xAxis = g_joyAnalogX;
-        controller[controllerIdx].d2.yAxis = g_joyAnalogY;
+        controller[slot].buttons = SwapBytes(buttons);
+        controller[slot].d1.xAxis = analogX;
+        controller[slot].d2.yAxis = analogY;
     }
 }
 
