@@ -1143,6 +1143,53 @@ bool NuonEnvironment::SaveWindowGeometry(const int width, const int height, cons
   return ok;
 }
 
+static void GuidToString(const GUID& guid, char* str, size_t size)
+{
+#ifdef _WIN32
+  LPOLESTR guidWStr;
+  StringFromCLSID(guid, &guidWStr);
+  size_t convSize;
+  wcstombs_s(&convSize, str, size, guidWStr, size - 1);
+  CoTaskMemFree(guidWStr);
+#else
+  snprintf(str, size, "{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
+    guid.Data1, guid.Data2, guid.Data3,
+    guid.Data4[0], guid.Data4[1], guid.Data4[2],
+    guid.Data4[3], guid.Data4[4], guid.Data4[5],
+    guid.Data4[6], guid.Data4[7]);
+#endif
+}
+
+static void GuidFromString(const char* str, GUID* guid)
+{
+#ifdef _WIN32
+  wchar_t guidStr[100];
+  size_t convLen;
+  mbstowcs_s(&convLen, guidStr, str, _countof(guidStr) - 1);
+  if (FAILED(CLSIDFromString(guidStr, guid)))
+    memset(guid, 0, sizeof(*guid));
+#else
+  memset(guid, 0, sizeof(*guid));
+  sscanf(str, "{%8x-%4hx-%4hx-%2hhx%2hhx-%2hhx%2hhx%2hhx%2hhx%2hhx%2hhx}",
+    &guid->Data1, &guid->Data2, &guid->Data3,
+    &guid->Data4[0], &guid->Data4[1],
+    &guid->Data4[2], &guid->Data4[3],
+    &guid->Data4[4], &guid->Data4[5],
+    &guid->Data4[6], &guid->Data4[7]);
+#endif
+}
+
+// Is line "[Controller<n><suffix>" for a player n of 1..MAX_PLAYERS? Then *player is n - 1.
+static bool ConfigControllerSection(const char* line, const char* suffix, unsigned int* player)
+{
+  if (_strnicmp(&line[1], "Controller", sizeof("Controller") - 1) != 0) return false;
+  const char n = line[sizeof("Controller")];
+  if ((n < '1') || (n > (char)('0' + MAX_PLAYERS))) return false;
+  if (_strnicmp(&line[sizeof("Controller") + 1], suffix, strlen(suffix) + 1) != 0) return false;
+  *player = (unsigned int)(n - '1');
+  return true;
+}
+
 bool NuonEnvironment::SaveConfigFile(const char* const fileName)
 {
   FILE* configFile;
@@ -1244,94 +1291,84 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
     fprintf_s(configFile, "%s\n\n", debugLogFileName);
   }
 
-  fprintf_s(configFile, "[Controller1Mappings]\n");
-  for (size_t i = 0; i < _countof(controller1Mapping); i++)
+  for (unsigned int p = 0; p < MAX_PLAYERS; p++)
   {
-    const char* ctrlrStr;
-
-    switch (i)
+    fprintf_s(configFile, "[Controller%uMappings]\n", p + 1);
+    for (size_t i = 0; i < _countof(controllerMapping[p]); i++)
     {
-    case CTRLR_BITNUM_BUTTON_C_UP:
-      ctrlrStr = "CPAD_UP";
-      break;
-    case CTRLR_BITNUM_BUTTON_C_RIGHT:
-      ctrlrStr = "CPAD_RIGHT";
-      break;
-    case CTRLR_BITNUM_BUTTON_C_DOWN:
-      ctrlrStr = "CPAD_DOWN";
-      break;
-    case CTRLR_BITNUM_BUTTON_C_LEFT:
-      ctrlrStr = "CPAD_LEFT";
-      break;
-    case CTRLR_BITNUM_DPAD_UP:
-      ctrlrStr = "DPAD_UP";
-      break;
-    case CTRLR_BITNUM_DPAD_RIGHT:
-      ctrlrStr = "DPAD_RIGHT";
-      break;
-    case CTRLR_BITNUM_DPAD_DOWN:
-      ctrlrStr = "DPAD_DOWN";
-      break;
-    case CTRLR_BITNUM_DPAD_LEFT:
-      ctrlrStr = "DPAD_LEFT";
-      break;
-    case CTRLR_BITNUM_BUTTON_A:
-      ctrlrStr = "A";
-      break;
-    case CTRLR_BITNUM_BUTTON_B:
-      ctrlrStr = "B";
-      break;
-    case CTRLR_BITNUM_BUTTON_L:
-      ctrlrStr = "L";
-      break;
-    case CTRLR_BITNUM_BUTTON_R:
-      ctrlrStr = "R";
-      break;
-    case CTRLR_BITNUM_BUTTON_NUON:
-      ctrlrStr = "NUON";
-      break;
-    case CTRLR_BITNUM_BUTTON_START:
-      ctrlrStr = "START";
-      break;
-    case CTRLR_BITNUM_UNUSED_1:
-      // Fall through
-    case CTRLR_BITNUM_UNUSED_2:
-      // Fall through
-    default:
-      continue;
+      const char* ctrlrStr;
+
+      switch (i)
+      {
+      case CTRLR_BITNUM_BUTTON_C_UP:
+        ctrlrStr = "CPAD_UP";
+        break;
+      case CTRLR_BITNUM_BUTTON_C_RIGHT:
+        ctrlrStr = "CPAD_RIGHT";
+        break;
+      case CTRLR_BITNUM_BUTTON_C_DOWN:
+        ctrlrStr = "CPAD_DOWN";
+        break;
+      case CTRLR_BITNUM_BUTTON_C_LEFT:
+        ctrlrStr = "CPAD_LEFT";
+        break;
+      case CTRLR_BITNUM_DPAD_UP:
+        ctrlrStr = "DPAD_UP";
+        break;
+      case CTRLR_BITNUM_DPAD_RIGHT:
+        ctrlrStr = "DPAD_RIGHT";
+        break;
+      case CTRLR_BITNUM_DPAD_DOWN:
+        ctrlrStr = "DPAD_DOWN";
+        break;
+      case CTRLR_BITNUM_DPAD_LEFT:
+        ctrlrStr = "DPAD_LEFT";
+        break;
+      case CTRLR_BITNUM_BUTTON_A:
+        ctrlrStr = "A";
+        break;
+      case CTRLR_BITNUM_BUTTON_B:
+        ctrlrStr = "B";
+        break;
+      case CTRLR_BITNUM_BUTTON_L:
+        ctrlrStr = "L";
+        break;
+      case CTRLR_BITNUM_BUTTON_R:
+        ctrlrStr = "R";
+        break;
+      case CTRLR_BITNUM_BUTTON_NUON:
+        ctrlrStr = "NUON";
+        break;
+      case CTRLR_BITNUM_BUTTON_START:
+        ctrlrStr = "START";
+        break;
+      case CTRLR_BITNUM_UNUSED_1:
+        // Fall through
+      case CTRLR_BITNUM_UNUSED_2:
+        // Fall through
+      default:
+        continue;
+      }
+
+      char mappingStr[ControllerButtonMapping::MAPPING_STRING_SIZE];
+      controllerMapping[p][i].toString(mappingStr, _countof(mappingStr));
+      fprintf_s(configFile, "%s = %s\n", ctrlrStr, mappingStr);
     }
+    for (unsigned int i = 0; i < _countof(controllerAnalogMapping[p]); i++)
+    {
+      char mappingStr[ControllerButtonMapping::MAPPING_STRING_SIZE];
+      controllerAnalogMapping[p][i].toString(mappingStr, _countof(mappingStr));
+      fprintf_s(configFile, "%s = %s\n", i ? "ANALOG_Y" : "ANALOG_X", mappingStr);
+    }
+    fprintf_s(configFile, "\n");
 
-    char mappingStr[ControllerButtonMapping::MAPPING_STRING_SIZE];
-    controller1Mapping[i].toString(mappingStr, _countof(mappingStr));
-    fprintf_s(configFile, "%s = %s\n", ctrlrStr, mappingStr);
+    char guidStr[100];
+    GuidToString(controllerDi8Dev[p], guidStr, sizeof(guidStr));
+    fprintf_s(configFile, "[Controller%uGUID]\n", p + 1);
+    fprintf_s(configFile, "%s\n", guidStr);
+    if (p + 1 < MAX_PLAYERS)
+      fprintf_s(configFile, "\n");
   }
-  for (unsigned int i = 0; i < _countof(controller1AnalogMapping); i++)
-  {
-    char mappingStr[ControllerButtonMapping::MAPPING_STRING_SIZE];
-    controller1AnalogMapping[i].toString(mappingStr, _countof(mappingStr));
-    fprintf_s(configFile, "%s = %s\n", i ? "ANALOG_Y" : "ANALOG_X", mappingStr);
-  }
-  fprintf_s(configFile, "\n");
-
-  fprintf_s(configFile, "[Controller1GUID]\n");
-
-#ifdef _WIN32
-  LPOLESTR guidWStr;
-  char guidStr[100];
-  StringFromCLSID(controller1Di8Dev, &guidWStr);
-  size_t convSize;
-  wcstombs_s(&convSize, guidStr, _countof(guidStr), guidWStr, _countof(guidStr) - 1);
-  CoTaskMemFree(guidWStr);
-#else
-  char guidStr[100];
-  snprintf(guidStr, sizeof(guidStr), "{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
-    controller1Di8Dev.Data1, controller1Di8Dev.Data2, controller1Di8Dev.Data3,
-    controller1Di8Dev.Data4[0], controller1Di8Dev.Data4[1], controller1Di8Dev.Data4[2],
-    controller1Di8Dev.Data4[3], controller1Di8Dev.Data4[4], controller1Di8Dev.Data4[5],
-    controller1Di8Dev.Data4[6], controller1Di8Dev.Data4[7]);
-#endif
-
-  fprintf_s(configFile, "%s\n", guidStr);
 
   fclose(configFile);
   return true;
@@ -1346,6 +1383,7 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
 
   bool useExistingLine = false;
   ConfigTokenType tokenType;
+  unsigned int player;
 
   while(!feof(configFile))
   {
@@ -1519,7 +1557,7 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           debugLogFileName = new char[i+1];
           strcpy_s(debugLogFileName, i+1, line);
         }
-        else if(_strnicmp(&line[1],"Controller1Mappings]",sizeof("Controller1Mappings]")) == 0)
+        else if(ConfigControllerSection(line, "Mappings]", &player))
         {
           while (true)
           {
@@ -1531,10 +1569,10 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
             if ((tokenType == ConfigTokenType::CONFIG_STRING) &&
               ParseJoyButtonConf(line, &bitnum, &mapping))
             {
-              if (bitnum < _countof(controller1Mapping))
-                controller1Mapping[bitnum] = mapping;
+              if (bitnum < _countof(controllerMapping[player]))
+                controllerMapping[player][bitnum] = mapping;
               else
-                SetAnalogMapping(bitnum - (unsigned int)_countof(controller1Mapping), mapping);
+                SetAnalogMapping(bitnum - (unsigned int)_countof(controllerMapping[player]), mapping, player);
             }
             else
             {
@@ -1543,24 +1581,10 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
             }
           }
         }
-        else if (_strnicmp(&line[1], "Controller1GUID]", sizeof("Controller1GUID]")) == 0)
+        else if (ConfigControllerSection(line, "GUID]", &player))
         {
           tokenType = ReadConfigLine(configFile, line);
-#ifdef _WIN32
-          wchar_t guidStr[100];
-          size_t convLen;
-          mbstowcs_s(&convLen, guidStr, line, _countof(guidStr) - 1);
-          CLSIDFromString(guidStr, &controller1Di8Dev);
-#else
-          // Parse GUID from string on Linux
-          memset(&controller1Di8Dev, 0, sizeof(controller1Di8Dev));
-          sscanf(line, "{%8x-%4hx-%4hx-%2hhx%2hhx-%2hhx%2hhx%2hhx%2hhx%2hhx%2hhx}",
-            &controller1Di8Dev.Data1, &controller1Di8Dev.Data2, &controller1Di8Dev.Data3,
-            &controller1Di8Dev.Data4[0], &controller1Di8Dev.Data4[1],
-            &controller1Di8Dev.Data4[2], &controller1Di8Dev.Data4[3],
-            &controller1Di8Dev.Data4[4], &controller1Di8Dev.Data4[5],
-            &controller1Di8Dev.Data4[6], &controller1Di8Dev.Data4[7]);
-#endif
+          GuidFromString(line, &controllerDi8Dev[player]);
         }
 
 #if defined(_WIN64) && !defined(USE_ASMJIT) // 64-bit Windows builds without asmjit cannot generate native x64 code, so force interpreter
@@ -1576,54 +1600,71 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
   return true;
 }
 
-void NuonEnvironment::SetController1Joystick(const GUID& guid)
+void NuonEnvironment::SetControllerJoystick(const unsigned int player, const GUID& guid)
 {
-  controller1Di8Dev = guid;
+  if (player < MAX_PLAYERS)
+    controllerDi8Dev[player] = guid;
 }
 
-void NuonEnvironment::SetControllerButtonMapping(unsigned int ctrlrBitnum, const ControllerButtonMapping& mapping)
+const GUID& NuonEnvironment::GetControllerJoystick(const unsigned int player) const
 {
-  if (ctrlrBitnum < 16)
+  return controllerDi8Dev[player < MAX_PLAYERS ? player : 0];
+}
+
+void NuonEnvironment::SetControllerButtonMapping(unsigned int ctrlrBitnum, const ControllerButtonMapping& mapping, const unsigned int player)
+{
+  if ((ctrlrBitnum < 16) && (player < MAX_PLAYERS))
   {
-    controller1Mapping[ctrlrBitnum] = mapping;
+    controllerMapping[player][ctrlrBitnum] = mapping;
   }
 }
 
-void NuonEnvironment::SetAnalogMapping(unsigned int analogAxis, const ControllerButtonMapping& mapping)
+void NuonEnvironment::SetAnalogMapping(unsigned int analogAxis, const ControllerButtonMapping& mapping, const unsigned int player)
 {
   // Only joystick axes can drive the analog stick
-  if ((analogAxis < _countof(controller1AnalogMapping)) && (mapping.type == InputManager::JOYAXIS))
+  if ((analogAxis < 2) && (player < MAX_PLAYERS) && (mapping.type == InputManager::JOYAXIS))
   {
-    controller1AnalogMapping[analogAxis] = mapping;
+    controllerAnalogMapping[player][analogAxis] = mapping;
   }
 }
-const GUID& NuonEnvironment::GetController1Joystick() const
+
+bool NuonEnvironment::PlayerHasKeyMapping(const unsigned int player) const
 {
-  return controller1Di8Dev;
+  if (player >= MAX_PLAYERS) return false;
+  for (unsigned int i = 0; i < 16; i++)
+    if (controllerMapping[player][i].type == InputManager::KEY) return true;
+  return false;
 }
 
-int NuonEnvironment::GetCTRLRBitnumFromMapping(const ControllerButtonMapping& mapping) const
+uint16 NuonEnvironment::GetCTRLRButtonsFromMapping(const ControllerButtonMapping& mapping, const unsigned int player) const
 {
-  InputManager* im = display.GetInputManager();
-  size_t numJoysticks;
-  im->EnumJoysticks(&numJoysticks);
+  if (player >= MAX_PLAYERS) return 0;
 
-  for (int i = 0; i < (int)_countof(controller1Mapping); i++)
+  size_t numJoysticks = 0;
+  if (player == 0)
   {
-    const ControllerButtonMapping* cbm = (numJoysticks == 0 && controller1Mapping[i].type != InputManager::KEY) ? controllerDefaultMapping : controller1Mapping; // if no joypad/joystick connected, but button is configured, fall back to default key mapping
-    if (cbm[i] == mapping) return i;
+    InputManager* im = display.GetInputManager();
+    if (im) im->EnumJoysticks(&numJoysticks);
   }
 
-  return -1;
+  uint16 buttons = 0;
+  for (int i = 0; i < 16; i++)
+  {
+    // if no joypad/joystick connected, but button is configured, player 1 falls back to the default key mapping
+    const ControllerButtonMapping* cbm = (player == 0 && numJoysticks == 0 && controllerMapping[0][i].type != InputManager::KEY) ? controllerDefaultMapping : controllerMapping[player];
+    if (cbm[i] == mapping) buttons |= (uint16)(1u << i);
+  }
+
+  return buttons;
 }
 
-const ControllerButtonMapping& NuonEnvironment::GetMappingForCTRLRBitnum(unsigned int bitnum) const
+const ControllerButtonMapping& NuonEnvironment::GetMappingForCTRLRBitnum(unsigned int bitnum, const unsigned int player) const
 {
   static const ControllerButtonMapping invalidMapping(InputManager::JOYBUT, INT_MAX, INT_MAX);
 
-  if (bitnum >= _countof(controller1Mapping)) return invalidMapping;
+  if ((bitnum >= 16) || (player >= MAX_PLAYERS)) return invalidMapping;
 
-  return controller1Mapping[bitnum];
+  return controllerMapping[player][bitnum];
 }
 
 bool ControllerButtonMapping::fromString(char* strIn, ControllerButtonMapping* mapping)

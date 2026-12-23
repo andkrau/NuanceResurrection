@@ -112,10 +112,14 @@ bool OnDisplayResize(uint16 width, uint16 height)
   return false;
 }
 
-static void ApplyControllerState(const unsigned int controllerIdx, const uint16 buttons)
+static void ApplyControllerState(const unsigned int slot, const uint16 buttons, const int8 analogX, const int8 analogY)
 {
-  if (controller)
-    controller[controllerIdx].buttons = SwapBytes(buttons);
+  if (controller && (slot < NUM_CONTROLLER_SLOTS))
+  {
+    controller[slot].buttons = SwapBytes(buttons);
+    controller[slot].d1.xAxis = analogX;
+    controller[slot].d2.yAxis = analogY;
+  }
 }
 
 static void Run()

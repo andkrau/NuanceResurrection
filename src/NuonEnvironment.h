@@ -13,6 +13,7 @@
 #include "audio.h"
 #include "mpe.h"
 #include "InputManager.h"
+#include "joystick.h"
 #include "NuonMemoryManager.h"
 #include "SuperBlock.h"
 #include "FlashEEPROM.h"
@@ -97,12 +98,34 @@ public:
         ControllerButtonMapping(InputManager::JOYBUT,  3, 0), // CTRLR_BITNUM_BUTTON_START
         ControllerButtonMapping(InputManager::JOYBUT,  2, 0), // CTRLR_BITNUM_BUTTON_A
         ControllerButtonMapping(InputManager::JOYBUT, 15, 0), // CTRLR_BITNUM_BUTTON_C_DOWN*/
+    },
+    controllerPadDefaultMapping{ // Players 2-4: a gamepad as DirectInput shows an XInput one, laid out as the libretro core's
+        ControllerButtonMapping(InputManager::JOYAXIS, 3, 1), // CTRLR_BITNUM_BUTTON_C_RIGHT: right stick right
+        ControllerButtonMapping(InputManager::JOYBUT,  3, 0), // CTRLR_BITNUM_BUTTON_C_UP: Y (top)
+        ControllerButtonMapping(InputManager::JOYBUT,  2, 0), // CTRLR_BITNUM_BUTTON_C_LEFT: X (left)
+        ControllerButtonMapping(InputManager::JOYBUT,  0, 0), // CTRLR_BITNUM_BUTTON_B: A (bottom)
+        ControllerButtonMapping(InputManager::JOYBUT,  5, 0), // CTRLR_BITNUM_BUTTON_R: right shoulder
+        ControllerButtonMapping(InputManager::JOYBUT,  4, 0), // CTRLR_BITNUM_BUTTON_L: left shoulder
+        ControllerButtonMapping(InputManager::JOYBUT, INT_MAX, INT_MAX), // CTRLR_BITNUM_UNUSED_1
+        ControllerButtonMapping(InputManager::JOYBUT, INT_MAX, INT_MAX), // CTRLR_BITNUM_UNUSED_2
+        ControllerButtonMapping(InputManager::JOYPOV, 0, 1), // CTRLR_BITNUM_DPAD_RIGHT
+        ControllerButtonMapping(InputManager::JOYPOV, 0, 0), // CTRLR_BITNUM_DPAD_UP
+        ControllerButtonMapping(InputManager::JOYPOV, 0, 3), // CTRLR_BITNUM_DPAD_LEFT
+        ControllerButtonMapping(InputManager::JOYPOV, 0, 2), // CTRLR_BITNUM_DPAD_DOWN
+        ControllerButtonMapping(InputManager::JOYBUT,  6, 0), // CTRLR_BITNUM_BUTTON_NUON: back
+        ControllerButtonMapping(InputManager::JOYBUT,  7, 0), // CTRLR_BITNUM_BUTTON_START: start
+        ControllerButtonMapping(InputManager::JOYBUT,  1, 0), // CTRLR_BITNUM_BUTTON_A: B (right)
+        ControllerButtonMapping(InputManager::JOYAXIS, 4, 1), // CTRLR_BITNUM_BUTTON_C_DOWN: right stick down
     }
   {
-    for (size_t i = 0; i < _countof(controller1Mapping); i++)
-      controller1Mapping[i] = controllerDefaultMapping[i];
-    controller1AnalogMapping[0] = ControllerButtonMapping(InputManager::JOYAXIS, 0, 1); // X: the first axis, right = positive
-    controller1AnalogMapping[1] = ControllerButtonMapping(InputManager::JOYAXIS, 1, 0); // Y: the second axis, up (its minimum) = positive
+    for (unsigned int p = 0; p < MAX_PLAYERS; p++)
+    {
+      for (unsigned int i = 0; i < 16; i++)
+        controllerMapping[p][i] = GetDefaultMappingForCTRLRBitnum(i, p);
+      controllerAnalogMapping[p][0] = ControllerButtonMapping(InputManager::JOYAXIS, 0, 1); // X: the first axis, right = positive
+      controllerAnalogMapping[p][1] = ControllerButtonMapping(InputManager::JOYAXIS, 1, 0); // Y: the second axis, up (its minimum) = positive
+      controllerDi8Dev[p] = GUID{}; // no joystick
+    }
   }
 
   void Init();
@@ -239,18 +262,24 @@ public:
 
   void SetDVDBaseFromFileName(const char* const filename);
 
-  void SetController1Joystick(const GUID& guid);
-  void SetControllerButtonMapping(unsigned int ctrlrBitnum, const ControllerButtonMapping& mapping);
-  const GUID& GetController1Joystick() const;
-  int GetCTRLRBitnumFromMapping(const ControllerButtonMapping& mapping) const;
-  const ControllerButtonMapping& GetMappingForCTRLRBitnum(unsigned int bitnum) const;
-  const ControllerButtonMapping& GetDefaultMappingForCTRLRBitnum(unsigned int bitnum) const
-  { return controllerDefaultMapping[bitnum & 0xF]; }
+  // Controller mappings and joysticks, per player (0 = player 1, up to MAX_PLAYERS - 1).
+  // A zero GUID is no joystick (player 1 then takes the first one found).
+  void SetControllerJoystick(unsigned int player, const GUID& guid);
+  const GUID& GetControllerJoystick(unsigned int player) const;
+  void SetControllerButtonMapping(unsigned int ctrlrBitnum, const ControllerButtonMapping& mapping, unsigned int player = 0);
+  // The CTRLR_* bits of every button that mapping is assigned to (one key can press several), or 0
+  uint16 GetCTRLRButtonsFromMapping(const ControllerButtonMapping& mapping, unsigned int player = 0) const;
+  const ControllerButtonMapping& GetMappingForCTRLRBitnum(unsigned int bitnum, unsigned int player = 0) const;
+  // Player 1's defaults are keys; the others' a gamepad
+  const ControllerButtonMapping& GetDefaultMappingForCTRLRBitnum(unsigned int bitnum, unsigned int player = 0) const
+  { return (player == 0) ? controllerDefaultMapping[bitnum & 0xF] : controllerPadDefaultMapping[bitnum & 0xF]; }
+  // Whether any of a player's buttons is on the keyboard
+  bool PlayerHasKeyMapping(unsigned int player) const;
   // Analog stick axes (0 = X, 1 = Y). A JOYAXIS_<axis>_<end> mapping: <end> is the end of the
   // joystick axis that gives positive values (1 = its maximum, 0 = its minimum); right and up are positive
-  void SetAnalogMapping(unsigned int analogAxis, const ControllerButtonMapping& mapping);
-  const ControllerButtonMapping& GetAnalogMapping(unsigned int analogAxis) const
-  { return controller1AnalogMapping[analogAxis & 1]; }
+  void SetAnalogMapping(unsigned int analogAxis, const ControllerButtonMapping& mapping, unsigned int player = 0);
+  const ControllerButtonMapping& GetAnalogMapping(unsigned int analogAxis, unsigned int player = 0) const
+  { return controllerAnalogMapping[player < MAX_PLAYERS ? player : 0][analogAxis & 1]; }
 
   bool SaveConfigFile(const char* const filename);
 
@@ -364,10 +393,11 @@ private:
   char* kprintBuffer;
   bool bAudioInterruptsEnabled;
 
-  ControllerButtonMapping controllerDefaultMapping[16]; // Indixed by CTRLR_BITNUM_* macros from joystick.h
-  ControllerButtonMapping controller1Mapping[16];       // dto.
-  ControllerButtonMapping controller1AnalogMapping[2];  // analog stick X, Y
-  GUID controller1Di8Dev;
+  ControllerButtonMapping controllerDefaultMapping[16];    // Indexed by CTRLR_BITNUM_* macros from joystick.h
+  ControllerButtonMapping controllerPadDefaultMapping[16]; // dto., players 2-4
+  ControllerButtonMapping controllerMapping[MAX_PLAYERS][16];      // dto., per player
+  ControllerButtonMapping controllerAnalogMapping[MAX_PLAYERS][2]; // analog stick X, Y
+  GUID controllerDi8Dev[MAX_PLAYERS];
 
   // miniaudio backend (opaque pointer; full type lives in miniaudio.h, included only by NuonEnvironment.cpp and the impl TU)
   ma_device* audioDevice;

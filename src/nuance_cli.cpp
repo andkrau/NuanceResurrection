@@ -116,6 +116,7 @@ struct Options
   bool video = true;
   bool crt = false;
   bool regs = false;
+  unsigned players = 1;             // controllers connected (see PlayerSlot in joystick.h)
   std::vector<std::string> dumpMem; // ADDR:LEN:FILE
 };
 
@@ -125,6 +126,7 @@ struct ScriptEvent
   uint64 frame;
   uint16 buttons;
   std::string name;
+  unsigned player; // 0 = player 1
 };
 
 struct Shot
@@ -172,6 +174,7 @@ static void Usage()
     "  --no-video          no screenshots, and no GL needed at all\n"
     "  --crt               draw screenshots with the CRT shader\n"
     "  --regs              include the MPE registers in the report\n"
+    "  --players N         connect N controllers (1-4), default 1 or as many as the script uses\n"
     "  --dump-mem A:L:FILE write L bytes from (hex) address A to FILE at the end\n"
     "  --kprintf FILE      kprintf output goes there, default stderr\n"
     "  --bios-dir DIR      where bios.cof, minibios.cof, minibiosX.cof and nuance.cfg are,\n"
@@ -202,6 +205,7 @@ static bool ParseArgs(int argc, char *argv[], Options &opt)
     else if (a == "--no-video") opt.video = false;
     else if (a == "--crt") opt.crt = true;
     else if (a == "--regs") opt.regs = true;
+    else if (a == "--players") { if (!(v = next("a count"))) return false; opt.players = (unsigned)strtoul(v, nullptr, 0); if (opt.players < 1 || opt.players > MAX_PLAYERS) { fprintf(stderr, "--players: 1 to %u\n", MAX_PLAYERS); return false; } }
     else if (a == "--dump-mem") { if (!(v = next("ADDR:LEN:FILE"))) return false; opt.dumpMem.push_back(v); }
     else if (a == "--kprintf") { if (!(v = next("a file"))) return false; opt.kprintfFile = v; }
     else if (a == "--bios-dir") { if (!(v = next("a directory"))) return false; opt.biosDir = v; }
@@ -220,7 +224,8 @@ static bool ParseArgs(int argc, char *argv[], Options &opt)
 //   <frame> press <button> [n]    hold for n frames (default 2), then release
 //   <frame> shot <name>           save <out>/<name>.png
 //   <frame> end                   stop here
-static bool LoadScript(const std::string &file, std::vector<ScriptEvent> &events)
+// The buttons are player 1's unless p2, p3 or p4 comes before them (700 press p2 START).
+static bool LoadScript(const std::string &file, std::vector<ScriptEvent> &events, unsigned &playersUsed)
 {
   FILE *f = fopen(file.c_str(), "r");
   if (!f)
@@ -249,14 +254,23 @@ static bool LoadScript(const std::string &file, std::vector<ScriptEvent> &events
     if (cmd == "hold" || cmd == "release" || cmd == "press")
     {
       uint16 bits = 0;
+      size_t first = 2;
+      unsigned player = 0;
+      if (tok.size() > 2 && tok[2].size() == 2 && (tok[2][0] == 'p' || tok[2][0] == 'P') && tok[2][1] >= '1' && tok[2][1] <= (char)('0' + MAX_PLAYERS))
+      {
+        player = (unsigned)(tok[2][1] - '1');
+        first = 3;
+      }
+      if (player + 1 > playersUsed)
+        playersUsed = player + 1;
       size_t last = tok.size();
       uint64 pressFrames = 2;
-      if (cmd == "press" && tok.size() == 4 && isdigit((unsigned char)tok[3][0]))
+      if (cmd == "press" && tok.size() == first + 2 && isdigit((unsigned char)tok[first + 1][0]))
       {
-        pressFrames = strtoull(tok[3].c_str(), nullptr, 10);
-        last = 3;
+        pressFrames = strtoull(tok[first + 1].c_str(), nullptr, 10);
+        last = first + 1;
       }
-      for (size_t i = 2; i < last; i++)
+      for (size_t i = first; i < last; i++)
       {
         uint16 b;
         if (cmd == "release" && tok[i] == "all")
@@ -267,16 +281,16 @@ static bool LoadScript(const std::string &file, std::vector<ScriptEvent> &events
       }
       if (!ok) break;
       if (cmd == "release")
-        events.push_back({ScriptEvent::RELEASE, frame, bits, ""});
+        events.push_back({ScriptEvent::RELEASE, frame, bits, "", player});
       else
-        events.push_back({ScriptEvent::HOLD, frame, bits, ""});
+        events.push_back({ScriptEvent::HOLD, frame, bits, "", player});
       if (cmd == "press")
-        events.push_back({ScriptEvent::RELEASE, frame + pressFrames, bits, ""});
+        events.push_back({ScriptEvent::RELEASE, frame + pressFrames, bits, "", player});
     }
     else if (cmd == "shot" && tok.size() == 3)
-      events.push_back({ScriptEvent::SHOT, frame, 0, tok[2]});
+      events.push_back({ScriptEvent::SHOT, frame, 0, tok[2], 0});
     else if (cmd == "end")
-      events.push_back({ScriptEvent::END, frame, 0, ""});
+      events.push_back({ScriptEvent::END, frame, 0, "", 0});
     else
       fail(("unknown command " + cmd).c_str());
   }
@@ -461,8 +475,12 @@ int main(int argc, char *argv[])
   }
 
   std::vector<ScriptEvent> events;
-  if (!opt.script.empty() && !LoadScript(opt.script, events))
+  unsigned playersUsed = 1;
+  if (!opt.script.empty() && !LoadScript(opt.script, events, playersUsed))
     return EXIT_SCRIPT_FAILED;
+  // Connect the controllers before the game starts, so it finds them at boot
+  for (unsigned p = 1; p < MAX_PLAYERS; p++)
+    ControllerSetConnected(PlayerSlot(p), p < opt.players || p < playersUsed);
 
   // Everything given relative to where we were started, before moving to the BIOS directory
   opt.game = Absolute(opt.game);
@@ -532,7 +550,7 @@ int main(int argc, char *argv[])
   uint64 frame = 0, fields = 0, audioFrames = 0;
   uint64 nextFrameUs = useconds_since_start() + FRAME_US;
   uint64 lastTime0 = useconds_since_start(), lastTime1 = lastTime0, lastTime2 = lastTime0, lastTime3 = lastTime0, lastTime4 = lastTime0;
-  uint16 held = 0;
+  uint16 held[MAX_PLAYERS] = {};
   size_t nextEvent = 0;
   std::vector<Shot> shots;
   std::vector<int16_t> audioScratch(65536);
@@ -624,14 +642,20 @@ int main(int argc, char *argv[])
           const ScriptEvent &e = events[nextEvent];
           switch (e.type)
           {
-          case ScriptEvent::HOLD: held |= e.buttons; break;
-          case ScriptEvent::RELEASE: held &= ~e.buttons; break;
+          case ScriptEvent::HOLD: held[e.player] |= e.buttons; break;
+          case ScriptEvent::RELEASE: held[e.player] &= ~e.buttons; break;
           case ScriptEvent::SHOT: takeShot(e.name); break;
           case ScriptEvent::END: scriptEnd = true; break;
           }
         }
         if (controller)
-          controller[1].buttons = SwapBytes(held);
+        {
+          for (unsigned p = 0; p < MAX_PLAYERS; p++)
+          {
+            if (ControllerIsConnected(PlayerSlot(p)))
+              controller[PlayerSlot(p)].buttons = SwapBytes(held[p]);
+          }
+        }
 
         if (opt.shotEvery && (frame % opt.shotEvery) == 0)
         {
