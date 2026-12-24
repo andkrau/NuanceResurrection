@@ -42,6 +42,11 @@ public:
   virtual void Activate() = 0;
   // The joystick (an index into EnumJoysticks) a player uses, or -1 for none
   virtual bool SetJoystick(unsigned int player, int idx) = 0;
+  // The joystick a player uses, or -1 for none (Linux)
+  virtual int GetJoystick(unsigned int /*player*/) const { return -1; }
+  // The joystick input that presses a player's button (a CTRLR_BITNUM_*), including one that comes
+  // from the joystick's standard layout and not from the config. False if there is none. (Linux)
+  virtual bool GetPadMapping(unsigned int /*player*/, unsigned int /*bitnum*/, InputType* /*type*/, int* /*idx*/, int* /*subIdx*/) const { return false; }
   // Polls the players' joysticks and hands every player's state to applyState.
   // While a joystick is grabbed only that one is read, for anyPressed: it is
   // called with the first input newly pressed.

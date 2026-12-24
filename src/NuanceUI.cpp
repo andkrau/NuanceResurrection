@@ -14,6 +14,7 @@
 #include "NuonEnvironment.h"
 #include "NuonMemoryMap.h"
 #include "joystick.h"
+#include "GLWindow.h"
 #include "video.h"
 #include "NuanceUI.h"
 #include "imgui.h"
@@ -24,6 +25,7 @@ extern NuonEnvironment nuonEnv;
 extern bool bQuit;
 extern bool Load(const char* file);
 extern bool bRun;
+extern GLWindow display;
 
 #include "comm.h"
 
@@ -381,8 +383,91 @@ static const char* const kInputBitnumName[] = {
     /*12*/"NUON",   /*13*/"Start",  /*14*/"A",     /*15*/"C-Down"
 };
 
+// Name for a controller input, numbered from 0 as in nuance.cfg
+static const char* PadInputDisplayName(InputManager::InputType type, int idx, int subIdx, char* buf, size_t bufsz)
+{
+    static const char* const dirs[] = { "up", "right", "down", "left" };
+    if (type == InputManager::JOYPOV)
+        snprintf(buf, bufsz, "D-pad %s", dirs[subIdx & 3]);
+    else if (type == InputManager::JOYAXIS)
+        snprintf(buf, bufsz, "Axis %d %s", idx, subIdx ? "+" : "-");
+    else
+        snprintf(buf, bufsz, "Button %d", idx);
+    return buf;
+}
+
+// Called with the controller input pressed while a button is being bound
+static void OnPadInputPressed(void*, InputManager::InputType type, int idx, int subIdx)
+{
+    if (g_RebindingBitnum < 0) return;
+    // Buttons still on the built-in layout are numbered for an Xbox pad: once one of them is
+    // changed, the others have to be stored as this controller numbers them
+    InputManager* im = display.GetInputManager();
+    ControllerButtonMapping current[16];
+    for (int i = 0; i < 16; i++) {
+        current[i] = nuonEnv.GetMappingForCTRLRBitnum(i, g_InputPlayer);
+        if (current[i].type != InputManager::KEY)
+            im->GetPadMapping(g_InputPlayer, i, &current[i].type, &current[i].idx, &current[i].subIdx);
+    }
+    current[g_RebindingBitnum] = ControllerButtonMapping(type, idx, subIdx);
+    for (int i = 0; i < 16; i++)
+        nuonEnv.SetControllerButtonMapping(i, current[i], g_InputPlayer);
+    g_RebindingBitnum = -1;
+}
+
+// While a button is being bound, its player's controller is read here and not by the game
+static void UpdatePadRebinding()
+{
+    static bool isGrabbed = false;
+    InputManager* im = display.GetInputManager();
+    if (!im) return;
+    if (!g_ShowInputPanel) g_RebindingBitnum = -1;
+
+    if (g_RebindingBitnum >= 0) {
+        const int joy = im->GetJoystick(g_InputPlayer);
+        if (!isGrabbed && joy >= 0) isGrabbed = im->GrabJoystick(nullptr, (size_t)joy);
+        if (isGrabbed) im->UpdateState(nullptr, OnPadInputPressed, nullptr);
+    }
+    if (g_RebindingBitnum < 0 && isGrabbed) {
+        im->UngrabJoystick();
+        isGrabbed = false;
+    }
+}
+
+// The controller the shown player uses
+static void DrawControllerCombo()
+{
+    InputManager* im = display.GetInputManager();
+    if (!im) return;
+    size_t count = 0;
+    const Joystick* joysticks = im->EnumJoysticks(&count);
+    const int current = im->GetJoystick(g_InputPlayer);
+    const char* const none = count ? "None" : "None found";
+
+    ImGui::SetNextItemWidth(320.0f);
+    if (ImGui::BeginCombo("Controller", (current >= 0) ? joysticks[current].tszName : none)) {
+        // Player 1 always takes the first free controller, so has no "None"
+        if (g_InputPlayer != 0 && ImGui::Selectable("None", current < 0)) {
+            nuonEnv.SetControllerJoystick(g_InputPlayer, GUID{});
+            im->SetJoystick(g_InputPlayer, -1);
+            g_RebindingBitnum = -1;
+        }
+        for (int i = 0; i < (int)count; i++) {
+            ImGui::PushID(i);
+            if (ImGui::Selectable(joysticks[i].tszName, current == i)) {
+                nuonEnv.SetControllerJoystick(g_InputPlayer, joysticks[i].guid);
+                im->SetJoystick(g_InputPlayer, i);
+                g_RebindingBitnum = -1;
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+}
+
 static void DrawInputPanel()
 {
+    UpdatePadRebinding();
     if (!g_ShowInputPanel) return;
     // Configuration windows open centered on the viewport (first time only;
     // user can drag them anywhere afterwards and the new position sticks).
@@ -394,8 +479,8 @@ static void DrawInputPanel()
         return;
     }
 
-    ImGui::TextDisabled("Keyboard only on Linux. Click \"Bind\" then press the new key.");
-    ImGui::TextDisabled("Players 2-4 count as connected only if they have a key set. \"Reset to defaults\" clears their keys.");
+    ImGui::TextDisabled("Click \"Bind\" then press the new key or controller button.");
+    ImGui::TextDisabled("Players 2-4 count as connected only if they have a controller or a key set. \"Reset to defaults\" clears their keys.");
     for (int p = 0; p < (int)MAX_PLAYERS; p++) {
         char label[16];
         snprintf(label, sizeof(label), "Player %d", p + 1);
@@ -405,12 +490,14 @@ static void DrawInputPanel()
             g_RebindingBitnum = -1;
         }
     }
+    DrawControllerCombo();
     ImGui::Separator();
 
-    if (ImGui::BeginTable("input_mapping", 3,
+    if (ImGui::BeginTable("input_mapping", 4,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableSetupColumn("Button");
-        ImGui::TableSetupColumn("Current key");
+        ImGui::TableSetupColumn("Key");
+        ImGui::TableSetupColumn("Controller");
         ImGui::TableSetupColumn("");
         ImGui::TableHeadersRow();
 
@@ -424,13 +511,22 @@ static void DrawInputPanel()
             if (m.type == InputManager::KEY) {
                 ImGui::TextUnformatted(VKDisplayName(m.idx, buf, sizeof(buf)));
             } else {
-                ImGui::TextDisabled("(non-key: %s)", InputManager::InputTypeToStr(m.type));
+                ImGui::TextDisabled("-");
             }
+
+            ImGui::TableNextColumn();
+            InputManager::InputType padType;
+            int padIdx, padSubIdx;
+            const InputManager* im = display.GetInputManager();
+            if (im && im->GetPadMapping(g_InputPlayer, bitnum, &padType, &padIdx, &padSubIdx))
+                ImGui::TextUnformatted(PadInputDisplayName(padType, padIdx, padSubIdx, buf, sizeof(buf)));
+            else
+                ImGui::TextDisabled("-");
 
             ImGui::TableNextColumn();
             ImGui::PushID(bitnum);
             if (g_RebindingBitnum == bitnum) {
-                ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.0f, 1.0f), "Press any key...");
+                ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.0f, 1.0f), "Press...");
             } else if (ImGui::SmallButton("Bind")) {
                 g_RebindingBitnum = bitnum;
             }
@@ -465,7 +561,7 @@ static void DrawInputPanel()
     if (g_RebindingBitnum >= 0) {
         ImGui::SameLine();
         ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.0f, 1.0f),
-                           "Press a key to bind %s (Esc to cancel)",
+                           "Press a key or controller button for %s (Esc to cancel)",
                            kInputBitnumName[g_RebindingBitnum]);
     }
 
