@@ -345,6 +345,7 @@ public:
 
   bool bUseCRTshader;
 
+  bool bStretchFullscreen; // fill the whole screen in fullscreen instead of showing the picture at 4:3 (Linux)
   bool bStartFullscreen; // go fullscreen when a program is loaded from the command line
   std::string presentationEngineFile; // unpacked presentation engine COFF image from a player firmware, loaded by LoadPE ([PresentationEngine])
   std::string playerROMFile; // DVD player firmware ROM: video discs start its player application ([PlayerROM])

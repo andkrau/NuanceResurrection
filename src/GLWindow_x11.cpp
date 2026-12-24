@@ -76,10 +76,37 @@ void GLWindow::OnResize(int _width, int _height)
   if (!bFullScreen) UpdateRestoreValues();
 }
 
+static bool bWindowMapped = false;
+static bool bFullscreenWhenMapped = false;
+
+// Follows the window manager, which can also change or refuse fullscreen by itself
+static bool IsFullscreenState()
+{
+  Atom actualType = None;
+  int actualFormat = 0;
+  unsigned long nItems = 0, bytesAfter = 0;
+  unsigned char* data = nullptr;
+  bool isFullscreen = false;
+  if (XGetWindowProperty(xDisplay, xWindow, XInternAtom(xDisplay, "_NET_WM_STATE", False), 0, 64, False,
+                         XA_ATOM, &actualType, &actualFormat, &nItems, &bytesAfter, &data) == Success && data) {
+    const Atom fullscreen = XInternAtom(xDisplay, "_NET_WM_STATE_FULLSCREEN", False);
+    if (actualFormat == 32)
+      for (unsigned long i = 0; i < nItems; i++)
+        isFullscreen |= (((const Atom*)data)[i] == fullscreen);
+    XFree(data);
+  }
+  return isFullscreen;
+}
+
 void GLWindow::ToggleFullscreen()
 {
   // Simple fullscreen toggle via _NET_WM_STATE
   if (!xDisplay || !xWindow) return;
+  if (!bWindowMapped) {
+    // The window manager ignores requests for windows it does not show yet
+    bFullscreenWhenMapped = !bFullscreenWhenMapped;
+    return;
+  }
   bFullScreen = !bFullScreen;
 
   XEvent ev = {};
@@ -91,15 +118,11 @@ void GLWindow::ToggleFullscreen()
   ev.xclient.data.l[1] = XInternAtom(xDisplay, "_NET_WM_STATE_FULLSCREEN", False);
   ev.xclient.data.l[2] = 0;
   XSendEvent(xDisplay, DefaultRootWindow(xDisplay), False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
-  XFlush(xDisplay);
 
-  // Re-grab keyboard focus after fullscreen toggle
-  if (bFullScreen) {
-    XGrabKeyboard(xDisplay, xWindow, True, GrabModeAsync, GrabModeAsync, CurrentTime);
-  } else {
-    XUngrabKeyboard(xDisplay, CurrentTime);
-  }
-  XSetInputFocus(xDisplay, xWindow, RevertToParent, CurrentTime);
+  // Keep the keyboard focus. Focusing a window that is not visible is a fatal X error.
+  XWindowAttributes attributes;
+  if (XGetWindowAttributes(xDisplay, xWindow, &attributes) && attributes.map_state == IsViewable)
+    XSetInputFocus(xDisplay, xWindow, RevertToParent, CurrentTime);
   XFlush(xDisplay);
 }
 
@@ -134,7 +157,7 @@ bool GLWindow::CreateWindowGL()
 
   XSetWindowAttributes swa = {};
   swa.colormap = cmap;
-  swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | StructureNotifyMask | FocusChangeMask
+  swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | StructureNotifyMask | FocusChangeMask | PropertyChangeMask
     | ButtonPressMask | ButtonReleaseMask | PointerMotionMask;
 
   xWindow = XCreateWindow(xDisplay, RootWindow(xDisplay, vi->screen),
@@ -376,6 +399,20 @@ void GLWindow::MessagePump()
         }
         break;
       }
+      case MapNotify:
+        bWindowMapped = true;
+        if (bFullscreenWhenMapped) {
+          bFullscreenWhenMapped = false;
+          ToggleFullscreen();
+        }
+        break;
+      case UnmapNotify:
+        bWindowMapped = false;
+        break;
+      case PropertyNotify:
+        if (ev.xproperty.atom == XInternAtom(xDisplay, "_NET_WM_STATE", False))
+          bFullScreen = IsFullscreenState();
+        break;
       case KeyPress:
       {
         if (uiCaptured) break;

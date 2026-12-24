@@ -77,8 +77,21 @@ void StopEmulation(int mpeIndex)
   bRun = false;
 }
 
+// A NUON's picture is made for a 4:3 television, whatever its resolution
+static void UpdateAspect()
+{
+  const bool bKeep4x3 = nuonEnv.bLockAspect4x3 || (display.bFullScreen && !nuonEnv.bStretchFullscreen);
+  if(bVideoKeep4x3 == bKeep4x3)
+    return;
+  bVideoKeep4x3 = bKeep4x3;
+  glViewport(0, 0, display.clientWidth, display.clientHeight);
+  videoTexInfo.bUpdateDisplayList = true;
+  videoTexInfo.bUpdateTextureStates = true;
+}
+
 bool OnDisplayPaint(WPARAM, LPARAM)
 {
+  UpdateAspect();
   if(bRun)
     RenderVideo(display.clientWidth, display.clientHeight);
   else
@@ -188,7 +201,6 @@ int main(int argc, char* argv[])
   display.applyControllerState = ApplyControllerState;
   display.resizeHandler = OnDisplayResize;
   display.paintHandler = OnDisplayPaint;
-  bVideoKeep4x3 = nuonEnv.bLockAspect4x3; // picture only; the window itself isn't locked here
 
   display.Create();
 
@@ -197,7 +209,11 @@ int main(int argc, char* argv[])
 
   if (argc > 1) {
     if (Load(argv[1]))
+    {
       load4firsttime = false;
+      if (nuonEnv.bStartFullscreen && !nuonEnv.debugLogFile) // as on Windows: not when programming
+        display.ToggleFullscreen();
+    }
   } else {
     printf("Usage: nuance <rom_file>\n");
     printf("  Supported formats: .run, .cd, .nuon, .cof, .iso, .img, .zip, .7z, .chd\n");

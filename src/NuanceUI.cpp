@@ -146,8 +146,47 @@ static void TogglePause();
 static void SingleStep();
 static void ShowDisassembly();
 
+// In fullscreen the menu bar and the mouse pointer only show for a while after the mouse moves,
+// or while they are in use. Returns whether to show the menu bar.
+static bool UpdateFullscreenUI()
+{
+    static bool wasFullscreen = false;
+    static bool isPointerHidden = false;
+    static double lastMouseMove = -10.0;
+
+    const ImGuiIO& io = ImGui::GetIO();
+    if (display.bFullScreen != wasFullscreen) {
+        wasFullscreen = display.bFullScreen;
+        lastMouseMove = -10.0;
+        if (wasFullscreen) ShowToast("Press F1 or Esc to leave fullscreen");
+    } else if (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f) {
+        lastMouseMove = ImGui::GetTime();
+    }
+
+    const bool showBar = !display.bFullScreen || (ImGui::GetTime() - lastMouseMove < 2.5)
+        || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    const bool hidePointer = !showBar && !g_ShowStatusPanel && !g_ShowInputPanel && !g_ShowSettingsPanel
+        && !g_ShowConsolePanel && g_RegsPanelMpe < 0;
+    if (hidePointer != isPointerHidden) {
+        isPointerHidden = hidePointer;
+        if (hidePointer) {
+            const char none[1] = {};
+            XColor black = {};
+            const Pixmap pixmap = XCreateBitmapFromData(g_Display, g_Window, none, 1, 1);
+            const Cursor blank = XCreatePixmapCursor(g_Display, pixmap, pixmap, &black, &black, 0, 0);
+            XDefineCursor(g_Display, g_Window, blank);
+            XFreeCursor(g_Display, blank);
+            XFreePixmap(g_Display, pixmap);
+        } else {
+            XUndefineCursor(g_Display, g_Window);
+        }
+    }
+    return showBar;
+}
+
 static void DrawMenuBar()
 {
+    if (!UpdateFullscreenUI()) return;
     if (!ImGui::BeginMainMenuBar()) return;
 
     if (ImGui::BeginMenu("File")) {
@@ -166,6 +205,10 @@ static void DrawMenuBar()
     }
 
     if (ImGui::BeginMenu("View")) {
+        if (ImGui::MenuItem("Fullscreen", "F1", display.bFullScreen)) display.ToggleFullscreen();
+        ImGui::MenuItem("Stretch picture in fullscreen", nullptr, &nuonEnv.bStretchFullscreen);
+        ImGui::MenuItem("Keep 4:3 picture in window", nullptr, &nuonEnv.bLockAspect4x3);
+        ImGui::Separator();
         ImGui::MenuItem("MPE Status",     "F3",  &g_ShowStatusPanel);
         bool regsOpen = (g_RegsPanelMpe >= 0);
         if (ImGui::MenuItem("MPE Registers", "F4", regsOpen))
@@ -480,7 +523,8 @@ static void DrawInputPanel()
     }
 
     ImGui::TextDisabled("Click \"Bind\" then press the new key or controller button.");
-    ImGui::TextDisabled("Players 2-4 count as connected only if they have a controller or a key set. \"Reset to defaults\" clears their keys.");
+    ImGui::TextDisabled("Players 2-4 count as connected only if they have a controller or a key set.");
+    ImGui::TextDisabled("\"Reset to defaults\" clears their keys.");
     for (int p = 0; p < (int)MAX_PLAYERS; p++) {
         char label[16];
         snprintf(label, sizeof(label), "Player %d", p + 1);
@@ -662,6 +706,9 @@ static void DrawSettingsPanel()
     ImGui::TextUnformatted("UI / Frontend");
     ImGui::Checkbox("AutomaticLoadPopup at startup", &nuonEnv.bAutomaticLoadPopup);
     ImGui::Checkbox("UseCRTshader",                  &nuonEnv.bUseCRTshader);
+    ImGui::Checkbox("StartFullscreen (when a game is given on the command line)", &nuonEnv.bStartFullscreen);
+    ImGui::Checkbox("StretchFullscreen (off = 4:3)", &nuonEnv.bStretchFullscreen);
+    ImGui::Checkbox("LockAspect4x3 (in the window too)", &nuonEnv.bLockAspect4x3);
 
     ImGui::Separator();
     static bool s_saveOk = false;
@@ -1097,6 +1144,9 @@ bool NuanceUI_ProcessEvent(void* event)
         }
 
         switch (key) {
+            case XK_F1:
+                display.ToggleFullscreen();
+                return true;
             case XK_F2:
                 OpenFileDialog();
                 return true;

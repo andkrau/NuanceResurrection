@@ -159,7 +159,7 @@ via FUSE (mount-zip/archivemount) for instant loading without extraction.
 
 | Key | Function |
 |-----|----------|
-| F1 | Toggle fullscreen |
+| F1 | Toggle fullscreen (Esc also leaves it); the picture is shown at 4:3 unless `StretchFullscreen` is enabled |
 | F2 | Load game (native file dialog via kdialog/zenity) |
 | F3 | Show status (MPE, comm bus, compiler stats) |
 | F4 | Show MPE3 registers |
@@ -911,6 +911,7 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 
 **version 0.6.8:**
 - Add up to four controllers: player 2 on the second port, players 3 and 4 on an adapter on the first (see Multiple controllers). Windows: a joystick and bindings per player in Configure Input; Linux: a controller, keys and buttons per player in the Input Mapping panel; libretro: a core option for the number of controllers, and ports 2 to 4; nuance-cli: `--players N` and `p2`-`p4` in scripts
+- Linux: fullscreen shows the picture at 4:3 (`StretchFullscreen` in nuance.cfg fills the screen instead), hides the menu bar and mouse pointer until the mouse moves, and no longer grabs the keyboard; `StartFullscreen` now works, and the View menu has fullscreen and aspect ratio entries
 - Linux: add game controller support (evdev, with hotplugging), see Controllers on Linux
 - Various libretro related enhancements/fixes (audio buffering, black screen fix, arm build support (which results in Android, macOS, tvOS builds))
 - Add macOS (Apple silicon) support as a libretro core, see Installation (macOS)
