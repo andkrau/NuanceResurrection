@@ -64,6 +64,44 @@ static void ShowModal(const char* title, const std::string& body)
     g_ModalOpenRequest = true;
 }
 
+static float g_UIScale = 0.0f; // what the fonts are built for
+
+float NuanceUI_AutoScale(void* displayPtr)
+{
+    Display* const dpy = (Display*)displayPtr;
+    // Desktops publish their scaling here, also for X11 programs under Wayland
+    float scale = 1.0f;
+    if (const char* dpi = XGetDefault(dpy, "Xft", "dpi"))
+        scale = (float)atof(dpi) / 96.0f;
+    // For those that do not: a display with many lines has small pixels. Not for monitors
+    // above each other, which X shows as one tall display.
+    const int w = DisplayWidth(dpy, DefaultScreen(dpy)), h = DisplayHeight(dpy, DefaultScreen(dpy));
+    if (w > h && (float)h / 1080.0f > scale) scale = (float)h / 1080.0f;
+    // 13 pixels are small even on an ordinary display
+    scale *= 1.25f;
+    return (scale >= 1.25f) ? ((scale <= 4.0f) ? scale : 4.0f) : 1.25f;
+}
+
+// Builds the fonts and sizes again when the scale changes. Call between frames.
+static void UpdateUIScale()
+{
+    static const float autoScale = NuanceUI_AutoScale(g_Display);
+    const float scale = (nuonEnv.uiScale > 0.0f) ? nuonEnv.uiScale : autoScale;
+    if (scale == g_UIScale) return;
+    g_UIScale = scale;
+
+    ImGui::GetStyle() = ImGuiStyle();
+    ImGui::StyleColorsDark();
+    ImGui::GetStyle().ScaleAllSizes(scale);
+
+    ImGui_ImplOpenGL3_DestroyFontsTexture(); // the next frame makes the new one
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->Clear();
+    ImFontConfig config;
+    config.SizePixels = (float)(int)(13.0f * scale + 0.5f);
+    io.Fonts->AddFontDefault(&config);
+}
+
 void NuanceUI_Init(void* display, unsigned long window)
 {
     g_Display = (Display*)display;
@@ -208,6 +246,15 @@ static void DrawMenuBar()
         if (ImGui::MenuItem("Fullscreen", "F1", display.bFullScreen)) display.ToggleFullscreen();
         ImGui::MenuItem("Stretch picture in fullscreen", nullptr, &nuonEnv.bStretchFullscreen);
         ImGui::MenuItem("Keep 4:3 picture in window", nullptr, &nuonEnv.bLockAspect4x3);
+        if (ImGui::BeginMenu("Text size")) {
+            if (ImGui::MenuItem("Automatic", nullptr, nuonEnv.uiScale <= 0.0f)) nuonEnv.uiScale = 0.0f;
+            for (const float scale : { 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f }) {
+                char label[16];
+                snprintf(label, sizeof(label), "%d%%", (int)(scale * 100.0f));
+                if (ImGui::MenuItem(label, nullptr, nuonEnv.uiScale == scale)) nuonEnv.uiScale = scale;
+            }
+            ImGui::EndMenu();
+        }
         ImGui::Separator();
         ImGui::MenuItem("MPE Status",     "F3",  &g_ShowStatusPanel);
         bool regsOpen = (g_RegsPanelMpe >= 0);
@@ -275,7 +322,7 @@ static void DrawMenuBar()
 
         ImGui::Separator();
         // Center the OK button.
-        const float btnW = 80.0f;
+        const float btnW = 80.0f * g_UIScale;
         ImGui::SetCursorPosX((ImGui::GetWindowWidth() - btnW) * 0.5f);
         if (ImGui::Button("OK", ImVec2(btnW, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
             ImGui::CloseCurrentPopup();
@@ -286,7 +333,7 @@ static void DrawMenuBar()
 static void DrawStatusPanel()
 {
     if (!g_ShowStatusPanel) return;
-    ImGui::SetNextWindowPos(ImVec2(10, 35), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(10, 35 * g_UIScale), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("MPE Status", &g_ShowStatusPanel,
                       ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::End();
@@ -350,7 +397,7 @@ static void DrawRegistersPanel()
     snprintf(title, sizeof(title), "MPE%d Registers", g_RegsPanelMpe);
 
     bool open = true;
-    ImGui::SetNextWindowPos(ImVec2(10, 305), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(10, 305 * g_UIScale), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin(title, &open, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::End();
         if (!open) g_RegsPanelMpe = -1;
@@ -487,7 +534,7 @@ static void DrawControllerCombo()
     const int current = im->GetJoystick(g_InputPlayer);
     const char* const none = count ? "None" : "None found";
 
-    ImGui::SetNextItemWidth(320.0f);
+    ImGui::SetNextItemWidth(320.0f * g_UIScale);
     if (ImGui::BeginCombo("Controller", (current >= 0) ? joysticks[current].tszName : none)) {
         // Player 1 always takes the first free controller, so has no "None"
         if (g_InputPlayer != 0 && ImGui::Selectable("None", current < 0)) {
@@ -616,8 +663,8 @@ static void DrawInputPanel()
 static void DrawConsolePanel()
 {
     if (!g_ShowConsolePanel) return;
-    ImGui::SetNextWindowPos(ImVec2(10, 250), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(700, 200), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(10, 250 * g_UIScale), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(700 * g_UIScale, 200 * g_UIScale), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Console (kprintf)", &g_ShowConsolePanel)) {
         ImGui::End();
         return;
@@ -1200,6 +1247,7 @@ void NuanceUI_Render()
 {
     if (!g_ImGuiReady) return;
 
+    UpdateUIScale();
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplX11_NewFrame();
     ImGui::NewFrame();
@@ -1238,14 +1286,14 @@ void NuanceUI_Render()
     }
     const ImVec2 vc = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(vc, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(700, 360), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(700 * g_UIScale, 360 * g_UIScale), ImGuiCond_Appearing);
     if (ImGui::BeginPopupModal(g_ModalTitle.c_str(), nullptr,
                                ImGuiWindowFlags_NoSavedSettings)) {
-        ImGui::BeginChild("##modal_body", ImVec2(0, -28), false,
+        ImGui::BeginChild("##modal_body", ImVec2(0, -28 * g_UIScale), false,
                           ImGuiWindowFlags_HorizontalScrollbar);
         ImGui::TextUnformatted(g_ModalBody.c_str());
         ImGui::EndChild();
-        const float btnW = 80.0f;
+        const float btnW = 80.0f * g_UIScale;
         ImGui::SetCursorPosX((ImGui::GetWindowWidth() - btnW) * 0.5f);
         if (ImGui::Button("Close", ImVec2(btnW, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
             ImGui::CloseCurrentPopup();

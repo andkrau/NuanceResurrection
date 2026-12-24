@@ -138,6 +138,11 @@ bool GLWindow::CreateWindowGL()
 
   int screen = DefaultScreen(xDisplay);
 
+  // As much larger as the text, so that the window is not tiny on a high-resolution display
+  const float windowScale = NuanceUI_AutoScale(xDisplay) / 1.25f;
+  clientWidth = (int)((float)clientWidth * windowScale);
+  clientHeight = (int)((float)clientHeight * windowScale);
+
   int glxAttribs[] = {
     GLX_RGBA,
     GLX_DOUBLEBUFFER,

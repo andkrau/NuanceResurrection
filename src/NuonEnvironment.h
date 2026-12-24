@@ -345,6 +345,7 @@ public:
 
   bool bUseCRTshader;
 
+  float uiScale; // size of the menus and panels, 1.0 = a 13 pixel font, 0 = chosen from the display (Linux)
   bool bStretchFullscreen; // fill the whole screen in fullscreen instead of showing the picture at 4:3 (Linux)
   bool bStartFullscreen; // go fullscreen when a program is loaded from the command line
   std::string presentationEngineFile; // unpacked presentation engine COFF image from a player firmware, loaded by LoadPE ([PresentationEngine])
