@@ -190,8 +190,12 @@ void FileOpen(MPE &mpe)
   if((index = FindFileDescriptorIndex(-1)) >= 0)
   {
     access = ConvertFlags(access);
+#ifdef _WIN32
     //Windows will set the read-only flag after opening the file if _S_IWRITE is not specified within the mode bits
-    mode = ConvertFlags(mode) | _S_IWRITE;
+    mode = (ConvertFlags(mode) | _S_IWRITE) & (_S_IWRITE | _S_IREAD);
+#else
+    mode = 0666; // less the umask, as for any other new file
+#endif
 
     char* pPath = (char*)nuonEnv.GetPointerToBiosParam(mpe, path);
     if(!strncmp("/rom/",pPath,5))
@@ -239,7 +243,7 @@ void FileOpen(MPE &mpe)
 #endif
 
     int fd;
-    if(_sopen_s(&fd, name, access, _SH_DENYNO, mode & (_S_IWRITE | _S_IREAD)) == 0 && fd != -1)
+    if(_sopen_s(&fd, name, access, _SH_DENYNO, mode) == 0 && fd != -1)
     {
       fileDescriptors[index] = fd;
       mpe.regs[0] = fd;
