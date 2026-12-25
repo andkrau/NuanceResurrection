@@ -817,6 +817,21 @@ button on the "Set up USB game controllers" control panel widget. Note the
 buttons in the config file are indexed from zero, while the numbering in the
 control panel widget starts at 1.
 
+### Controllers on Linux
+
+Controllers are read through the kernel's evdev interface (`/dev/input/event*`) and can
+be plugged in or removed at any time. Player 1 uses the first one found, with the pad
+layout listed under Multiple controllers and without any setup; the keyboard keeps
+working beside it. Binding a button to the controller in the Input Mapping panel (F7)
+replaces that button's key.
+
+Logitech's F310, F510 and F710 work with the switch on their back at either X or D. The
+two number their buttons differently, so bindings made at one do not fit the other.
+
+A controller is normally readable only by the user logged in at the computer itself. If
+Nuance prints `No permission to read the controller`, for example in a remote session,
+add the user to the `input` group and log in again.
+
 ### Multiple controllers
 
 Up to four controllers are supported. A NUON console has two controller ports, and
@@ -848,9 +863,10 @@ slot's `changed` bit, and the game then calls `_DeviceDetect` to read the new st
   | L, R | shoulder buttons |
   | Start, NUON | Start, Back |
 
-- **Linux**: keyboard only. In the Input Mapping panel, choose a player and bind their
-  keys. Players 2 to 4 count as connected only if they have a key set; "Reset to
-  defaults" clears their keys.
+- **Linux**: in the Input Mapping panel (F7), choose a player, then that player's
+  controller, and bind keys or controller buttons. Players 2 to 4 count as connected
+  only if they have a controller or a key set; "Reset to defaults" clears their keys.
+  See Controllers on Linux.
 - **libretro**: the `Number of controllers connected` core option (1 to 4, default 1).
   Players 2 to 4 use the frontend's ports 2 to 4, with the same button layout as port 1.
   A port set to no device is not connected.
@@ -894,7 +910,8 @@ At the moment the emulator is hardwired to assume an Aries 2 generation chip.
 ## History
 
 **version 0.6.8:**
-- Add up to four controllers: player 2 on the second port, players 3 and 4 on an adapter on the first (see Multiple controllers). Windows: a joystick and bindings per player in Configure Input; Linux: per-player keys in the Input Mapping panel; libretro: a core option for the number of controllers, and ports 2 to 4; nuance-cli: `--players N` and `p2`-`p4` in scripts
+- Add up to four controllers: player 2 on the second port, players 3 and 4 on an adapter on the first (see Multiple controllers). Windows: a joystick and bindings per player in Configure Input; Linux: a controller, keys and buttons per player in the Input Mapping panel; libretro: a core option for the number of controllers, and ports 2 to 4; nuance-cli: `--players N` and `p2`-`p4` in scripts
+- Linux: add game controller support (evdev, with hotplugging), see Controllers on Linux
 - Various libretro related enhancements/fixes (audio buffering, black screen fix, arm build support (which results in Android, macOS, tvOS builds))
 - Add macOS (Apple silicon) support as a libretro core, see Installation (macOS)
 - Add an Arm64 dynamic compiler, used by Arm64 builds when `[Arm64NativeCode]` in nuance.cfg allows it (`Auto`: on for Apple silicon and Android); Tempest 3000 now runs at the original hardware's speed on an M4 Pro
