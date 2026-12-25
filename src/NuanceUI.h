@@ -3,6 +3,8 @@
 
 void NuanceUI_Init(void* display, unsigned long window);
 void NuanceUI_Shutdown();
+// How large to draw the UI on this display (a Display*): 1.0 is ImGui's 13 pixel font
+float NuanceUI_AutoScale(void* display);
 bool NuanceUI_ProcessEvent(void* event);
 void NuanceUI_Render();
 bool NuanceUI_IsVisible();

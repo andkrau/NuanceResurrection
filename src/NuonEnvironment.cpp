@@ -685,6 +685,8 @@ void NuonEnvironment::Init()
 
   bUseCRTshader = true;
 
+  uiScale = 0.0f;
+  bStretchFullscreen = false;
   bStartFullscreen = true;
 
   bSpinner = false;
@@ -1260,6 +1262,13 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
   fprintf_s(configFile, "[UseCRTshader]\n");
   fprintf_s(configFile, "%s\n\n", bUseCRTshader ? "Enabled" : "Disabled");
 
+  fprintf_s(configFile, "[UIScale]\n");
+  if(uiScale > 0.0f)
+    fprintf_s(configFile, "%g\n\n", uiScale);
+  else
+    fprintf_s(configFile, "Auto\n\n");
+  fprintf_s(configFile, "[StretchFullscreen]\n");
+  fprintf_s(configFile, "%s\n\n", bStretchFullscreen ? "Enabled" : "Disabled");
   fprintf_s(configFile, "[StartFullscreen]\n");
   fprintf_s(configFile, "%s\n\n", bStartFullscreen ? "Enabled" : "Disabled");
 
@@ -1503,6 +1512,17 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
         {
           tokenType = ReadConfigLine(configFile,line);
           bUseCRTshader = !_stricmp(line,"Enabled");
+        }
+        else if(_strnicmp(&line[1],"UIScale]",sizeof("UIScale]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          const float scale = (float)atof(line); // 0 for "Auto"
+          uiScale = (scale >= 0.5f && scale <= 6.0f) ? scale : 0.0f;
+        }
+        else if(_strnicmp(&line[1],"StretchFullscreen]",sizeof("StretchFullscreen]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          bStretchFullscreen = !_stricmp(line,"Enabled");
         }
         else if(_strnicmp(&line[1],"StartFullscreen]",sizeof("StartFullscreen]")) == 0)
         {
