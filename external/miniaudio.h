@@ -31349,6 +31349,11 @@ static ma_result ma_context_get_sink_info__pulse(ma_context* pContext, const cha
 {
     ma_pa_operation* pOP;
 
+    /* The callback leaves this as it is when there is no such device. */
+    MA_ZERO_OBJECT(pSinkInfo);
+    pSinkInfo->index              = (ma_uint32)-1;
+    pSinkInfo->sample_spec.format = MA_PA_SAMPLE_INVALID;
+
     pOP = ((ma_pa_context_get_sink_info_by_name_proc)pContext->pulse.pa_context_get_sink_info_by_name)((ma_pa_context*)pContext->pulse.pPulseContext, pDeviceName, ma_device_sink_info_callback, pSinkInfo);
     if (pOP == NULL) {
         return MA_ERROR;
@@ -31360,6 +31365,11 @@ static ma_result ma_context_get_sink_info__pulse(ma_context* pContext, const cha
 static ma_result ma_context_get_source_info__pulse(ma_context* pContext, const char* pDeviceName, ma_pa_source_info* pSourceInfo)
 {
     ma_pa_operation* pOP;
+
+    /* The callback leaves this as it is when there is no such device. */
+    MA_ZERO_OBJECT(pSourceInfo);
+    pSourceInfo->index              = (ma_uint32)-1;
+    pSourceInfo->sample_spec.format = MA_PA_SAMPLE_INVALID;
 
     pOP = ((ma_pa_context_get_source_info_by_name_proc)pContext->pulse.pa_context_get_source_info_by_name)((ma_pa_context*)pContext->pulse.pPulseContext, pDeviceName, ma_device_source_info_callback, pSourceInfo);
     if (pOP == NULL) {
@@ -31555,6 +31565,11 @@ static void ma_context_get_device_info_sink_callback__pulse(ma_pa_context* pPuls
         return;
     }
 
+    /* pInfo is null when there is no such device, such as when there is no default one. */
+    if (pInfo == NULL) {
+        return;
+    }
+
     MA_ASSERT(pData != NULL);
     pData->foundDevice = MA_TRUE;
 
@@ -31589,6 +31604,11 @@ static void ma_context_get_device_info_source_callback__pulse(ma_pa_context* pPu
     ma_context_get_device_info_callback_data__pulse* pData = (ma_context_get_device_info_callback_data__pulse*)pUserData;
 
     if (endOfList > 0) {
+        return;
+    }
+
+    /* pInfo is null when there is no such device, such as when there is no default one. */
+    if (pInfo == NULL) {
         return;
     }
 
