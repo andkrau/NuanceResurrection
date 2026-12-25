@@ -93,8 +93,12 @@ static int32 OpenRomFile(const uint8* const data, const uint32 size)
 
 static uint32 ConvertFlags(uint32 nuonFlags)
 {
-  uint32 result = nuonFlags & (_O_RDONLY|_O_WRONLY|O_RDWR|_O_APPEND);
+  uint32 result = nuonFlags & (_O_RDONLY|_O_WRONLY|O_RDWR);
 
+  if(nuonFlags & _FAPPEND)
+  {
+    result |= _O_APPEND;
+  }
   if(nuonFlags & _FCREAT)
   {
     result |= O_CREAT;
@@ -161,6 +165,7 @@ static uint32 ConvertIFMT(uint32 hostIFMT)
   return result;
 }
 
+#ifdef _WIN32 // elsewhere '\\' is an ordinary character in a file name
 static void ConvertSeparatorCharacters(char *pathname)
 {
   if(pathname)
@@ -176,6 +181,7 @@ static void ConvertSeparatorCharacters(char *pathname)
     }
   }
 }
+#endif
 
 void FileOpen(MPE &mpe)
 {
@@ -188,8 +194,12 @@ void FileOpen(MPE &mpe)
   if((index = FindFileDescriptorIndex(-1)) >= 0)
   {
     access = ConvertFlags(access);
+#ifdef _WIN32
     //Windows will set the read-only flag after opening the file if _S_IWRITE is not specified within the mode bits
-    mode = ConvertFlags(mode) | _S_IWRITE;
+    mode = (ConvertFlags(mode) | _S_IWRITE) & (_S_IWRITE | _S_IREAD);
+#else
+    mode = 0666; // less the umask, as for any other new file
+#endif
 
     char* pPath = (char*)nuonEnv.GetPointerToBiosParam(mpe, path);
     if(!strncmp("/rom/",pPath,5))
@@ -232,10 +242,12 @@ void FileOpen(MPE &mpe)
     strcpy_s(name,sizeof(name),nuonEnv.GetDVDBase());
     strcat_s(name,sizeof(name),pPath);
     
+#ifdef _WIN32
     ConvertSeparatorCharacters(name);
+#endif
 
     int fd;
-    if(_sopen_s(&fd, name, access, _SH_DENYNO, mode & (_S_IWRITE | _S_IREAD)) == 0 && fd != -1)
+    if(_sopen_s(&fd, name, access, _SH_DENYNO, mode) == 0 && fd != -1)
     {
       fileDescriptors[index] = fd;
       mpe.regs[0] = fd;
