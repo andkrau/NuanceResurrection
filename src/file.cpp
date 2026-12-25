@@ -93,8 +93,12 @@ static int32 OpenRomFile(const uint8* const data, const uint32 size)
 
 static uint32 ConvertFlags(uint32 nuonFlags)
 {
-  uint32 result = nuonFlags & (_O_RDONLY|_O_WRONLY|O_RDWR|_O_APPEND);
+  uint32 result = nuonFlags & (_O_RDONLY|_O_WRONLY|O_RDWR);
 
+  if(nuonFlags & _FAPPEND)
+  {
+    result |= _O_APPEND;
+  }
   if(nuonFlags & _FCREAT)
   {
     result |= O_CREAT;
