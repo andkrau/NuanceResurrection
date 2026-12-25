@@ -161,6 +161,7 @@ static uint32 ConvertIFMT(uint32 hostIFMT)
   return result;
 }
 
+#ifdef _WIN32 // elsewhere '\\' is an ordinary character in a file name
 static void ConvertSeparatorCharacters(char *pathname)
 {
   if(pathname)
@@ -176,6 +177,7 @@ static void ConvertSeparatorCharacters(char *pathname)
     }
   }
 }
+#endif
 
 void FileOpen(MPE &mpe)
 {
@@ -232,7 +234,9 @@ void FileOpen(MPE &mpe)
     strcpy_s(name,sizeof(name),nuonEnv.GetDVDBase());
     strcat_s(name,sizeof(name),pPath);
     
+#ifdef _WIN32
     ConvertSeparatorCharacters(name);
+#endif
 
     int fd;
     if(_sopen_s(&fd, name, access, _SH_DENYNO, mode & (_S_IWRITE | _S_IREAD)) == 0 && fd != -1)
