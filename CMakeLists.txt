@@ -198,6 +198,7 @@ set(NUANCE_SOURCES
     src/InstructionCache.cpp
     src/joystick.cpp
     src/media.cpp
+    src/memdev.cpp
     src/memory.cpp
     src/MemoryManager.cpp
     src/mpe.cpp

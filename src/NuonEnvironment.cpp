@@ -1279,6 +1279,12 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
   fprintf_s(configFile, "[AlwaysOnTop]\n");
   fprintf_s(configFile, "%s\n\n", bAlwaysOnTop ? "Enabled" : "Disabled");
 
+  if (!memoryCardFile.empty())
+  {
+    fprintf_s(configFile, "[MemoryCard]\n");
+    fprintf_s(configFile, "%s\n\n", memoryCardFile.c_str());
+  }
+
   if (!playerROMFile.empty())
   {
     fprintf_s(configFile, "[PlayerROM]\n");
@@ -1541,6 +1547,16 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
           tokenType = ReadConfigLine(configFile,line);
           ReplaceNewline(line, 0, 1024);
           bAlwaysOnTop = !_stricmp(line,"Enabled");
+        }
+        else if(_strnicmp(&line[1],"MemoryCard]",sizeof("MemoryCard]")) == 0)
+        {
+          tokenType = ReadConfigLine(configFile,line);
+          ReplaceNewline(line, 0, 1024);
+          memoryCardFile = line;
+          // a name without a path is a file beside nuance.cfg
+          const size_t idx = fileName.find_last_of("\\/");
+          if (!memoryCardFile.empty() && (memoryCardFile.find_first_of("\\/:") == std::string::npos) && (idx != std::string::npos))
+            memoryCardFile = fileName.substr(0, idx+1) + memoryCardFile;
         }
         else if (_strnicmp(&line[1],"PlayerROM]",sizeof("PlayerROM]")) == 0)
         {

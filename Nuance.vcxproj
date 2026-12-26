@@ -320,6 +320,7 @@
     </ClCompile>
     <ClCompile Include="src\media.cpp">
     </ClCompile>
+    <ClCompile Include="src\memdev.cpp" />
     <ClCompile Include="src\memory.cpp">
     </ClCompile>
     <ClCompile Include="src\MemoryManager.cpp">
@@ -431,6 +432,7 @@
     <ClInclude Include="src\InstructionDependencies.h" />
     <ClInclude Include="src\joystick.h" />
     <ClInclude Include="src\media.h" />
+    <ClInclude Include="src\memdev.h" />
     <ClInclude Include="src\memory.h" />
     <ClInclude Include="src\MemoryManager.h" />
     <ClInclude Include="src\mpe.h" />
