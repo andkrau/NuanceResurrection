@@ -84,6 +84,7 @@ uint32 media_mpe = 0;
 static uint32 s_cbSavedRz = 0;
 static uint32 s_cbReturnR0 = 0;
 static uint32 s_cbReturnR1 = 0;
+static uint32 s_cbReturnMPE = 0; // the MPE that waits for the return
 static bool   s_cbReturnPending = false;
 
 #ifdef MEDIA_ASYNC_CALLBACKS
@@ -122,6 +123,19 @@ static bool   s_asyncCbActive = false;
 
 static void MediaCallbackReturnShim(MPE &mpe)
 {
+  // A sync callback can run inside an async one (a callback that calls MediaRead with a block count of 0),
+  // but not the other way round: TickMediaCallbacks waits. So a pending sync return is always the inner one
+  if(s_cbReturnPending && (s_cbReturnMPE == mpe.mpeIndex))
+  {
+    // Legacy sync path: BIOS-call return values need to be restored;
+    // Let the dispatcher jump to rz to resume the caller of MediaRead/MediaWrite
+    mpe.regs[0] = s_cbReturnR0;
+    mpe.regs[1] = s_cbReturnR1;
+    mpe.rz      = s_cbSavedRz;
+    s_cbReturnPending = false;
+    return;
+  }
+
 #ifdef MEDIA_ASYNC_CALLBACKS
   // Async path: the saved context includes pcexec and must
   // be restored before the dispatcher's implicit pcexec=rz would clobber it.
@@ -137,16 +151,6 @@ static void MediaCallbackReturnShim(MPE &mpe)
     return;
   }
 #endif
-
-  if(s_cbReturnPending)
-  {
-    // Legacy sync path: BIOS-call return values need to be restored;
-    // Let the dispatcher jump to rz to resume the caller of MediaRead/MediaWrite
-    mpe.regs[0] = s_cbReturnR0;
-    mpe.regs[1] = s_cbReturnR1;
-    mpe.rz      = s_cbSavedRz;
-    s_cbReturnPending = false;
-  }
 }
 
 static void InvokeMediaCallback(MPE &mpe, const uint32 callback, const uint32 cbR0, const uint32 cbR1, const uint32 retR0, const uint32 retR1)
@@ -154,6 +158,7 @@ static void InvokeMediaCallback(MPE &mpe, const uint32 callback, const uint32 cb
   s_cbSavedRz = mpe.rz;
   s_cbReturnR0 = retR0;
   s_cbReturnR1 = retR1;
+  s_cbReturnMPE = mpe.mpeIndex;
   s_cbReturnPending = true;
 
   mpe.rz = MEDIA_CB_SHIM_ADDRESS;
@@ -667,7 +672,8 @@ void MediaRead(MPE &mpe)
   //   MCB_EVERY/MCB_END callbacks per the mode bits
   // - sync path (legacy): copied directly to NUON memory and the (always single :/)
   //   callback is fired immediately via the tail-call shim
-  // A too-short / failed read is reported via the callback as MCB_ERROR, the way the real driver ISR would with the actual BIOS
+  // A too-short / failed read is reported via the callback as MCB_ERROR, the way the real driver ISR would with the actual BIOS.
+  // Its blocknum is the last block read, relative to the start of the read, or -1 if there is none (BIOS manual, 13.5)
 
   // NUANCE_PERF: say how long the host took over this read. The emulation
   // stands still meanwhile.
@@ -739,12 +745,12 @@ void MediaRead(MPE &mpe)
       e.fireAtCycle = s_tickCounter[mpe.mpeIndex];
       e.callback    = callback;
       e.cbR0        = (uint32)eMedia::MCB_ERROR;
-      e.cbR1        = 0u;
+      e.cbR1        = (uint32)-1; // the last block read: none
       s_cbFifo[mpe.mpeIndex].push_back(std::move(e));
       mpe.regs[0]   = (uint32)-1; // visible to caller immediately
 #else
       InvokeMediaCallback(mpe, callback,
-                          (uint32)eMedia::MCB_ERROR, 0u,
+                          (uint32)eMedia::MCB_ERROR, (uint32)-1,
                           (uint32)-1, mode);
 #endif
     }
@@ -845,17 +851,17 @@ void MediaRead(MPE &mpe)
     if(callback)
     {
 #ifdef MEDIA_ASYNC_CALLBACKS
-      // Schedule MCB_ERROR, due immediately, carrying the partial count in r1 so the callback knows how much actually loaded
+      // Schedule MCB_ERROR, due immediately, with the last block read in r1 (from 0, -1 = none) so the callback knows how much actually loaded
       PendingMediaCB e;
       e.fireAtCycle = s_tickCounter[mpe.mpeIndex];
       e.callback    = callback;
       e.cbR0        = (uint32)eMedia::MCB_ERROR;
-      e.cbR1        = readCount;
+      e.cbR1        = readCount - 1;
       s_cbFifo[mpe.mpeIndex].push_back(std::move(e));
       mpe.regs[0]   = (uint32)-1;
 #else
       InvokeMediaCallback(mpe, callback,
-                          (uint32)eMedia::MCB_ERROR, readCount,
+                          (uint32)eMedia::MCB_ERROR, readCount - 1,
                           (uint32)-1, mode);
 #endif
     }
@@ -909,7 +915,7 @@ void MediaWrite(MPE &mpe)
     if(callback)
     {
       InvokeMediaCallback(mpe, callback,
-                          (uint32)eMedia::MCB_ERROR, 0u,
+                          (uint32)eMedia::MCB_ERROR, (uint32)-1,
                           (uint32)-1, mode);
     }
     return;
@@ -936,11 +942,11 @@ void MediaWrite(MPE &mpe)
   }
   else
   {
-    // Short write: callback receives (MCB_ERROR, writeCount); caller sees (-1, mode) via the shim
+    // Short write: callback receives (MCB_ERROR, last block written or -1); caller sees (-1, mode) via the shim
     if(callback)
     {
       InvokeMediaCallback(mpe, callback,
-                          (uint32)eMedia::MCB_ERROR, writeCount,
+                          (uint32)eMedia::MCB_ERROR, writeCount - 1,
                           (uint32)-1, mode);
     }
     else
