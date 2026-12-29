@@ -13,6 +13,7 @@
 #include "dma.h"
 #include "file.h"
 #include "joystick.h"
+#include "memdev.h"
 #include "memory.h"
 #include "mpe_alloc.h"
 #include "NuonEnvironment.h"
@@ -546,9 +547,9 @@ NullBiosHandler, //_pf_add_driver (127)
 VidSetBorderColor, //_VidSetBorderColor (128)
 NullBiosHandler, //_DisplayBootImage (129)
 WillNotImplement, //serial_write_cmd (130)
-NullBiosHandler, //_GetMemDevice (131)
-NullBiosHandler, //_WriteMemDevSector (132)
-NullBiosHandler, //_ReadMemDev (133)
+GetMemDevice, //_GetMemDevice (131)
+WriteMemDevSector, //_WriteMemDevSector (132)
+ReadMemDev, //_ReadMemDev (133)
 NullBiosHandler, //_AttachFsDevice (134)
 NullBiosHandler, //_DiskEject (135)
 NullBiosHandler, //_DiskRetract (136)
@@ -608,6 +609,8 @@ void InitBios(MPE &mpe)
 
   //MEMORY MANAGEMENT INITIALIZATION
   MemInit(mpe);
+
+  InitMemDev();
 
   //HAL Setup
   //HalSetup();
